@@ -1,0 +1,6 @@
+{
+  "name": "Kolluru Kart",
+  "description": "Hyperlocal grocery and daily-essentials ordering platform for Complex 1, Complex 2, and Complex 3 in Kolluru with shape-morphing UI, multilingual RTL support, and role-gated Customer, Shopkeeper, Rider, and Admin portals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,514 @@
+@import "tailwindcss";
+
+/*
+ * Kolluru Kart Adaptive Design Tokens — Warm Cream & Fresh Botanical Green Edition
+ * Strictly follows OS brightness (prefers-color-scheme) — no manual theme toggle.
+ * Zero stark white in light mode, zero yellow/amber buttons or accents.
+ */
+:root {
+  color-scheme: light dark;
+  --kk-primary: #1E6B47;
+  --kk-primary-hover: #165336;
+  --kk-primary-soft: rgba(30, 107, 71, 0.13);
+  --kk-primary-contrast: #F5EFE6;
+  --kk-accent: #3E9E6E;
+  --kk-accent-ink: #16462F;
+  --kk-accent-soft: rgba(62, 158, 110, 0.16);
+  --kk-canvas: #EFE2D3;
+  --kk-surface: #F7EDE2;
+  --kk-surface-muted: #E6D5C1;
+  --kk-ink: #211D18;
+  --kk-ink-muted: #564D44;
+  --kk-ink-subtle: #75695C;
+  --kk-border: #D8C5B0;
+  --kk-status-green: #1E6B47;
+  --kk-status-green-soft: rgba(30, 107, 71, 0.13);
+  --kk-status-amber: #8A4B33;
+  --kk-status-amber-soft: rgba(138, 75, 51, 0.14);
+  --kk-status-red: #B42318;
+  --kk-status-red-soft: #F3DAD4;
+  --kk-shadow: 0 14px 34px rgba(33, 29, 24, 0.12), 0 3px 8px rgba(33, 29, 24, 0.06);
+  --kk-shadow-dock: 0 16px 36px rgba(22, 42, 31, 0.22), 0 4px 12px rgba(22, 42, 31, 0.12);
+  --kk-logo-bg: #F5EFE6;
+  --kk-logo-outer: #1E6B47;
+  --kk-logo-inner: #3E9E6E;
+  --kk-backdrop: rgba(30, 26, 20, 0.62);
+  --kk-glass-bar: rgba(247, 237, 226, 0.84);
+  --kk-glass-canvas: rgba(239, 226, 211, 0.86);
+  --kk-glass-dock: rgba(247, 237, 226, 0.88);
+  --kk-ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
+  --kk-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --kk-primary: #43B67E;
+    --kk-primary-hover: #59C791;
+    --kk-primary-soft: rgba(67, 182, 126, 0.18);
+    --kk-primary-contrast: #0E1712;
+    --kk-accent: #72D8A6;
+    --kk-accent-ink: #D8F5E7;
+    --kk-accent-soft: rgba(114, 216, 166, 0.18);
+    --kk-canvas: #131714;
+    --kk-surface: #1B221E;
+    --kk-surface-muted: #242D28;
+    --kk-ink: #F1ECE4;
+    --kk-ink-muted: #C2CCC5;
+    --kk-ink-subtle: #95A399;
+    --kk-border: #324037;
+    --kk-status-green: #58C790;
+    --kk-status-green-soft: rgba(88, 199, 144, 0.16);
+    --kk-status-amber: #DC8E72;
+    --kk-status-amber-soft: rgba(220, 142, 114, 0.16);
+    --kk-status-red: #F07B6F;
+    --kk-status-red-soft: rgba(240, 123, 111, 0.16);
+    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3);
+    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(67, 182, 126, 0.28);
+    --kk-logo-bg: #242D28;
+    --kk-logo-outer: #43B67E;
+    --kk-logo-inner: #72D8A6;
+    --kk-backdrop: rgba(8, 12, 10, 0.74);
+    --kk-glass-bar: rgba(27, 34, 30, 0.82);
+    --kk-glass-canvas: rgba(19, 23, 20, 0.84);
+    --kk-glass-dock: rgba(27, 34, 30, 0.86);
+  }
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--kk-canvas);
+    color: var(--kk-ink);
+    font-family: 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  html[lang="ur"] body {
+    font-family: 'Noto Nastaliq Urdu', 'Noto Sans', system-ui, sans-serif;
+    line-height: 1.75;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', sans-serif;
+  }
+
+  html[lang="ur"] h1,
+  html[lang="ur"] h2,
+  html[lang="ur"] h3,
+  html[lang="ur"] .font-display {
+    font-family: 'Noto Nastaliq Urdu', 'Plus Jakarta Sans', 'Noto Sans', sans-serif;
+    line-height: 1.65;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--kk-primary);
+    outline-offset: 2px;
+  }
+
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+}
+
+/* Apple-style fluid shape-morphing easing & compositor animations */
+.morph-spring {
+  transition-timing-function: var(--kk-ease-spring);
+  transition-duration: 380ms;
+}
+
+.morph-fast {
+  transition-timing-function: var(--kk-ease-apple);
+  transition-duration: 240ms;
+}
+
+/* Warm frosted glass bars (Apple vibrancy without any stark white) */
+.kk-glass-bar {
+  background-color: var(--kk-glass-bar);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(165%);
+}
+
+.kk-glass-canvas {
+  background-color: var(--kk-glass-canvas);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(165%);
+}
+
+.kk-glass-dock {
+  background-color: var(--kk-glass-dock);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  backdrop-filter: blur(26px) saturate(180%);
+}
+
+@keyframes kkCardFanLeft {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.96);
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(-58px, -8px, 0) rotate(-14deg) scale(0.94);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translate3d(-92px, 10px, 0) rotate(-20deg) scale(0.88);
+    opacity: 0;
+  }
+}
+
+@keyframes kkCardFanRight {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.96);
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(58px, -8px, 0) rotate(14deg) scale(0.94);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translate3d(92px, 10px, 0) rotate(20deg) scale(0.88);
+    opacity: 0;
+  }
+}
+
+@keyframes kkCardFanCenter {
+  0% {
+    transform: translate3d(0, 6px, 0) scale(0.92);
+    opacity: 0.6;
+  }
+  45% {
+    transform: translate3d(0, -4px, 0) scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes kkLoaderExit {
+  0%, 72% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+    pointer-events: none;
+  }
+}
+
+.kk-fan-left {
+  animation: kkCardFanLeft 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.kk-fan-right {
+  animation: kkCardFanRight 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.kk-fan-center {
+  animation: kkCardFanCenter 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.kk-loader-exit {
+  animation: kkLoaderExit 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes kkSheetIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0) scale(0.95);
+    border-radius: 42px;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kkCardMorphIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.93);
+    border-radius: 38px;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    border-radius: 24px;
+  }
+}
+
+@keyframes kkStepperPop {
+  0% {
+    transform: scale(0.88);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.kk-sheet-in {
+  animation: kkSheetIn 360ms var(--kk-ease-apple) forwards;
+}
+
+.kk-card-morph-in {
+  animation: kkCardMorphIn 380ms var(--kk-ease-apple) forwards;
+}
+
+/* Apple-style fluid shape-morphing buttons: squircle -> soft rounded -> full capsule */
+.kk-morph-btn {
+  border-radius: 14px;
+  transition:
+    border-radius 340ms var(--kk-ease-spring),
+    transform 260ms var(--kk-ease-spring),
+    background-color 220ms var(--kk-ease-apple),
+    color 220ms var(--kk-ease-apple),
+    box-shadow 280ms var(--kk-ease-apple);
+}
+
+.kk-morph-btn:hover {
+  border-radius: 22px;
+  transform: translate3d(0, -1px, 0);
+}
+
+.kk-morph-btn:active {
+  border-radius: 999px;
+  transform: scale(0.94);
+}
+
+/* Fluid morphing pill/chip */
+.kk-morph-chip {
+  transition:
+    border-radius 320ms var(--kk-ease-spring),
+    transform 240ms var(--kk-ease-spring),
+    background-color 220ms var(--kk-ease-apple),
+    color 220ms var(--kk-ease-apple),
+    border-color 220ms var(--kk-ease-apple),
+    box-shadow 260ms var(--kk-ease-apple);
+}
+
+.kk-morph-chip:active {
+  transform: scale(0.93);
+}
+
+/* Fluid morphing Add <-> Qty stepper capsule */
+.kk-qty-stepper {
+  transition:
+    min-width 360ms var(--kk-ease-spring),
+    border-radius 360ms var(--kk-ease-spring),
+    background-color 260ms var(--kk-ease-apple),
+    color 220ms var(--kk-ease-apple),
+    border-color 220ms var(--kk-ease-apple),
+    transform 240ms var(--kk-ease-spring),
+    box-shadow 280ms var(--kk-ease-apple);
+}
+
+.kk-qty-stepper[data-active="true"] {
+  box-shadow: 0 5px 16px rgba(30, 107, 71, 0.24);
+  animation: kkStepperPop 300ms var(--kk-ease-spring);
+}
+
+.kk-qty-stepper:active {
+  transform: scale(0.95);
+}
+
+/* Apple-style shape-morphing cards: smooth lift, continuous corner curve, tactile press */
+.kk-morph-card {
+  border-radius: 24px;
+  transition:
+    border-radius 360ms var(--kk-ease-apple),
+    transform 320ms var(--kk-ease-spring),
+    box-shadow 320ms var(--kk-ease-apple),
+    border-color 220ms var(--kk-ease-apple);
+}
+
+.kk-morph-card:hover {
+  border-radius: 18px;
+  transform: translate3d(0, -3px, 0) scale(1.008);
+  box-shadow: var(--kk-shadow);
+}
+
+.kk-morph-card:active {
+  border-radius: 26px;
+  transform: scale(0.98);
+}
+
+/* Shape-morphing navigation items */
+.kk-morph-nav {
+  border-radius: 14px;
+  transition:
+    border-radius 360ms var(--kk-ease-spring),
+    background-color 260ms var(--kk-ease-apple),
+    color 220ms var(--kk-ease-apple),
+    transform 260ms var(--kk-ease-spring),
+    box-shadow 280ms var(--kk-ease-apple);
+}
+
+.kk-morph-nav[data-active="true"] {
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(30, 107, 71, 0.26);
+}
+
+.kk-morph-nav:active {
+  transform: scale(0.93);
+}
+
+/* iPhone Dynamic-Island floating dock pill: silky short (icon) <-> long (icon + label) spring morph */
+.kk-dock-pill {
+  transition:
+    padding 420ms var(--kk-ease-spring),
+    background-color 320ms var(--kk-ease-apple),
+    color 240ms var(--kk-ease-apple),
+    transform 240ms var(--kk-ease-spring),
+    box-shadow 320ms var(--kk-ease-apple);
+}
+
+.kk-dock-pill:active {
+  transform: scale(0.9);
+}
+
+.kk-dock-pill[data-active="true"] {
+  box-shadow: 0 6px 18px rgba(30, 107, 71, 0.3);
+}
+
+.kk-dock-label {
+  display: inline-block;
+  max-width: 0;
+  opacity: 0;
+  margin-inline-start: 0;
+  transform: translate3d(-6px, 0, 0) scale(0.92);
+  overflow: hidden;
+  transition:
+    max-width 420ms var(--kk-ease-spring),
+    opacity 260ms var(--kk-ease-apple),
+    margin-inline-start 420ms var(--kk-ease-spring),
+    transform 360ms var(--kk-ease-spring);
+}
+
+.kk-dock-label[data-active="true"] {
+  max-width: 96px;
+  opacity: 1;
+  margin-inline-start: 7px;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* Seamless die-cut PNG sticker styling (static — no looping video feel) */
+@keyframes kkStickerPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kkSpotPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2.5px var(--kk-accent), 0 0 0 9999px rgba(30, 26, 20, 0.78);
+  }
+  50% {
+    box-shadow: 0 0 0 5px var(--kk-accent), 0 0 0 9999px rgba(30, 26, 20, 0.78);
+  }
+}
+
+/* Real transparent RGBA PNG sticker — zero box background in light or dark mode */
+.kk-sticker-plate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+}
+
+.kk-sticker {
+  filter: drop-shadow(0 6px 10px rgba(44, 29, 20, 0.16));
+}
+
+@media (prefers-color-scheme: dark) {
+  .kk-sticker {
+    filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.45));
+  }
+}
+
+.kk-sticker-pop,
+.kk-art-pop {
+  animation: kkStickerPop 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.kk-spot-pulse {
+  animation: kkSpotPulse 2.2s ease-in-out infinite;
+}
+
+/* Full-page transition when switching bottom-dock / header pages */
+@keyframes kkPageEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.kk-page-enter {
+  animation: kkPageEnter 340ms var(--kk-ease-apple) forwards;
+}
+
+/* Hide scrollbars cleanly on horizontal e-commerce recommendation shelves */
+.kk-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.kk-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe area helper for mobile bottom nav */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kk-fan-left,
+  .kk-fan-right,
+  .kk-fan-center,
+  .kk-loader-exit,
+  .kk-sheet-in,
+  .kk-card-morph-in,
+  .kk-sticker-pop,
+  .kk-art-pop,
+  .kk-spot-pulse,
+  .kk-page-enter,
+  .kk-qty-stepper[data-active="true"] {
+    animation: none !important;
+  }
+  .morph-spring,
+  .morph-fast,
+  .kk-morph-btn,
+  .kk-morph-chip,
+  .kk-qty-stepper,
+  .kk-morph-card,
+  .kk-morph-nav,
+  .kk-dock-pill,
+  .kk-dock-label {
+    transition-duration: 0ms !important;
+  }
+}
+

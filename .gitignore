@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.kolluru-db.json
+.kolluru-admin-secret.json
+.pw/
+.playwright-cli/
+
