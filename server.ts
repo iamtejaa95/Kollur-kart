@@ -275,6 +275,16 @@ function loadDatabase(): AppStatePayload {
         } else {
           parsed.staff_allowlist.unshift(tejaEntry);
         }
+        // Migrate legacy Kolluru branding -> Kollur in persisted shops
+        parsed.shops = parsed.shops.map((shop) => ({
+          ...shop,
+          name_i18n: {
+            en: shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
+            te: shop.name_i18n.te.replace(/కొల్లూరు/g, 'కొల్లూర్'),
+            hi: shop.name_i18n.hi.replace(/कोल्लूरू/g, 'कोल्लूर'),
+            ur: shop.name_i18n.ur.replace(/کولورو/g, 'کولور'),
+          },
+        }));
         return parsed;
       }
     }
@@ -1020,7 +1030,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kolluru Kart server listening on http://localhost:${PORT}`);
+    console.log(`Kollur Kart server listening on http://localhost:${PORT}`);
   });
 }
 

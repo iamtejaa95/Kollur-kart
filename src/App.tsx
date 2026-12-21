@@ -861,7 +861,7 @@ export default function App() {
           className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-xs"
           style={{ color: 'var(--kk-ink-subtle)' }}
         >
-          <span>{dict.brand} · Kolluru Double Bedroom</span>
+          <span>{dict.brand} · Kollur Double Bedroom</span>
           <button
             type="button"
             onClick={() => {

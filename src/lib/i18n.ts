@@ -119,16 +119,16 @@ export interface Dictionary {
 
 export const DICTIONARY: Record<Language, Dictionary> = {
   en: {
-    brand: 'Kolluru Kart',
+    brand: 'Kollur Kart',
     navShop: 'Catalog',
     navMap: 'Map',
     navOrders: 'Orders',
     navPortals: 'Portals',
     signIn: 'Sign In',
-    heroEyebrow: 'Kolluru Double Bedroom · Complex 1, 2 & 3',
+    heroEyebrow: 'Kollur Double Bedroom · Complex 1, 2 & 3',
     heroTitle: 'Daily essentials from your own neighborhood shops.',
     heroSubtitle:
-      'Delivery exclusively inside Kolluru Double Bedroom (17,000 flats across Complex 1–3) with zero ads, transparent rupee bills, and 3-minute shop confirmation.',
+      'Delivery exclusively inside Kollur Double Bedroom (17,000 flats across Complex 1–3) with zero ads, transparent rupee bills, and 3-minute shop confirmation.',
     heroCta: 'Browse Essentials',
     heroMapCta: 'View Complex Map',
     deliveryComplexLabel: 'Delivering to',
@@ -138,7 +138,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     voiceListening: 'Listening...',
     voiceUnsupported: 'Voice search is not supported in this browser. Please type your item.',
     restrictedWarning:
-      'Kolluru Kart carries only non-medical groceries and daily household essentials. Medicines, tobacco, and alcohol are blocked.',
+      'Kollur Kart carries only non-medical groceries and daily household essentials. Medicines, tobacco, and alcohol are blocked.',
     fuzzyFallbackNote: 'Showing the 3 closest matches for your search:',
     categories: {
       all: 'All Items',
@@ -210,7 +210,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
         body: 'Tap the circular language badge at the top to smoothly morph into English, తెలుగు, हिंदी, or اردو with full RTL layout mirroring.',
       },
       {
-        title: 'Your Kolluru Complex, Block & Door',
+        title: 'Your Kollur Complex, Block & Door',
         body: 'Pick Complex 1, 2, or 3, Block 1 to 118, Floor, and Door number. Once saved, it stays saved automatically—tap Edit anytime to change it.',
       },
       {
@@ -264,7 +264,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     portalShop: 'Shopkeeper',
     portalRider: 'Delivery Rider',
     portalAdmin: 'Admin',
-    footerLine: 'Kolluru Kart · Exclusively for Kolluru Double Bedroom (Complex 1, 2 & 3)',
+    footerLine: 'Kollur Kart · Exclusively for Kollur Double Bedroom (Complex 1, 2 & 3)',
     save: 'Save',
     acceptOrder: 'Accept Order',
     rejectOrder: 'Reject',
@@ -276,16 +276,16 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     clearSearch: 'Clear',
   },
   te: {
-    brand: 'కొల్లూరు కార్ట్',
+    brand: 'కొల్లూర్ కార్ట్',
     navShop: 'సరుకులు',
     navMap: 'మ్యాప్',
     navOrders: 'ఆర్డర్లు',
     navPortals: 'పోర్టల్స్',
     signIn: 'లాగిన్',
-    heroEyebrow: 'కొల్లూరు డబుల్ బెడ్‌రూమ్ · కాంప్లెక్స్ 1, 2 & 3',
+    heroEyebrow: 'కొల్లూర్ డబుల్ బెడ్‌రూమ్ · కాంప్లెక్స్ 1, 2 & 3',
     heroTitle: 'మీ స్థానిక దుకాణాల నుండే రోజువారీ నిత్యావసరాలు.',
     heroSubtitle:
-      'కొల్లూరు డబుల్ బెడ్‌రూమ్ (కాంప్లెక్స్ 1–3) లో మాత్రమే డెలివరీ — ప్రకటనలు లేని సేవ మరియు 3 నిమిషాల షాప్ అంగీకార హామీ.',
+      'కొల్లూర్ డబుల్ బెడ్‌రూమ్ (కాంప్లెక్స్ 1–3) లో మాత్రమే డెలివరీ — ప్రకటనలు లేని సేవ మరియు 3 నిమిషాల షాప్ అంగీకార హామీ.',
     heroCta: 'సరుకులు చూడండి',
     heroMapCta: 'కాంప్లెక్స్ మ్యాప్',
     deliveryComplexLabel: 'డెలివరీ కాంప్లెక్స్',
@@ -295,7 +295,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     voiceListening: 'వింటున్నాం...',
     voiceUnsupported: 'ఈ బ్రౌజర్‌లో వాయిస్ శోధన అందుబాటులో లేదు. దయచేసి టైప్ చేయండి.',
     restrictedWarning:
-      'కొల్లూరు కార్ట్‌లో కేవలం కిరాణా మరియు రోజువారీ అవసర వస్తువులు మాత్రమే లభిస్తాయి. మందులు, పొగాకు నిషేధం.',
+      'కొల్లూర్ కార్ట్‌లో కేవలం కిరాణా మరియు రోజువారీ అవసర వస్తువులు మాత్రమే లభిస్తాయి. మందులు, పొగాకు నిషేధం.',
     fuzzyFallbackNote: 'మీ శోధనకు దగ్గరగా ఉన్న 3 వస్తువులు:',
     categories: {
       all: 'అన్నీ',
@@ -394,7 +394,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     portalShop: 'షాప్ కీపర్',
     portalRider: 'డెలివరీ రైడర్',
     portalAdmin: 'అడ్మిన్',
-    footerLine: 'కొల్లూరు కార్ట్ · కొల్లూరు డబుల్ బెడ్‌రూమ్ (కాంప్లెక్స్ 1, 2 & 3) కోసం మాత్రమే',
+    footerLine: 'కొల్లూర్ కార్ట్ · కొల్లూర్ డబుల్ బెడ్‌రూమ్ (కాంప్లెక్స్ 1, 2 & 3) కోసం మాత్రమే',
     save: 'సేవ్',
     acceptOrder: 'అంగీకరించు',
     rejectOrder: 'తిరస్కరించు',
@@ -406,16 +406,16 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     clearSearch: 'క్లియర్',
   },
   hi: {
-    brand: 'कोल्लूरू कार्ट',
+    brand: 'कोल्लूर कार्ट',
     navShop: 'सामान',
     navMap: 'नक्शा',
     navOrders: 'ऑर्डर',
     navPortals: 'पोर्टल',
     signIn: 'साइन इन',
-    heroEyebrow: 'कोल्लूरू डबल बेडरूम · कॉम्प्लेक्स 1, 2 और 3',
+    heroEyebrow: 'कोल्लूर डबल बेडरूम · कॉम्प्लेक्स 1, 2 और 3',
     heroTitle: 'आपके अपने पड़ोस की दुकानों से रोज़मर्रा का सामान।',
     heroSubtitle:
-      'केवल कोल्लूरू डबल बेडरूम (कॉम्प्लेक्स 1–3) के अंदर सीधी डिलीवरी — बिना विज्ञापन, साफ बिल और 3 मिनट में दुकान पुष्टि।',
+      'केवल कोल्लूर डबल बेडरूम (कॉम्प्लेक्स 1–3) के अंदर सीधी डिलीवरी — बिना विज्ञापन, साफ बिल और 3 मिनट में दुकान पुष्टि।',
     heroCta: 'सामान देखें',
     heroMapCta: 'कॉम्प्लेक्स नक्शा',
     deliveryComplexLabel: 'डिलीवरी कॉम्प्लेक्स',
@@ -425,7 +425,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     voiceListening: 'सुन रहे हैं...',
     voiceUnsupported: 'इस ब्राउज़र में वॉइस खोज उपलब्ध नहीं है। कृपया टाइप करें।',
     restrictedWarning:
-      'कोल्लूरू कार्ट पर केवल गैर-मेडिकल किराना और घरेलू सामान मिलता है। दवाइयाँ, तंबाकू और शराब प्रतिबंधित हैं।',
+      'कोल्लूर कार्ट पर केवल गैर-मेडिकल किराना और घरेलू सामान मिलता है। दवाइयाँ, तंबाकू और शराब प्रतिबंधित हैं।',
     fuzzyFallbackNote: 'आपकी खोज से मिलते-जुलते 3 सामान:',
     categories: {
       all: 'सभी',
@@ -524,7 +524,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     portalShop: 'दुकानदार',
     portalRider: 'राइडर',
     portalAdmin: 'एडमिन',
-    footerLine: 'कोल्लूरू कार्ट · केवल कोल्लूरू डबल बेडरूम (कॉम्प्लेक्स 1, 2 और 3) के लिए',
+    footerLine: 'कोल्लूर कार्ट · केवल कोल्लूर डबल बेडरूम (कॉम्प्लेक्स 1, 2 और 3) के लिए',
     save: 'सेव',
     acceptOrder: 'स्वीकार करें',
     rejectOrder: 'अस्वीकार',
@@ -536,16 +536,16 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     clearSearch: 'साफ़',
   },
   ur: {
-    brand: 'کولورو کارٹ',
+    brand: 'کولور کارٹ',
     navShop: 'سامان',
     navMap: 'نقشہ',
     navOrders: 'آرڈر',
     navPortals: 'پورٹل',
     signIn: 'سائن ان',
-    heroEyebrow: 'کولورو ڈبل بیڈروم · کمپلیکس 1، 2 اور 3',
+    heroEyebrow: 'کولور ڈبل بیڈروم · کمپلیکس 1، 2 اور 3',
     heroTitle: 'آپ کی اپنی پڑوس کی دکانوں سے روزمرہ کی ضروریات۔',
     heroSubtitle:
-      'صرف کولورو ڈبل بیڈروم (کمپلیکس 1–3) کے اندر براہ راست ڈیلیوری — اشتہارات سے پاک اور 3 منٹ میں تصدیق کی ضمانت۔',
+      'صرف کولور ڈبل بیڈروم (کمپلیکس 1–3) کے اندر براہ راست ڈیلیوری — اشتہارات سے پاک اور 3 منٹ میں تصدیق کی ضمانت۔',
     heroCta: 'سامان دیکھیں',
     heroMapCta: 'کمپلیکس نقشہ',
     deliveryComplexLabel: 'ڈیلیوری کمپلیکس',
@@ -555,7 +555,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     voiceListening: 'سن رہے ہیں...',
     voiceUnsupported: 'اس براؤزر میں آواز کی تلاش دستیاب نہیں ہے۔ براہ کرم ٹائپ کریں۔',
     restrictedWarning:
-      'کولورو کارٹ صرف غیر طبی راشن اور روزمرہ کی اشیاء فراہم کرتا ہے۔ ادویات اور تمباکو بند ہیں۔',
+      'کولور کارٹ صرف غیر طبی راشن اور روزمرہ کی اشیاء فراہم کرتا ہے۔ ادویات اور تمباکو بند ہیں۔',
     fuzzyFallbackNote: 'آپ کی تلاش کے قریب ترین 3 اشیاء:',
     categories: {
       all: 'تمام',
@@ -654,7 +654,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     portalShop: 'دکاندار',
     portalRider: 'رائیڈر',
     portalAdmin: 'ایڈمن',
-    footerLine: 'کولورو کارٹ · صرف کولورو ڈبل بیڈروم (کمپلیکس 1، 2 اور 3) کے لیے',
+    footerLine: 'کولور کارٹ · صرف کولور ڈبل بیڈروم (کمپلیکس 1، 2 اور 3) کے لیے',
     save: 'محفوظ کریں',
     acceptOrder: 'قبول کریں',
     rejectOrder: 'رد کریں',

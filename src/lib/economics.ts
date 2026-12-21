@@ -191,7 +191,7 @@ export function calculateComplexSurcharge(
   _shopComplex: ComplexId,
   _config: PlatformConfig = DEFAULT_CONFIG
 ): number {
-  // Complex distance charges removed per Kolluru Kart policy: ₹0 across all complexes
+  // Complex distance charges removed per Kollur Kart policy: ₹0 across all complexes
   return 0;
 }
 
@@ -422,7 +422,7 @@ export interface AddressValidationResult {
 }
 
 /**
- * Strictly enforces that orders are only accepted inside Kolluru Double Bedroom (Complex 1, 2, or 3)
+ * Strictly enforces that orders are only accepted inside Kollur Double Bedroom (Complex 1, 2, or 3)
  * with a valid numbered Block (1 to 118) and Floor + Door number.
  */
 export function validateKolluruAddress(
@@ -434,13 +434,13 @@ export function validateKolluruAddress(
   if (!isInsideKolluru2Bhk) {
     return {
       valid: false,
-      error: 'Orders are only available inside Kolluru Double Bedroom (Complex 1, 2 & 3). Outside delivery is not available.',
+      error: 'Orders are only available inside Kollur Double Bedroom (Complex 1, 2 & 3). Outside delivery is not available.',
     };
   }
   if (complexId !== 1 && complexId !== 2 && complexId !== 3) {
     return {
       valid: false,
-      error: 'Select Complex 1, 2, or 3 inside Kolluru Double Bedroom.',
+      error: 'Select Complex 1, 2, or 3 inside Kollur Double Bedroom.',
     };
   }
   const blockMatch = blockTower.trim().match(/^Block\s+(\d{1,3})$/i);

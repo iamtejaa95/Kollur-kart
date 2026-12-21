@@ -145,7 +145,7 @@ export function ProductDetailSheet({
           )}
 
           <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-subtle)' }}>
-            Freshly packed and dispatched inside Kolluru Double Bedroom (Complex 1–3) with a 3-minute shop acceptance guarantee. Non-medical daily grocery item.
+            Freshly packed and dispatched inside Kollur Double Bedroom (Complex 1–3) with a 3-minute shop acceptance guarantee. Non-medical daily grocery item.
           </p>
 
           <div

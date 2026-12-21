@@ -853,11 +853,11 @@ export function SearchPage({
             </div>
           </section>
 
-          {/* 3. Medium Horizontal Carousel ("Popular in Kolluru") */}
+          {/* 3. Medium Horizontal Carousel ("Popular in Kollur") */}
           <section className="space-y-3" aria-label="Popular items">
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
-                Popular in Kolluru
+                Popular in Kollur
               </h2>
               <span className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
                 Swipe for more

@@ -54,10 +54,10 @@ export function createSeedState(): AppStatePayload {
     {
       id: 'shop-c1-dairy',
       name_i18n: {
-        en: 'Kolluru Milk & Bakery',
-        te: 'కొల్లూరు మిల్క్ & బేకరీ',
-        hi: 'कोल्लूरू मिल्क एंड बेकरी',
-        ur: 'کولورو ملک اینڈ بیکری',
+        en: 'Kollur Milk & Bakery',
+        te: 'కొల్లూర్ మిల్క్ & బేకరీ',
+        hi: 'कोल्लूर मिल्क एंड बेकरी',
+        ur: 'کولور ملک اینڈ بیکری',
       },
       complex_id: 1,
       lat: 17.4491,

@@ -7,7 +7,7 @@ interface ColdStartLoaderProps {
 
 /**
  * 750ms cold-start card-deck loader fanning three stacked cards apart
- * to reveal the adaptive Kolluru Kart emblem.
+ * to reveal the adaptive Kollur Kart emblem.
  */
 export function ColdStartLoader({ onDone }: ColdStartLoaderProps) {
   useEffect(() => {
@@ -19,7 +19,7 @@ export function ColdStartLoader({ onDone }: ColdStartLoaderProps) {
     <div
       className="fixed inset-0 z-[90] flex items-center justify-center kk-loader-exit"
       style={{ backgroundColor: 'var(--kk-canvas)' }}
-      aria-label="Loading Kolluru Kart"
+      aria-label="Loading Kollur Kart"
     >
       <div className="relative flex items-center justify-center w-44 h-44">
         <div
@@ -43,7 +43,7 @@ export function ColdStartLoader({ onDone }: ColdStartLoaderProps) {
             className="text-xs font-semibold tracking-tight"
             style={{ color: 'var(--kk-ink)' }}
           >
-            Kolluru Kart
+            Kollur Kart
           </span>
         </div>
       </div>

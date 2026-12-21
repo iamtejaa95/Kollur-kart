@@ -140,7 +140,7 @@ export function AuthSheet({
                 {showingSavedAccount
                   ? 'You are signed in on this device and your details stay saved automatically.'
                   : step === 'otp'
-                    ? 'Sign in with your mobile number to order inside Kolluru Double Bedroom (Complex 1–3).'
+                    ? 'Sign in with your mobile number to order inside Kollur Double Bedroom (Complex 1–3).'
                     : step === 'admin_setup'
                       ? 'Choose a separate 4–12 digit code to protect your owner dashboard and approvals.'
                       : 'Confirm your private owner code to unlock shop and staff approvals.'}

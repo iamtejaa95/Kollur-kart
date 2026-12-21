@@ -97,7 +97,7 @@ export function AddressSheet({
                 <span>{dict.deliveryComplexLabel}</span>
               </h2>
               <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Kolluru Double Bedroom (Complex 1–3) · Blocks 1 to 118 with floor & door number.
+                Kollur Double Bedroom (Complex 1–3) · Blocks 1 to 118 with floor & door number.
               </p>
             </div>
             <button
@@ -140,7 +140,7 @@ export function AddressSheet({
                 className="text-center text-xs font-semibold leading-snug px-2 pb-1"
                 style={{ color: 'var(--kk-status-red)' }}
               >
-                {error || 'Sorry! We only deliver inside Kolluru Double Bedroom (Complex 1–3, Blocks 1 to 118).'}
+                {error || 'Sorry! We only deliver inside Kollur Double Bedroom (Complex 1–3, Blocks 1 to 118).'}
               </p>
             )}
           </div>
@@ -262,7 +262,7 @@ export function AddressSheet({
                 }}
                 className="w-4 h-4 rounded shrink-0 accent-[#1E6B47] cursor-pointer"
               />
-              <span>Confirm this is inside Kolluru Double Bedroom (2BHK)</span>
+              <span>Confirm this is inside Kollur Double Bedroom (2BHK)</span>
             </label>
           </form>
         </div>

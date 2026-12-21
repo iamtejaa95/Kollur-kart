@@ -44,7 +44,7 @@ const SECTION_LABELS: Record<HomeSectionId, { title: string; hint: string }> = {
   address_bar: { title: 'Delivery Block & Complex Bar', hint: 'Top delivery address quick selector' },
   hero: { title: 'Welcome / Hero Banner', hint: 'Compact bar in Auto E-Commerce or tall editorial card' },
   quick_categories: { title: 'Visual Category Tiles', hint: 'Photo tiles for Vegetables, Dairy, Staples & Combos' },
-  popular_shelf: { title: 'Popular in Kolluru Shelf', hint: 'Swipeable quick-add shelf of top daily items' },
+  popular_shelf: { title: 'Popular in Kollur Shelf', hint: 'Swipeable quick-add shelf of top daily items' },
   combos: { title: 'Value Combos Strip', hint: 'Featured neighborhood bundle deals' },
   search_bar: { title: 'Category Pills & Inline Filter', hint: 'Filter chips + quick search bar' },
   catalog: { title: 'Main Product Catalog', hint: 'Always visible so customers can always shop' },
@@ -186,7 +186,7 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
             {dict.portalAdmin} · Owner Operations
           </p>
           <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
-            Kolluru Kart Control Center
+            Kollur Kart Control Center
           </h1>
           <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
             {state.shops.length} {state.shops.length === 1 ? 'shop' : 'shops'} · {state.orders.length}{' '}

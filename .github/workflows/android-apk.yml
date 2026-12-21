@@ -1,4 +1,4 @@
-name: Build & Sign Kolluru Kart Android APK
+name: Build & Sign Kollur Kart Android APK
 
 on:
   push:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   build-android-apk:
-    name: Build Android APK
+    name: Build Kollur Kart & Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -34,47 +34,146 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Detect Flutter Android project
+      - name: Detect project stack
         id: detect
         shell: bash
         run: |
           if [ -f "pubspec.yaml" ] && [ -d "android" ]; then
-            echo "is_flutter=true" >> "$GITHUB_OUTPUT"
+            echo "stack=flutter" >> "$GITHUB_OUTPUT"
           else
-            echo "is_flutter=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::No pubspec.yaml + android/ directory found at repository root."
-            echo "::warning::Running web build verification. Add your Flutter Android project files to emit signed .apk files automatically on every push."
+            echo "stack=react-vite" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Set up Node.js 22
+        if: steps.detect.outputs.stack == 'react-vite'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies, test, lint, and build web bundle
+        if: steps.detect.outputs.stack == 'react-vite'
+        shell: bash
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run lint
+          npx --yes tsx --test src/lib/economics.test.ts
+          npm run build
+
+      - name: Upload built web bundle artifact
+        if: steps.detect.outputs.stack == 'react-vite'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kollur-kart-web-${{ github.run_number }}
+          path: dist/
+          retention-days: 30
+
       - name: Set up Java 17 (Temurin)
-        if: steps.detect.outputs.is_flutter == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      # --- React + Vite -> Capacitor Android APK path ---
+      - name: Build Capacitor Android APK from web bundle
+        if: steps.detect.outputs.stack == 'react-vite'
+        shell: bash
+        env:
+          CI: 'true'
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          WORK_DIR="$RUNNER_TEMP/kollur-cap"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+          cp -r dist "$WORK_DIR/dist"
+          cd "$WORK_DIR"
+
+          cat <<'EOF' > package.json
+          {
+            "name": "kollur-kart-android",
+            "version": "1.0.0",
+            "private": true
+          }
+          EOF
+
+          npm install --no-audit --no-fund @capacitor/core@6.2.4 @capacitor/cli@6.2.4 @capacitor/android@6.2.4
+
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              appId: "com.kollur.kart",
+              appName: "Kollur Kart",
+              webDir: "dist",
+              android: { allowMixedContent: true }
+            };
+            const url = (process.env.CAPACITOR_SERVER_URL || "").trim();
+            if (url) {
+              cfg.server = { url, cleartext: url.startsWith("http://") };
+            }
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+          '
+
+          npx --yes cap add android
+          npx --yes cap sync android
+          cd android
+          chmod +x gradlew
+
+          if [ "${{ inputs.build_mode }}" != "debug" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
+            ./gradlew assembleRelease --no-daemon
+            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+            "$ZIPALIGN" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+            "$APKSIGNER" sign \
+              --ks release-keystore.jks \
+              --ks-pass env:KEYSTORE_PASSWORD \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass env:KEY_PASSWORD \
+              --out "$GITHUB_WORKSPACE/kollur-kart-release.apk" \
+              app-aligned.apk
+            rm -f release-keystore.jks app-aligned.apk
+            "$APKSIGNER" verify --verbose "$GITHUB_WORKSPACE/kollur-kart-release.apk"
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/kollur-kart-debug.apk"
+          fi
+
+      # --- Optional Flutter Android path (if pubspec.yaml + android/ are added later) ---
       - name: Set up Flutter SDK
-        if: steps.detect.outputs.is_flutter == 'true'
+        if: steps.detect.outputs.stack == 'flutter'
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
-      - name: Install Flutter packages
-        if: steps.detect.outputs.is_flutter == 'true'
-        run: flutter pub get
-
-      - name: Configure release signing keystore from GitHub Secrets
-        id: signing
-        if: steps.detect.outputs.is_flutter == 'true' && inputs.build_mode != 'debug'
+      - name: Build Flutter Android APK
+        if: steps.detect.outputs.stack == 'flutter'
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+          flutter pub get
+          SIGNED=false
+          if [ "${{ inputs.build_mode }}" != "debug" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
             cat <<EOF > android/key.properties
           storePassword=${KEYSTORE_PASSWORD}
@@ -82,71 +181,32 @@ jobs:
           keyAlias=${KEY_ALIAS}
           storeFile=upload-keystore.jks
           EOF
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing configured."
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Release keystore secrets are not set yet. Falling back to debug-signed APK for testing."
+            SIGNED=true
           fi
 
-      - name: Build Android APK
-        if: steps.detect.outputs.is_flutter == 'true'
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: |
-          DART_DEFINES=""
-          if [ -n "$SUPABASE_URL" ]; then
-            DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_URL=$SUPABASE_URL"
-          fi
-          if [ -n "$SUPABASE_ANON_KEY" ]; then
-            DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
-          fi
-
-          if [ "${{ inputs.build_mode }}" = "debug" ] || [ "${{ steps.signing.outputs.signed }}" != "true" ]; then
-            flutter build apk --debug $DART_DEFINES
-            cp build/app/outputs/flutter-apk/app-debug.apk kolluru-kart-debug.apk
-          else
-            flutter build apk --release --split-per-abi $DART_DEFINES
-            flutter build apk --release $DART_DEFINES
-            cp build/app/outputs/flutter-apk/app-release.apk kolluru-kart-universal.apk
+          if [ "$SIGNED" = "true" ]; then
+            flutter build apk --release --split-per-abi
+            flutter build apk --release
+            cp build/app/outputs/flutter-apk/app-release.apk kollur-kart-universal.apk
             if [ -f "build/app/outputs/flutter-apk/app-arm64-v8a-release.apk" ]; then
-              cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk kolluru-kart-arm64.apk
+              cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk kollur-kart-arm64.apk
             fi
+            rm -f android/app/upload-keystore.jks android/key.properties
+          else
+            flutter build apk --debug
+            cp build/app/outputs/flutter-apk/app-debug.apk kollur-kart-debug.apk
           fi
-
-      - name: Verify APK signature
-        if: steps.detect.outputs.is_flutter == 'true' && steps.signing.outputs.signed == 'true'
-        shell: bash
-        run: |
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ] && [ -f "kolluru-kart-universal.apk" ]; then
-            "$APKSIGNER" verify --verbose kolluru-kart-universal.apk
-          fi
-
-      - name: Clean up decoded signing key
-        if: always() && steps.detect.outputs.is_flutter == 'true'
-        run: rm -f android/app/upload-keystore.jks android/key.properties
-
-      - name: Verify Web App Build (when Flutter files are not at root)
-        if: steps.detect.outputs.is_flutter != 'true'
-        run: |
-          npm ci
-          npm run lint
-          npm run build
 
       - name: Upload APK artifact
-        if: steps.detect.outputs.is_flutter == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: kolluru-kart-apk-${{ github.run_number }}
-          path: kolluru-kart-*.apk
+          name: kollur-kart-apk-${{ github.run_number }}
+          path: kollur-kart-*.apk
           retention-days: 30
 
-      - name: Publish signed APK to GitHub Release on version tags
-        if: steps.detect.outputs.is_flutter == 'true' && startsWith(github.ref, 'refs/tags/v')
+      - name: Publish APK to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: kolluru-kart-*.apk
+          files: kollur-kart-*.apk
           generate_release_notes: true

@@ -656,7 +656,7 @@ export function CustomerFeed({
               onChange={(e) => onInsideKolluruChange(e.target.checked)}
               className="w-4 h-4 rounded shrink-0 accent-[#1E6B47] cursor-pointer"
             />
-            <span>Kolluru Double Bedroom (2BHK) flat — Complex 1, 2 or 3 only</span>
+            <span>Kollur Double Bedroom (2BHK) flat — Complex 1, 2 or 3 only</span>
           </label>
 
           {!isInsideKolluru2Bhk && (
@@ -675,7 +675,7 @@ export function CustomerFeed({
                 />
               </div>
               <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-status-red)' }}>
-                Sorry! Delivery is only available inside Kolluru Double Bedroom (Complex 1–3, Blocks 1 to 118). Outside orders are paused.
+                Sorry! Delivery is only available inside Kollur Double Bedroom (Complex 1–3, Blocks 1 to 118). Outside orders are paused.
               </p>
             </div>
           )}
@@ -833,10 +833,10 @@ export function CustomerFeed({
     popular_shelf: () => {
       if (autoHidePromoForFocus || popularProducts.length === 0) return null;
       return (
-        <section key="popular_shelf" className="space-y-3" aria-label="Popular in Kolluru">
+        <section key="popular_shelf" className="space-y-3" aria-label="Popular in Kollur">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Popular in Kolluru
+              Popular in Kollur
             </h2>
             <span className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
               Swipe for more
