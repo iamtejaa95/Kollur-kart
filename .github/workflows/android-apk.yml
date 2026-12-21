@@ -55,12 +55,12 @@ jobs:
         shell: bash
         run: |
           if [ -f "package-lock.json" ]; then
-            npm ci
+            npm ci --legacy-peer-deps --no-audit --no-fund
           else
-            npm install --no-audit --no-fund
+            npm install --legacy-peer-deps --no-audit --no-fund
           fi
           npm run lint
-          npx --yes tsx --test src/lib/economics.test.ts
+          ./node_modules/.bin/tsx --test src/lib/economics.test.ts
           npm run build
 
       - name: Upload built web bundle artifact
@@ -80,8 +80,9 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
       # --- React + Vite -> Capacitor Android APK path ---
@@ -110,7 +111,7 @@ jobs:
           }
           EOF
 
-          npm install --no-audit --no-fund @capacitor/core@6.2.4 @capacitor/cli@6.2.4 @capacitor/android@6.2.4
+          npm install --legacy-peer-deps --no-audit --no-fund @capacitor/core@6.2.4 @capacitor/cli@6.2.4 @capacitor/android@6.2.4
 
           node -e '
             const fs = require("fs");
@@ -127,9 +128,13 @@ jobs:
             fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
           '
 
-          npx --yes cap add android
-          npx --yes cap sync android
+          ./node_modules/.bin/cap add android
+          ./node_modules/.bin/cap sync android
           cd android
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_DIR" ]; then
+            echo "sdk.dir=$SDK_DIR" > local.properties
+          fi
           chmod +x gradlew
 
           if [ "${{ inputs.build_mode }}" != "debug" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
