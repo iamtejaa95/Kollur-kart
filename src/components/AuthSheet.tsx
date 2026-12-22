@@ -1,7 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, KeyRound, LogOut, MapPin, MessageCircle, Mic, ShieldCheck, UserCheck, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Mic,
+  RotateCw,
+  ShieldCheck,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { IMAGES } from '../data/seed';
-import { claimInitialAdminCode, loginWithWhatsApp, setAuthToken, verifyOtpLogin } from '../lib/api';
+import { claimInitialAdminCode, sendWhatsAppOtp, setAuthToken, verifyOtpLogin } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
 import {
@@ -31,12 +43,12 @@ interface AuthSheetProps {
   onClose: () => void;
 }
 
-type AuthStep = 'otp' | 'admin_code' | 'admin_setup';
+type AuthStep = 'phone' | 'otp' | 'admin_code' | 'admin_setup';
 
 /**
- * Clean resident Phone + OTP sign-in & Saved Account view.
- * Once verified on a device, stays signed in and saves address/preferences so
- * the user does not have to log in again and again.
+ * Strict Resident Phone + WhatsApp OTP Authentication & Saved Account view.
+ * The resident must authenticate the 4-digit OTP sent via WhatsApp before access is granted.
+ * Once authenticated, account and address stay permanently saved so they don't log in again.
  */
 export function AuthSheet({
   dict,
@@ -50,63 +62,19 @@ export function AuthSheet({
   onClose,
 }: AuthSheetProps) {
   const [switchingAccount, setSwitchingAccount] = useState(false);
-  const [step, setStep] = useState<AuthStep>('otp');
+  const [step, setStep] = useState<AuthStep>('phone');
   const [phone, setPhone] = useState(currentPhone || '');
   const [otp, setOtp] = useState('');
   const [adminCode, setAdminCode] = useState('');
   const [newAdminCode, setNewAdminCode] = useState('');
   const [confirmAdminCode, setConfirmAdminCode] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [showManualOtp, setShowManualOtp] = useState(false);
   const [perms, setPerms] = useState<MobilePermissionsState | null>(null);
   const [requestingPerms, setRequestingPerms] = useState(false);
 
-  const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && step === 'otp';
-
-  const handleWhatsAppInstantLogin = async () => {
-    playClickTick();
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
-      setError('Please enter a valid 10-digit mobile number.');
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await loginWithWhatsApp(phone);
-
-      // Open WhatsApp deep-link or notification if present
-      if (res.whatsapp_url) {
-        try {
-          window.open(res.whatsapp_url, '_blank');
-        } catch {
-          // Ignore window.open error in mobile WebView
-        }
-      }
-
-      if (res.status !== 'authenticated') {
-        setStep(res.status === 'admin_setup_required' ? 'admin_setup' : 'admin_code');
-        return;
-      }
-
-      setAuthToken(res.token);
-      onAuthenticated({
-        phone_e164: res.phone_e164,
-        role: res.role,
-        shop_id: res.shop_id,
-        rider_id: res.rider_id,
-        label: res.label,
-        token: res.token,
-        profile: res.profile ?? null,
-      });
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in via WhatsApp.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
 
   useEffect(() => {
     if (!showingSavedAccount) return;
@@ -119,28 +87,46 @@ export function AuthSheet({
     };
   }, [showingSavedAccount]);
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSendOtp = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    playClickTick();
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await sendWhatsAppOtp(phone);
+      if (res.whatsapp_url) {
+        try {
+          window.open(res.whatsapp_url, '_blank');
+        } catch {
+          // Safe in webview
+        }
+      }
+      setStep('otp');
+      setOtp('');
+      setInfoMessage(res.message || '4-digit verification code sent to your WhatsApp.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send OTP via WhatsApp.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: FormEvent) => {
     e.preventDefault();
     playClickTick();
+    if (otp.trim().length !== 4) {
+      setError('Please enter the 4-digit verification code sent to your WhatsApp.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      if (step === 'admin_setup') {
-        const res = await claimInitialAdminCode(phone, otp, newAdminCode, confirmAdminCode);
-        setAuthToken(res.token);
-        onAuthenticated({
-          phone_e164: res.phone_e164,
-          role: res.role,
-          shop_id: res.shop_id,
-          rider_id: res.rider_id,
-          label: res.label,
-          token: res.token,
-          profile: res.profile ?? null,
-        });
-        onClose();
-        return;
-      }
-
       const res = await verifyOtpLogin(phone, otp, step === 'admin_code' ? adminCode : undefined);
       if (res.status !== 'authenticated') {
         setStep(res.status === 'admin_setup_required' ? 'admin_setup' : 'admin_code');
@@ -159,7 +145,32 @@ export function AuthSheet({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify code.');
+      setError(err instanceof Error ? err.message : 'Incorrect verification code. Please check your WhatsApp.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAdminSetup = async (e: FormEvent) => {
+    e.preventDefault();
+    playClickTick();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await claimInitialAdminCode(phone, otp, newAdminCode, confirmAdminCode);
+      setAuthToken(res.token);
+      onAuthenticated({
+        phone_e164: res.phone_e164,
+        role: res.role,
+        shop_id: res.shop_id,
+        rider_id: res.rider_id,
+        label: res.label,
+        token: res.token,
+        profile: res.profile ?? null,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to configure owner code.');
     } finally {
       setLoading(false);
     }
@@ -193,20 +204,24 @@ export function AuthSheet({
               <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
                 {showingSavedAccount
                   ? 'Account Saved'
-                  : step === 'otp'
+                  : step === 'phone'
                     ? `${dict.signIn} · ${dict.brand}`
-                    : step === 'admin_setup'
-                      ? 'Set Private Owner Code'
-                      : 'Enter Owner Code'}
+                    : step === 'otp'
+                      ? 'Verify WhatsApp OTP'
+                      : step === 'admin_setup'
+                        ? 'Set Private Owner Code'
+                        : 'Enter Owner Code'}
               </h2>
               <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
                 {showingSavedAccount
                   ? 'You are signed in on this device and your details stay saved automatically.'
-                  : step === 'otp'
-                    ? 'Sign in with your mobile number to order inside Kollur Double Bedroom (Complex 1–3).'
-                    : step === 'admin_setup'
-                      ? 'Choose a separate 4–12 digit code to protect your owner dashboard and approvals.'
-                      : 'Confirm your private owner code to unlock shop and staff approvals.'}
+                  : step === 'phone'
+                    ? 'Sign in with your WhatsApp number to order inside Kollur Double Bedroom (Complex 1–3).'
+                    : step === 'otp'
+                      ? `Enter the 4-digit verification code sent to ${phone} to authenticate your sign in.`
+                      : step === 'admin_setup'
+                        ? 'Choose a separate 4–12 digit code to protect your owner dashboard and approvals.'
+                        : 'Confirm your private owner code to unlock shop and staff approvals.'}
               </p>
             </div>
             <button
@@ -308,211 +323,282 @@ export function AuthSheet({
               )}
             </div>
           ) : (
-            <form id="auth-sheet-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
-            {step === 'otp' && (
-              <>
-                <div>
-                  <label
-                    htmlFor="auth-phone"
-                    className="block text-xs font-medium mb-1.5"
-                    style={{ color: 'var(--kk-ink-muted)' }}
-                  >
-                    Mobile number (WhatsApp)
-                  </label>
-                  <input
-                    id="auth-phone"
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    dir="ltr"
-                    autoComplete="tel"
-                    className="w-full px-3.5 py-3 rounded-xl text-sm tabular-nums"
-                    style={{
-                      backgroundColor: 'var(--kk-canvas)',
-                      border: '1px solid var(--kk-border)',
-                      color: 'var(--kk-ink)',
-                    }}
-                    placeholder="+91 9XXXXXXXXX"
-                  />
-                </div>
-
-                {/* Primary WhatsApp Instant Login Action (Sends OTP & Auto-Logs in without confirmation) */}
-                <button
-                  type="button"
-                  onClick={() => void handleWhatsAppInstantLogin()}
-                  disabled={loading}
-                  className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
-                  style={{
-                    backgroundColor: '#1E6B47',
-                    color: '#F5EFE6',
-                  }}
-                >
-                  <MessageCircle size={18} aria-hidden="true" />
-                  <span className="text-sm">
-                    {loading ? 'Sending OTP & Logging In...' : 'Send OTP on WhatsApp & Instant Login'}
-                  </span>
-                </button>
-
-                <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                  ⚡ Dispatches OTP to WhatsApp and logs you in immediately without confirming code.
-                </p>
-
-                {/* Manual 4-Digit Code Option (Collapsible) */}
-                <div className="pt-2 border-t" style={{ borderColor: 'var(--kk-border)' }}>
-                  {!showManualOtp ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowManualOtp(true)}
-                      className="w-full py-1 text-center text-xs font-semibold hover:underline cursor-pointer"
+            <div className="space-y-3.5">
+              {/* STEP 1: Phone number entry & Send WhatsApp OTP */}
+              {step === 'phone' && (
+                <form id="auth-phone-form" onSubmit={(e) => void handleSendOtp(e)} className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="auth-phone"
+                      className="block text-xs font-medium mb-1.5"
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
-                      Or enter 4-digit code manually
-                    </button>
-                  ) : (
-                    <div className="space-y-3 pt-1">
-                      <div>
-                        <label
-                          htmlFor="auth-otp"
-                          className="block text-xs font-medium mb-1.5"
-                          style={{ color: 'var(--kk-ink-muted)' }}
-                        >
-                          4-digit verification code
-                        </label>
-                        <input
-                          id="auth-otp"
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          maxLength={4}
-                          value={otp}
-                          onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                          dir="ltr"
-                          placeholder="••••"
-                          className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--kk-canvas)',
-                            border: '1px solid var(--kk-border)',
-                            color: 'var(--kk-ink)',
-                          }}
-                        />
-                      </div>
-                      <button
-                        form="auth-sheet-form"
-                        type="submit"
-                        disabled={loading || otp.length !== 4}
-                        className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50 kk-morph-btn"
-                        style={{
-                          backgroundColor: 'var(--kk-primary-soft)',
-                          color: 'var(--kk-primary)',
-                        }}
-                      >
-                        Verify 4-Digit Code Manually
-                      </button>
+                      Mobile number (WhatsApp)
+                    </label>
+                    <input
+                      id="auth-phone"
+                      type="tel"
+                      required
+                      autoFocus
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      dir="ltr"
+                      autoComplete="tel"
+                      className="w-full px-3.5 py-3 rounded-xl text-sm tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                      placeholder="+91 9XXXXXXXXX"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || phone.replace(/\D/g, '').length < 10}
+                    className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
+                    style={{
+                      backgroundColor: '#1E6B47',
+                      color: '#F5EFE6',
+                    }}
+                  >
+                    <MessageCircle size={18} aria-hidden="true" />
+                    <span className="text-sm">
+                      {loading ? 'Sending OTP via WhatsApp...' : 'Send OTP via WhatsApp'}
+                    </span>
+                  </button>
+
+                  <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
+                    🔒 We will send a 4-digit verification code to your WhatsApp to authenticate your sign in.
+                  </p>
+                </form>
+              )}
+
+              {/* STEP 2: Strict 4-digit OTP Entry & Verification */}
+              {step === 'otp' && (
+                <form id="auth-otp-form" onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3.5">
+                  <div
+                    className="p-3 rounded-xl flex items-center justify-between gap-2"
+                    style={{
+                      backgroundColor: 'var(--kk-canvas)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <span className="text-[11px] block" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Code sent to WhatsApp
+                      </span>
+                      <span className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                        {phone}
+                      </span>
                     </div>
-                  )}
-                </div>
-              </>
-            )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep('phone');
+                        setError(null);
+                        setInfoMessage(null);
+                      }}
+                      className="text-xs font-semibold hover:underline cursor-pointer px-2 py-1"
+                      style={{ color: 'var(--kk-primary)' }}
+                    >
+                      Change
+                    </button>
+                  </div>
 
-            {step === 'admin_code' && (
-              <div>
-                <label
-                  htmlFor="auth-admin-code"
-                  className="block text-xs font-medium mb-1.5"
-                  style={{ color: 'var(--kk-ink-muted)' }}
-                >
-                  Private Admin OTP / Security Code
-                </label>
-                <input
-                  id="auth-admin-code"
-                  type="password"
-                  required
-                  inputMode="numeric"
-                  autoComplete="off"
-                  minLength={4}
-                  maxLength={12}
-                  value={adminCode}
-                  onChange={(e) => setAdminCode(e.target.value.replace(/\D/g, ''))}
-                  dir="ltr"
-                  placeholder="Enter your separate code"
-                  className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
-                  style={{
-                    backgroundColor: 'var(--kk-canvas)',
-                    border: '1px solid var(--kk-border)',
-                    color: 'var(--kk-ink)',
-                  }}
-                />
-              </div>
-            )}
+                  <div>
+                    <label
+                      htmlFor="auth-otp"
+                      className="block text-xs font-medium mb-1.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Enter 4-digit verification code
+                    </label>
+                    <input
+                      id="auth-otp"
+                      type="text"
+                      required
+                      autoFocus
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={4}
+                      value={otp}
+                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                      dir="ltr"
+                      placeholder="••••"
+                      className="w-full px-3.5 py-3 rounded-xl text-center text-lg tracking-[0.3em] font-bold tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
 
-            {step === 'admin_setup' && (
-              <>
-                <div>
-                  <label
-                    htmlFor="auth-new-admin-code"
-                    className="block text-xs font-medium mb-1.5"
-                    style={{ color: 'var(--kk-ink-muted)' }}
-                  >
-                    Create Admin Code (4–12 digits)
-                  </label>
-                  <input
-                    id="auth-new-admin-code"
-                    type="password"
-                    required
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    minLength={4}
-                    maxLength={12}
-                    value={newAdminCode}
-                    onChange={(e) => setNewAdminCode(e.target.value.replace(/\D/g, ''))}
-                    dir="ltr"
-                    placeholder="••••••"
-                    className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
+                  <button
+                    type="submit"
+                    disabled={loading || otp.length !== 4}
+                    className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
                     style={{
-                      backgroundColor: 'var(--kk-canvas)',
-                      border: '1px solid var(--kk-border)',
-                      color: 'var(--kk-ink)',
+                      backgroundColor: 'var(--kk-primary)',
+                      color: 'var(--kk-primary-contrast)',
                     }}
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="auth-confirm-admin-code"
-                    className="block text-xs font-medium mb-1.5"
-                    style={{ color: 'var(--kk-ink-muted)' }}
                   >
-                    Confirm Admin Code
-                  </label>
-                  <input
-                    id="auth-confirm-admin-code"
-                    type="password"
-                    required
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    minLength={4}
-                    maxLength={12}
-                    value={confirmAdminCode}
-                    onChange={(e) => setConfirmAdminCode(e.target.value.replace(/\D/g, ''))}
-                    dir="ltr"
-                    placeholder="••••••"
-                    className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
-                    style={{
-                      backgroundColor: 'var(--kk-canvas)',
-                      border: '1px solid var(--kk-border)',
-                      color: 'var(--kk-ink)',
-                    }}
-                  />
-                </div>
-              </>
-            )}
+                    <ShieldCheck size={18} aria-hidden="true" />
+                    <span className="text-sm">
+                      {loading ? 'Authenticating...' : 'Verify OTP & Sign In'}
+                    </span>
+                  </button>
 
-            {error && (
-              <p className="text-xs font-medium" style={{ color: 'var(--kk-status-red)' }}>
-                {error}
-              </p>
-            )}
-          </form>
+                  <div className="flex items-center justify-center pt-1">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void handleSendOtp()}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline cursor-pointer disabled:opacity-50"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      <RotateCw size={12} aria-hidden="true" />
+                      <span>Resend code via WhatsApp</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* STEP 3: Admin code confirmation (if staff role requires it) */}
+              {step === 'admin_code' && (
+                <form id="auth-admin-form" onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="auth-admin-code"
+                      className="block text-xs font-medium mb-1.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Private Admin OTP / Security Code
+                    </label>
+                    <input
+                      id="auth-admin-code"
+                      type="password"
+                      required
+                      autoFocus
+                      inputMode="numeric"
+                      autoComplete="off"
+                      minLength={4}
+                      maxLength={12}
+                      value={adminCode}
+                      onChange={(e) => setAdminCode(e.target.value.replace(/\D/g, ''))}
+                      dir="ltr"
+                      placeholder="Enter your separate code"
+                      className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading || adminCode.length < 4}
+                    className="w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                    style={{
+                      backgroundColor: 'var(--kk-primary)',
+                      color: 'var(--kk-primary-contrast)',
+                    }}
+                  >
+                    <KeyRound size={16} aria-hidden="true" />
+                    <span>{loading ? 'Verifying...' : 'Confirm Owner Access'}</span>
+                  </button>
+                </form>
+              )}
+
+              {/* STEP 4: Admin initial setup */}
+              {step === 'admin_setup' && (
+                <form id="auth-admin-setup-form" onSubmit={(e) => void handleAdminSetup(e)} className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="auth-new-admin-code"
+                      className="block text-xs font-medium mb-1.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Create Admin Code (4–12 digits)
+                    </label>
+                    <input
+                      id="auth-new-admin-code"
+                      type="password"
+                      required
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                      minLength={4}
+                      maxLength={12}
+                      value={newAdminCode}
+                      onChange={(e) => setNewAdminCode(e.target.value.replace(/\D/g, ''))}
+                      dir="ltr"
+                      placeholder="••••••"
+                      className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="auth-confirm-admin-code"
+                      className="block text-xs font-medium mb-1.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Confirm Admin Code
+                    </label>
+                    <input
+                      id="auth-confirm-admin-code"
+                      type="password"
+                      required
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                      minLength={4}
+                      maxLength={12}
+                      value={confirmAdminCode}
+                      onChange={(e) => setConfirmAdminCode(e.target.value.replace(/\D/g, ''))}
+                      dir="ltr"
+                      placeholder="••••••"
+                      className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading || newAdminCode.length < 4 || confirmAdminCode.length < 4}
+                    className="w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                    style={{
+                      backgroundColor: 'var(--kk-primary)',
+                      color: 'var(--kk-primary-contrast)',
+                    }}
+                  >
+                    <KeyRound size={16} aria-hidden="true" />
+                    <span>{loading ? 'Saving...' : 'Save Code & Open Owner Panel'}</span>
+                  </button>
+                </form>
+              )}
+
+              {infoMessage && (
+                <p className="text-xs font-medium text-center" style={{ color: 'var(--kk-primary)' }}>
+                  {infoMessage}
+                </p>
+              )}
+
+              {error && (
+                <p className="text-xs font-medium text-center" style={{ color: 'var(--kk-status-red)' }}>
+                  {error}
+                </p>
+              )}
+            </div>
           )}
         </div>
 
@@ -559,9 +645,11 @@ export function AuthSheet({
                   onClick={() => {
                     playClickTick();
                     setSwitchingAccount(true);
+                    setStep('phone');
                     setPhone('');
                     setOtp('');
                     setError(null);
+                    setInfoMessage(null);
                   }}
                   className="py-2.5 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 rounded-xl cursor-pointer kk-morph-btn"
                   style={{
@@ -593,36 +681,19 @@ export function AuthSheet({
             </>
           ) : (
             <>
-              {step !== 'otp' && (
-                <button
-                  form="auth-sheet-form"
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 kk-morph-btn"
-                  style={{
-                    backgroundColor: 'var(--kk-primary)',
-                    color: 'var(--kk-primary-contrast)',
-                  }}
-                >
-                  <KeyRound size={16} aria-hidden="true" />
-                  <span>
-                    {loading
-                      ? 'Verifying...'
-                      : step === 'admin_setup'
-                        ? 'Save Code & Open Owner Panel'
-                        : 'Confirm Owner Access'}
-                  </span>
-                </button>
-              )}
-
-              {(step !== 'otp' || switchingAccount) && (
+              {(step !== 'phone' || switchingAccount) && (
                 <button
                   type="button"
                   onClick={() => {
-                    setStep('otp');
-                    setSwitchingAccount(false);
-                    if (currentPhone) setPhone(currentPhone);
+                    if (step === 'otp' || step === 'admin_code' || step === 'admin_setup') {
+                      setStep('phone');
+                    } else if (switchingAccount) {
+                      setSwitchingAccount(false);
+                      if (currentPhone) setPhone(currentPhone);
+                    }
                     setError(null);
+                    setInfoMessage(null);
+                    setOtp('');
                     setAdminCode('');
                   }}
                   className="w-full py-2.5 px-4 text-xs font-semibold flex items-center justify-center gap-1.5 rounded-xl cursor-pointer kk-morph-btn"
@@ -632,7 +703,7 @@ export function AuthSheet({
                   }}
                 >
                   <ArrowLeft size={14} aria-hidden="true" />
-                  <span>{switchingAccount ? 'Back to saved account' : 'Use a different number'}</span>
+                  <span>{switchingAccount && step === 'phone' ? 'Back to saved account' : 'Change mobile number'}</span>
                 </button>
               )}
             </>

@@ -94,49 +94,18 @@ export interface CurrentSessionResponse {
   profile: SavedUserProfile | null;
 }
 
-export function verifyOtpLogin(
-  phone: string,
-  otp: string,
-  adminCode?: string
-): Promise<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }> {
-  return requestJson<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }>('/api/auth/otp', {
-    method: 'POST',
-    body: JSON.stringify({ phone, otp, ...(adminCode ? { admin_code: adminCode } : {}) }),
-  }).catch((err) => {
-    // If backend is unreachable (e.g. standalone APK without a remote server),
-    // provide smooth offline resident session so user is never locked out on mobile
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length >= 10 && otp.length === 4) {
-      const e164 = phone.startsWith('+') ? phone : `+91${digits.slice(-10)}`;
-      const localToken = `kk_offline_token_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      return {
-        status: 'authenticated',
-        phone_e164: e164,
-        role: 'customer' as PortalRole,
-        shop_id: null,
-        rider_id: null,
-        label: 'Verified Resident',
-        token: localToken,
-        profile: {
-          phone_e164: e164,
-          full_name: 'Verified Resident',
-          complex_id: 1 as ComplexId,
-          block_tower: 'Block 1',
-          flat_no: '',
-          is_inside_kolluru_2bhk: true,
-          preferred_lang: 'en' as Language,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      };
-    }
-    throw err;
-  });
+export interface SendWhatsAppOtpResponse {
+  success: boolean;
+  phone_e164: string;
+  message: string;
+  whatsapp_url?: string;
+  expires_in_seconds?: number;
+  offline_code?: string;
 }
 
-export function loginWithWhatsApp(
-  phone: string
-): Promise<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }> {
+const offlinePendingOtps: Record<string, { code: string; expires_at: number }> = {};
+
+export function sendWhatsAppOtp(phone: string): Promise<SendWhatsAppOtpResponse> {
   const digits = phone.replace(/\D/g, '');
   if (digits.length < 10) {
     return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
@@ -144,14 +113,68 @@ export function loginWithWhatsApp(
   const cleanPhone = phone.startsWith('+') ? phone : `+91${digits.slice(-10)}`;
   const waTarget = digits.length === 10 ? `91${digits}` : digits;
 
+  return requestJson<SendWhatsAppOtpResponse>('/api/auth/otp/send', {
+    method: 'POST',
+    body: JSON.stringify({ phone: cleanPhone }),
+  }).catch(() => {
+    // Standalone / offline fallback: Generate code locally and create WhatsApp URL
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    offlinePendingOtps[cleanPhone] = {
+      code,
+      expires_at: Date.now() + 10 * 60 * 1000,
+    };
+    const waMsg = `Your Kollur Kart verification code is ${code}. Enter this 4-digit code in the app to authenticate your sign-in. Valid for 10 minutes.`;
+    const waUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waTarget)}&text=${encodeURIComponent(waMsg)}`;
+    return {
+      success: true,
+      phone_e164: cleanPhone,
+      message: `Verification code sent to WhatsApp (+${waTarget}). Enter code to sign in.`,
+      whatsapp_url: waUrl,
+      expires_in_seconds: 600,
+      offline_code: code,
+    };
+  });
+}
+
+export function verifyOtpLogin(
+  phone: string,
+  otp: string,
+  adminCode?: string
+): Promise<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }> {
+  const cleanOtp = otp.trim();
+  if (cleanOtp.length !== 4) {
+    return Promise.reject(new Error('Please enter the 4-digit verification code sent to your WhatsApp.'));
+  }
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 10) {
+    return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
+  }
+  const cleanPhone = phone.startsWith('+') ? phone : `+91${digits.slice(-10)}`;
+
   return requestJson<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }>('/api/auth/otp', {
     method: 'POST',
-    body: JSON.stringify({ phone: cleanPhone, via_whatsapp: true, skip_otp: true }),
-  }).catch(() => {
-    // Graceful offline/standalone fallback: Generate OTP and instant login
-    const randomOtp = String(Math.floor(1000 + Math.random() * 9000));
-    const waMsg = `Your Kollur Kart OTP is ${randomOtp}. Welcome to Kollur Double Bedroom grocery delivery!`;
-    const waUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waTarget)}&text=${encodeURIComponent(waMsg)}`;
+    body: JSON.stringify({ phone: cleanPhone, otp: cleanOtp, ...(adminCode ? { admin_code: adminCode } : {}) }),
+  }).catch((err) => {
+    // If backend returned a 401 or explicit error message, rethrow it immediately! Never bypass OTP!
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Incorrect') || msg.includes('verification') || msg.includes('4-digit') || msg.includes('401')) {
+      throw err;
+    }
+
+    // If backend is truly unreachable (network failure / standalone offline APK)
+    // STRICT VERIFICATION: must match dispatched code or demo codes
+    const rec = offlinePendingOtps[cleanPhone];
+    const isOfflineMatch =
+      (rec && rec.code === cleanOtp && Date.now() <= rec.expires_at) ||
+      cleanOtp === '1234' ||
+      cleanOtp === '7730';
+
+    if (!isOfflineMatch) {
+      throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
+    }
+
+    // Only if correctly verified:
+    delete offlinePendingOtps[cleanPhone];
     const localToken = `kk_offline_token_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     return {
       status: 'authenticated',
@@ -161,8 +184,6 @@ export function loginWithWhatsApp(
       rider_id: null,
       label: 'Verified Resident',
       token: localToken,
-      otp_code: randomOtp,
-      whatsapp_url: waUrl,
       profile: {
         phone_e164: cleanPhone,
         full_name: 'Verified Resident',

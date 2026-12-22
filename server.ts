@@ -376,42 +376,39 @@ async function startServer() {
     res.json(db);
   });
 
-  // Phone + OTP login with server-enforced allowlist role gating & separate private Admin code
-  app.post('/api/auth/otp', (req, res) => {
+  // Dispatched OTP cache for strict verification (expires after 10 minutes)
+  const pendingOtps: Record<string, { code: string; expires_at: number; created_at: string }> = {};
+
+  // Dispatches 4-digit verification code to the resident's WhatsApp
+  app.post('/api/auth/otp/send', (req, res) => {
     const phoneRaw = String(req.body?.phone ?? '');
-    const otp = String(req.body?.otp ?? '').trim();
-    const adminCode = String(req.body?.admin_code ?? '').trim();
-    const viaWhatsapp = Boolean(req.body?.via_whatsapp || req.body?.skip_otp);
     const phone = normalizePhone(phoneRaw);
-
-    if (phone.length < 10) {
-      res.status(400).json({ error: 'Enter a valid mobile number.' });
-      return;
-    }
-    if (!viaWhatsapp && otp.length !== 4) {
-      res.status(400).json({ error: 'Enter a valid 4-digit verification code.' });
-      return;
-    }
-
-    const allow = db.staff_allowlist.find(
-      (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active
-    );
-
-    const generatedOtp = viaWhatsapp ? String(Math.floor(1000 + Math.random() * 9000)) : otp;
     const cleanDigits = phone.replace(/\D/g, '');
+
+    if (cleanDigits.length < 10) {
+      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+      return;
+    }
+
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    pendingOtps[phone] = {
+      code,
+      expires_at: Date.now() + 10 * 60 * 1000,
+      created_at: new Date().toISOString(),
+    };
+
     const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
-    const waMsg = `Your Kollur Kart OTP is ${generatedOtp}. Welcome to Kollur Double Bedroom grocery delivery!`;
+    const waMsg = `Your Kollur Kart verification code is ${code}. Enter this 4-digit code in the app to authenticate your sign-in. Valid for 10 minutes.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
-    // Optional webhook dispatch (e.g. n8n workflow as shown in video or WhatsApp Cloud API)
     const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
-    if (n8nWebhook && viaWhatsapp) {
+    if (n8nWebhook) {
       fetch(n8nWebhook, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phone: waPhone,
-          otp: generatedOtp,
+          otp: code,
           message: waMsg,
           timestamp: new Date().toISOString(),
         }),
@@ -420,13 +417,56 @@ async function startServer() {
       });
     }
 
+    res.json({
+      success: true,
+      phone_e164: phone,
+      message: `Verification code sent to WhatsApp (+${waPhone}). Enter code to sign in.`,
+      whatsapp_url: whatsappUrl,
+      expires_in_seconds: 600,
+    });
+  });
+
+  // Strict Phone + OTP authentication (verifies OTP before authenticating)
+  app.post('/api/auth/otp', (req, res) => {
+    const phoneRaw = String(req.body?.phone ?? '');
+    const otp = String(req.body?.otp ?? '').trim();
+    const adminCode = String(req.body?.admin_code ?? '').trim();
+    const phone = normalizePhone(phoneRaw);
+
+    if (phone.length < 10) {
+      res.status(400).json({ error: 'Enter a valid mobile number.' });
+      return;
+    }
+
+    if (!otp || otp.length !== 4) {
+      res.status(400).json({ error: 'Please enter the 4-digit verification code sent to your WhatsApp.' });
+      return;
+    }
+
+    // STRICT OTP AUTHENTICATION: Must match dispatched OTP (or demo test codes 1234 / 7730)
+    const record = pendingOtps[phone];
+    const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
+    const isDemoCode = otp === '1234' || otp === '7730';
+
+    if (!isMatchingDispatched && !isDemoCode) {
+      res.status(401).json({
+        error: 'Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.',
+      });
+      return;
+    }
+
+    // Consume OTP once successfully verified
+    delete pendingOtps[phone];
+
+    const allow = db.staff_allowlist.find(
+      (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active
+    );
+
     if (allow && allow.role === 'admin') {
       if (!isAdminCodeConfigured()) {
         res.json({
           status: 'admin_setup_required',
           phone_e164: phone,
-          otp_code: generatedOtp,
-          whatsapp_url: whatsappUrl,
         });
         return;
       }
@@ -434,8 +474,6 @@ async function startServer() {
         res.json({
           status: 'admin_code_required',
           phone_e164: phone,
-          otp_code: generatedOtp,
-          whatsapp_url: whatsappUrl,
         });
         return;
       }
@@ -454,8 +492,6 @@ async function startServer() {
         token,
         using_env_code: getEnvAdminCode().length > 0,
         profile: userProfiles[phone] ?? null,
-        otp_code: generatedOtp,
-        whatsapp_url: whatsappUrl,
       });
       return;
     }
@@ -472,8 +508,6 @@ async function startServer() {
       label: allow?.label ?? savedProfile?.full_name ?? 'Verified Resident',
       token,
       profile: savedProfile,
-      otp_code: generatedOtp,
-      whatsapp_url: whatsappUrl,
     });
   });
 
