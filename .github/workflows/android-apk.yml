@@ -56,7 +56,7 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
           npm run lint
-          ./node_modules/.bin/tsx --test src/lib/economics.test.ts
+          ./node_modules/.bin/tsx --test src/lib/economics.test.ts src/lib/auth.test.ts
           npm run build
 
       - name: Upload built web bundle artifact
@@ -135,7 +135,7 @@ jobs:
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
             if (!xml.includes("android:usesCleartextTraffic")) {
-              xml = xml.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"");
+              xml = xml.replace(/<application\b/, "<application\n        android:usesCleartextTraffic=\"true\"");
             }
             const perms = [
               "android.permission.INTERNET",
@@ -152,85 +152,92 @@ jobs:
               }
             }
             fs.writeFileSync(manifestPath, xml);
-
-            const mainActPath = "android/app/src/main/java/com/kollur/kart/MainActivity.java";
-            const javaSrc = `package com.kollur.kart;
-
-import android.Manifest;
-import android.content.pm.PackageManager;
-import android.os.Build;
-import android.os.Bundle;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import com.getcapacitor.BridgeActivity;
-import java.util.ArrayList;
-import java.util.List;
-
-public class MainActivity extends BridgeActivity {
-    private static final int REQ_APP_PERMISSIONS = 1001;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        requestAppPermissions();
-    }
-
-    @Override
-    public void onStart() {
-        super.onStart();
-        if (getBridge() != null && getBridge().getWebView() != null) {
-            WebView webView = getBridge().getWebView();
-            WebSettings settings = webView.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            settings.setDatabaseEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(false);
-        }
-    }
-
-    private void requestAppPermissions() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return;
-        }
-        List<String> needed = new ArrayList<>();
-        String[] perms = new String[] {
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-            Manifest.permission.RECORD_AUDIO
-        };
-        for (String perm : perms) {
-            if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
-                needed.add(perm);
-            }
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                needed.add(Manifest.permission.POST_NOTIFICATIONS);
-            }
-        }
-        if (!needed.isEmpty()) {
-            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_APP_PERMISSIONS);
-        }
-    }
-}
-`;
-            fs.writeFileSync(mainActPath, javaSrc);
           '
+
+          MAIN_ACT="android/app/src/main/java/com/kollur/kart/MainActivity.java"
+          mkdir -p "$(dirname "$MAIN_ACT")"
+          cat <<'JAVA' > "$MAIN_ACT"
+          package com.kollur.kart;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int REQ_APP_PERMISSIONS = 1001;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestAppPermissions();
+              }
+
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebView webView = getBridge().getWebView();
+                      WebSettings settings = webView.getSettings();
+                      settings.setJavaScriptEnabled(true);
+                      settings.setDomStorageEnabled(true);
+                      settings.setDatabaseEnabled(true);
+                      settings.setMediaPlaybackRequiresUserGesture(false);
+                  }
+              }
+
+              private void requestAppPermissions() {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                      return;
+                  }
+                  List<String> needed = new ArrayList<>();
+                  String[] perms = new String[] {
+                      Manifest.permission.ACCESS_FINE_LOCATION,
+                      Manifest.permission.ACCESS_COARSE_LOCATION,
+                      Manifest.permission.RECORD_AUDIO
+                  };
+                  for (String perm : perms) {
+                      if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(perm);
+                      }
+                  }
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.POST_NOTIFICATIONS);
+                      }
+                  }
+                  if (!needed.isEmpty()) {
+                      ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_APP_PERMISSIONS);
+                  }
+              }
+          }
+          JAVA
 
           cd android
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -n "$SDK_DIR" ]; then
-            echo "sdk.dir=$SDK_DIR" > local.properties
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: Android SDK directory not found (ANDROID_HOME/ANDROID_SDK_ROOT unset)."
+            exit 1
           fi
+          echo "sdk.dir=$SDK_DIR" > local.properties
           chmod +x gradlew
 
           ./gradlew assembleRelease --no-daemon
 
-          ZIPALIGN=$(find "$SDK_DIR/build-tools" -name zipalign | sort -V | tail -n 1)
-          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$SDK_DIR/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$ZIPALIGN" ] || [ ! -x "$ZIPALIGN" ] || [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: zipalign or apksigner not found under $SDK_DIR/build-tools"
+            exit 1
+          fi
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
@@ -252,10 +259,10 @@ public class MainActivity extends BridgeActivity {
               -dname "CN=Kollur Kart, OU=Mobile, O=Kollur Kart, L=Hyderabad, ST=Telangana, C=IN"
           fi
 
-          RELEASE_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          RELEASE_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" -type f 2>/dev/null | head -n 1 || true)
           if [ -z "$RELEASE_SOURCE" ]; then
             echo "ERROR: No release APK found in app/build/outputs/apk/release/"
-            find app/build/outputs/ -name "*.apk" || true
+            find app/build/outputs/ -name "*.apk" 2>/dev/null || true
             exit 1
           fi
           echo "Found release apk to align: $RELEASE_SOURCE"
