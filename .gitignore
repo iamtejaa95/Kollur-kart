@@ -8,6 +8,8 @@ coverage/
 !.env.example
 .kolluru-db.json
 .kolluru-admin-secret.json
+.kolluru-session-secret.json
+.kolluru-profiles.json
 .pw/
 .playwright-cli/
 

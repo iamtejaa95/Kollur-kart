@@ -81,8 +81,11 @@ jobs:
         shell: bash
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          if [ -n "$SDK_DIR" ]; then
+            SDKMANAGER=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            fi
           fi
 
       # --- React + Vite -> Capacitor Android APK path ---
@@ -140,8 +143,8 @@ jobs:
           if [ "${{ inputs.build_mode }}" != "debug" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
             ./gradlew assembleRelease --no-daemon
-            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+            ZIPALIGN=$(find "$SDK_DIR/build-tools" -name zipalign | sort -V | tail -n 1)
+            APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner | sort -V | tail -n 1)
             "$ZIPALIGN" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
             "$APKSIGNER" sign \
               --ks release-keystore.jks \
