@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, KeyRound, LogOut, MapPin, Mic, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, KeyRound, LogOut, MapPin, MessageCircle, Mic, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { IMAGES } from '../data/seed';
-import { claimInitialAdminCode, setAuthToken, verifyOtpLogin } from '../lib/api';
+import { claimInitialAdminCode, loginWithWhatsApp, setAuthToken, verifyOtpLogin } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
 import {
@@ -58,10 +58,55 @@ export function AuthSheet({
   const [confirmAdminCode, setConfirmAdminCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showManualOtp, setShowManualOtp] = useState(false);
   const [perms, setPerms] = useState<MobilePermissionsState | null>(null);
   const [requestingPerms, setRequestingPerms] = useState(false);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && step === 'otp';
+
+  const handleWhatsAppInstantLogin = async () => {
+    playClickTick();
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await loginWithWhatsApp(phone);
+
+      // Open WhatsApp deep-link or notification if present
+      if (res.whatsapp_url) {
+        try {
+          window.open(res.whatsapp_url, '_blank');
+        } catch {
+          // Ignore window.open error in mobile WebView
+        }
+      }
+
+      if (res.status !== 'authenticated') {
+        setStep(res.status === 'admin_setup_required' ? 'admin_setup' : 'admin_code');
+        return;
+      }
+
+      setAuthToken(res.token);
+      onAuthenticated({
+        phone_e164: res.phone_e164,
+        role: res.role,
+        shop_id: res.shop_id,
+        rider_id: res.rider_id,
+        label: res.label,
+        token: res.token,
+        profile: res.profile ?? null,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in via WhatsApp.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!showingSavedAccount) return;
@@ -272,7 +317,7 @@ export function AuthSheet({
                     className="block text-xs font-medium mb-1.5"
                     style={{ color: 'var(--kk-ink-muted)' }}
                   >
-                    Mobile number
+                    Mobile number (WhatsApp)
                   </label>
                   <input
                     id="auth-phone"
@@ -292,32 +337,80 @@ export function AuthSheet({
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="auth-otp"
-                    className="block text-xs font-medium mb-1.5"
-                    style={{ color: 'var(--kk-ink-muted)' }}
-                  >
-                    4-digit verification code
-                  </label>
-                  <input
-                    id="auth-otp"
-                    type="text"
-                    required
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={4}
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                    dir="ltr"
-                    placeholder="••••"
-                    className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
-                    style={{
-                      backgroundColor: 'var(--kk-canvas)',
-                      border: '1px solid var(--kk-border)',
-                      color: 'var(--kk-ink)',
-                    }}
-                  />
+                {/* Primary WhatsApp Instant Login Action (Sends OTP & Auto-Logs in without confirmation) */}
+                <button
+                  type="button"
+                  onClick={() => void handleWhatsAppInstantLogin()}
+                  disabled={loading}
+                  className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
+                  style={{
+                    backgroundColor: '#1E6B47',
+                    color: '#F5EFE6',
+                  }}
+                >
+                  <MessageCircle size={18} aria-hidden="true" />
+                  <span className="text-sm">
+                    {loading ? 'Sending OTP & Logging In...' : 'Send OTP on WhatsApp & Instant Login'}
+                  </span>
+                </button>
+
+                <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
+                  ⚡ Dispatches OTP to WhatsApp and logs you in immediately without confirming code.
+                </p>
+
+                {/* Manual 4-Digit Code Option (Collapsible) */}
+                <div className="pt-2 border-t" style={{ borderColor: 'var(--kk-border)' }}>
+                  {!showManualOtp ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowManualOtp(true)}
+                      className="w-full py-1 text-center text-xs font-semibold hover:underline cursor-pointer"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Or enter 4-digit code manually
+                    </button>
+                  ) : (
+                    <div className="space-y-3 pt-1">
+                      <div>
+                        <label
+                          htmlFor="auth-otp"
+                          className="block text-xs font-medium mb-1.5"
+                          style={{ color: 'var(--kk-ink-muted)' }}
+                        >
+                          4-digit verification code
+                        </label>
+                        <input
+                          id="auth-otp"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={4}
+                          value={otp}
+                          onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                          dir="ltr"
+                          placeholder="••••"
+                          className="w-full px-3.5 py-3 rounded-xl text-sm tracking-widest tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--kk-canvas)',
+                            border: '1px solid var(--kk-border)',
+                            color: 'var(--kk-ink)',
+                          }}
+                        />
+                      </div>
+                      <button
+                        form="auth-sheet-form"
+                        type="submit"
+                        disabled={loading || otp.length !== 4}
+                        className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50 kk-morph-btn"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                        }}
+                      >
+                        Verify 4-Digit Code Manually
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -500,31 +593,27 @@ export function AuthSheet({
             </>
           ) : (
             <>
-              <button
-                form="auth-sheet-form"
-                type="submit"
-                disabled={loading}
-                className="w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 kk-morph-btn"
-                style={{
-                  backgroundColor: 'var(--kk-primary)',
-                  color: 'var(--kk-primary-contrast)',
-                }}
-              >
-                {step === 'otp' ? (
-                  <ShieldCheck size={16} aria-hidden="true" />
-                ) : (
+              {step !== 'otp' && (
+                <button
+                  form="auth-sheet-form"
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                  style={{
+                    backgroundColor: 'var(--kk-primary)',
+                    color: 'var(--kk-primary-contrast)',
+                  }}
+                >
                   <KeyRound size={16} aria-hidden="true" />
-                )}
-                <span>
-                  {loading
-                    ? 'Verifying...'
-                    : step === 'admin_setup'
-                      ? 'Save Code & Open Owner Panel'
-                      : step === 'admin_code'
-                        ? 'Confirm Owner Access'
-                        : 'Verify & Continue'}
-                </span>
-              </button>
+                  <span>
+                    {loading
+                      ? 'Verifying...'
+                      : step === 'admin_setup'
+                        ? 'Save Code & Open Owner Panel'
+                        : 'Confirm Owner Access'}
+                  </span>
+                </button>
+              )}
 
               {(step !== 'otp' || switchingAccount) && (
                 <button

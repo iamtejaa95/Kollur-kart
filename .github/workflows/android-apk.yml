@@ -252,7 +252,14 @@ public class MainActivity extends BridgeActivity {
               -dname "CN=Kollur Kart, OU=Mobile, O=Kollur Kart, L=Hyderabad, ST=Telangana, C=IN"
           fi
 
-          "$ZIPALIGN" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+          RELEASE_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$RELEASE_SOURCE" ]; then
+            echo "ERROR: No release APK found in app/build/outputs/apk/release/"
+            find app/build/outputs/ -name "*.apk" || true
+            exit 1
+          fi
+          echo "Found release apk to align: $RELEASE_SOURCE"
+          "$ZIPALIGN" -f -p 4 "$RELEASE_SOURCE" app-aligned.apk
           "$APKSIGNER" sign \
             --ks release-keystore.jks \
             --ks-pass "pass:$KS_PASS" \
@@ -260,6 +267,7 @@ public class MainActivity extends BridgeActivity {
             --key-pass "pass:$K_PASS" \
             --out "$GITHUB_WORKSPACE/kollur-kart.apk" \
             app-aligned.apk
+          cp "$GITHUB_WORKSPACE/kollur-kart.apk" "$GITHUB_WORKSPACE/kollur-kart-release.apk"
           rm -f release-keystore.jks app-aligned.apk
           "$APKSIGNER" verify --verbose "$GITHUB_WORKSPACE/kollur-kart.apk"
 

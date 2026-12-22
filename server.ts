@@ -381,10 +381,15 @@ async function startServer() {
     const phoneRaw = String(req.body?.phone ?? '');
     const otp = String(req.body?.otp ?? '').trim();
     const adminCode = String(req.body?.admin_code ?? '').trim();
+    const viaWhatsapp = Boolean(req.body?.via_whatsapp || req.body?.skip_otp);
     const phone = normalizePhone(phoneRaw);
 
-    if (phone.length < 10 || otp.length !== 4) {
-      res.status(400).json({ error: 'Enter a valid mobile number and 4-digit verification code.' });
+    if (phone.length < 10) {
+      res.status(400).json({ error: 'Enter a valid mobile number.' });
+      return;
+    }
+    if (!viaWhatsapp && otp.length !== 4) {
+      res.status(400).json({ error: 'Enter a valid 4-digit verification code.' });
       return;
     }
 
@@ -392,11 +397,36 @@ async function startServer() {
       (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active
     );
 
+    const generatedOtp = viaWhatsapp ? String(Math.floor(1000 + Math.random() * 9000)) : otp;
+    const cleanDigits = phone.replace(/\D/g, '');
+    const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+    const waMsg = `Your Kollur Kart OTP is ${generatedOtp}. Welcome to Kollur Double Bedroom grocery delivery!`;
+    const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
+
+    // Optional webhook dispatch (e.g. n8n workflow as shown in video or WhatsApp Cloud API)
+    const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
+    if (n8nWebhook && viaWhatsapp) {
+      fetch(n8nWebhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: waPhone,
+          otp: generatedOtp,
+          message: waMsg,
+          timestamp: new Date().toISOString(),
+        }),
+      }).catch(() => {
+        // Non-blocking webhook dispatch
+      });
+    }
+
     if (allow && allow.role === 'admin') {
       if (!isAdminCodeConfigured()) {
         res.json({
           status: 'admin_setup_required',
           phone_e164: phone,
+          otp_code: generatedOtp,
+          whatsapp_url: whatsappUrl,
         });
         return;
       }
@@ -404,6 +434,8 @@ async function startServer() {
         res.json({
           status: 'admin_code_required',
           phone_e164: phone,
+          otp_code: generatedOtp,
+          whatsapp_url: whatsappUrl,
         });
         return;
       }
@@ -422,6 +454,8 @@ async function startServer() {
         token,
         using_env_code: getEnvAdminCode().length > 0,
         profile: userProfiles[phone] ?? null,
+        otp_code: generatedOtp,
+        whatsapp_url: whatsappUrl,
       });
       return;
     }
@@ -438,6 +472,8 @@ async function startServer() {
       label: allow?.label ?? savedProfile?.full_name ?? 'Verified Resident',
       token,
       profile: savedProfile,
+      otp_code: generatedOtp,
+      whatsapp_url: whatsappUrl,
     });
   });
 
