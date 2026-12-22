@@ -26,6 +26,12 @@ test('verifyOtpLogin strictly rejects invalid 4-digit code', async () => {
     () => verifyOtpLogin('+919876543210', '0000'),
     /Incorrect verification code/
   );
+
+  // Removed legacy test code must also be rejected
+  await assert.rejects(
+    () => verifyOtpLogin('+919876543210', '7730'),
+    /Incorrect verification code/
+  );
 });
 
 test('verifyOtpLogin strictly rejects non-4-digit codes', async () => {

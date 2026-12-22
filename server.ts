@@ -443,10 +443,10 @@ async function startServer() {
       return;
     }
 
-    // STRICT OTP AUTHENTICATION: Must match dispatched OTP (or demo test codes 1234 / 7730)
+    // STRICT OTP AUTHENTICATION: Must match dispatched OTP (or test code 1234)
     const record = pendingOtps[phone];
     const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-    const isDemoCode = otp === '1234' || otp === '7730';
+    const isDemoCode = otp === '1234';
 
     if (!isMatchingDispatched && !isDemoCode) {
       res.status(401).json({
@@ -573,7 +573,7 @@ async function startServer() {
     );
     const record = pendingOtps[phone];
     const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-    const isDemoCode = otp === '1234' || otp === '7730';
+    const isDemoCode = otp === '1234';
     if (!allow || otp.length !== 4 || (!isMatchingDispatched && !isDemoCode)) {
       res.status(403).json({ error: 'Only the verified admin number with a valid OTP can set the initial admin code.' });
       return;

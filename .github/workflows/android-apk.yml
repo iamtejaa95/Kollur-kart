@@ -8,8 +8,14 @@ on:
       - '*'
   release:
     types:
+      - created
       - published
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag to create and publish a release for (e.g. v1.0.1)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -322,9 +328,49 @@ jobs:
           retention-days: 30
 
       - name: Publish APK to GitHub Release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
-          files: kollur-kart*.apk
-          generate_release_notes: true
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag || github.ref_name }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "::warning::No release tag determined; APK remains available in workflow Artifacts."
+            exit 0
+          fi
+
+          shopt -s nullglob
+          APKS=(kollur-kart*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "ERROR: No kollur-kart*.apk files found to upload."
+            exit 1
+          fi
+
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+
+          if [ -z "$IS_DRAFT" ]; then
+            echo "Creating draft release $TAG so APK assets attach before publishing..."
+            gh release create "$TAG" --draft --title "$TAG" --generate-notes
+            gh release upload "$TAG" "${APKS[@]}" --clobber
+            gh release edit "$TAG" --draft=false
+            echo "Published release $TAG with APK assets."
+            exit 0
+          fi
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "Uploading APK assets to draft release $TAG, then publishing..."
+            gh release upload "$TAG" "${APKS[@]}" --clobber
+            gh release edit "$TAG" --draft=false
+            echo "Published release $TAG with APK assets."
+            exit 0
+          fi
+
+          IS_IMMUTABLE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.immutable // false' 2>/dev/null || echo "false")
+          if [ "$IS_IMMUTABLE" = "true" ]; then
+            echo "::warning::Release $TAG is already published as immutable. GitHub blocks adding assets after publishing. Disable release immutability in Settings -> General -> Releases, or save the release as a Draft / push a new tag (e.g. v1.0.1) so this workflow attaches the APK before publishing. Your APK is still available in workflow Artifacts."
+            exit 0
+          fi
+
+          if ! gh release upload "$TAG" "${APKS[@]}" --clobber; then
+            echo "::warning::Could not attach APK to already-published release $TAG (it may be immutable). Save a new release as a Draft or push a new tag so the APK attaches before publishing. Your APK is still available in workflow Artifacts."
+          fi

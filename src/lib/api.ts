@@ -166,8 +166,7 @@ export function verifyOtpLogin(
     const rec = offlinePendingOtps[cleanPhone];
     const isOfflineMatch =
       (rec && rec.code === cleanOtp && Date.now() <= rec.expires_at) ||
-      cleanOtp === '1234' ||
-      cleanOtp === '7730';
+      cleanOtp === '1234';
 
     if (!isOfflineMatch) {
       throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
