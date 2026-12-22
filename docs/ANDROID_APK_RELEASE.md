@@ -50,11 +50,11 @@ Open your GitHub repository → **Settings → Secrets and variables → Actions
 
 ## Step 4: Publish a Shareable Release on GitHub
 
-Push a version tag to create a permanent GitHub Release with attached APKs:
+Create a release directly in GitHub (**Releases → Draft a new release → Publish release**) or push any tag:
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-GitHub automatically attaches your APK under **Releases**, ready to share inside Kollur Double Bedroom (Complex 1, 2 & 3).
+GitHub automatically builds the APK from the synced code and attaches `kollur-kart-*.apk` under **Releases** (as well as under **Actions → Artifacts**), ready to share inside Kollur Double Bedroom (Complex 1, 2 & 3).

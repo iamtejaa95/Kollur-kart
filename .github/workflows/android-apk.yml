@@ -5,7 +5,10 @@ on:
     branches:
       - '**'
     tags:
-      - 'v*.*.*'
+      - '*'
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       build_mode:
@@ -212,9 +215,10 @@ jobs:
           path: kollur-kart-*.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release on version tags
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish APK to GitHub Release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           files: kollur-kart-*.apk
           generate_release_notes: true
