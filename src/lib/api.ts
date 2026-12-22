@@ -13,10 +13,19 @@ import type {
   StaffAllowlistEntry,
 } from '../types/schema';
 
+const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+
 let inMemoryAuthToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token;
+}
+
+function resolveApiUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  return API_BASE ? `${API_BASE}${url}` : url;
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -27,19 +36,35 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   if (inMemoryAuthToken) {
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     ...options,
     headers,
   });
-  const body = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error(`Unexpected response from server (${res.status})`);
+  }
+  const body = await res.json();
   if (!res.ok) {
     throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
   }
   return body as T;
 }
 
-export function fetchAppState(): Promise<AppStatePayload> {
-  return requestJson<AppStatePayload>('/api/state');
+export async function fetchAppState(): Promise<AppStatePayload> {
+  const data = await requestJson<AppStatePayload>('/api/state');
+  if (
+    !data ||
+    !Array.isArray(data.shops) ||
+    !Array.isArray(data.products) ||
+    !Array.isArray(data.orders) ||
+    !Array.isArray(data.riders) ||
+    !Array.isArray(data.ledger) ||
+    !data.config
+  ) {
+    throw new Error('Invalid state payload received');
+  }
+  return data;
 }
 
 export type OtpLoginResponse =

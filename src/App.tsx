@@ -16,6 +16,7 @@ import {
 import { KOLLURU_BLOCKS } from './lib/economics';
 import { DICTIONARY, isRtlLanguage } from './lib/i18n';
 import { playClickTick } from './lib/audio';
+import { isNativeCapacitorApp, requestAllMobilePermissions } from './lib/permissions';
 import { AddressSheet } from './components/AddressSheet';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthSheet } from './components/AuthSheet';
@@ -113,6 +114,10 @@ export default function App() {
     new URLSearchParams(window.location.search).get('autostart') === '1';
 
   const [showLoader, setShowLoader] = useState(!autostart);
+  const [initialLoadDone, setInitialLoadDone] = useState(autostart);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
 
   const [session, setSession] = useState<SessionUser | null>(() => readSavedSession());
@@ -310,16 +315,43 @@ export default function App() {
   const refreshState = useCallback(async () => {
     try {
       const latest = await fetchAppState();
-      setState(latest);
+      if (
+        latest &&
+        Array.isArray(latest.shops) &&
+        Array.isArray(latest.products) &&
+        Array.isArray(latest.orders)
+      ) {
+        setState(latest);
+      }
     } catch {
-      // Keep local snapshot smoothly on transient error
+      // Keep local snapshot smoothly on transient error or offline standalone bundle
+    } finally {
+      setInitialLoadDone(true);
     }
   }, []);
 
   useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void refreshState();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [refreshState]);
+
+  useEffect(() => {
     void refreshState();
     const id = window.setInterval(() => {
-      void refreshState();
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void refreshState();
+      }
     }, 4000);
     return () => window.clearInterval(id);
   }, [refreshState]);
@@ -357,6 +389,16 @@ export default function App() {
   useEffect(() => {
     if (showLoader || coldOpenPromptHandled) return;
     setColdOpenPromptHandled(true);
+    if (isNativeCapacitorApp()) {
+      try {
+        if (localStorage.getItem('kk_mobile_perms_v1') !== 'true') {
+          localStorage.setItem('kk_mobile_perms_v1', 'true');
+          void requestAllMobilePermissions();
+        }
+      } catch {
+        void requestAllMobilePermissions();
+      }
+    }
     if (!session) {
       setAuthOpen(true);
     } else if (session.role === 'customer' && !hasSavedAddress) {
@@ -605,7 +647,17 @@ export default function App() {
       className="min-h-screen flex flex-col"
       style={{ backgroundColor: 'var(--kk-canvas)', color: 'var(--kk-ink)' }}
     >
-      {showLoader && <ColdStartLoader onDone={() => setShowLoader(false)} />}
+      {showLoader && (
+        <ColdStartLoader
+          isDataReady={initialLoadDone}
+          isOnline={isOnline}
+          onRetryConnection={() => {
+            setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+            void refreshState();
+          }}
+          onDone={() => setShowLoader(false)}
+        />
+      )}
 
       {/* Clean Top Bar (strictly zero Admin/Staff portal links, zero manual theme toggle) */}
       <header

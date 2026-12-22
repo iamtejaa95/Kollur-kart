@@ -1,9 +1,14 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, KeyRound, LogOut, MapPin, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, CheckCircle2, KeyRound, LogOut, MapPin, Mic, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { IMAGES } from '../data/seed';
 import { claimInitialAdminCode, setAuthToken, verifyOtpLogin } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
+import {
+  readMobilePermissions,
+  requestAllMobilePermissions,
+  type MobilePermissionsState,
+} from '../lib/permissions';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
 
 interface AuthSheetProps {
@@ -53,8 +58,21 @@ export function AuthSheet({
   const [confirmAdminCode, setConfirmAdminCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [perms, setPerms] = useState<MobilePermissionsState | null>(null);
+  const [requestingPerms, setRequestingPerms] = useState(false);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && step === 'otp';
+
+  useEffect(() => {
+    if (!showingSavedAccount) return;
+    let active = true;
+    void readMobilePermissions().then((state) => {
+      if (active) setPerms(state);
+    });
+    return () => {
+      active = false;
+    };
+  }, [showingSavedAccount]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -206,6 +224,42 @@ export function AuthSheet({
                   <MapPin size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
                   <span>{savedAddressSummary}</span>
                 </p>
+              )}
+              {perms && (
+                <div
+                  className="pt-2.5 mt-2 border-t flex items-center justify-between gap-2"
+                  style={{ borderColor: 'var(--kk-border)' }}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                    <Mic size={12} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+                    <span>
+                      Location ({perms.location}) · Mic ({perms.microphone})
+                    </span>
+                  </div>
+                  {(perms.location !== 'granted' || perms.microphone !== 'granted' || perms.notifications === 'prompt') && (
+                    <button
+                      type="button"
+                      disabled={requestingPerms}
+                      onClick={async () => {
+                        playClickTick();
+                        setRequestingPerms(true);
+                        try {
+                          const next = await requestAllMobilePermissions();
+                          setPerms(next);
+                        } finally {
+                          setRequestingPerms(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-primary)',
+                      }}
+                    >
+                      {requestingPerms ? 'Allowing...' : 'Allow Permissions'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ) : (
