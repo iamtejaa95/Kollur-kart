@@ -7,17 +7,32 @@ import { createServer as createViteServer } from 'vite';
 import { createSeedState } from './src/data/seed.ts';
 import {
   DEFAULT_CONFIG,
+  DEFAULT_COUPONS,
   calculateBill,
+  calculateEnhancedBill,
+  generateDeliveryPin,
   isRestrictedItemQuery,
   normalizeLayoutConfig,
   recalculateOrderTotalAfterOOS,
   validateKolluruAddress,
 } from './src/lib/economics.ts';
+import {
+  type ExportFormat,
+  generateExportContent,
+  getExportMeta,
+} from './src/lib/export.ts';
+import {
+  calculateMilkSubscriptionQuote,
+  clampAdvancePct,
+  clampSubscriptionMonths,
+} from './src/lib/subscriptions.ts';
 import type {
   AppStatePayload,
   ComplexId,
+  DeliverySlot,
   DoorPayMode,
   Language,
+  MilkSubscription,
   Order,
   OrderStatus,
   PlatformConfig,
@@ -255,8 +270,13 @@ function loadDatabase(): AppStatePayload {
           ...(parsed.config || {}),
           surcharge_adjacent_inr: 0,
           surcharge_far_inr: 0,
+          coupons: Array.isArray(parsed.config?.coupons) ? parsed.config.coupons : [...DEFAULT_COUPONS],
+          blocked_phones: Array.isArray(parsed.config?.blocked_phones) ? parsed.config.blocked_phones : [],
           layout: normalizeLayoutConfig(parsed.config?.layout),
         };
+        parsed.milk_subscriptions = Array.isArray(parsed.milk_subscriptions)
+          ? parsed.milk_subscriptions
+          : [];
         // Ensure Teja (+919030197951) is always the active admin owner (replace legacy placeholder admin)
         const allowlist = Array.isArray(parsed.staff_allowlist) ? parsed.staff_allowlist : [];
         parsed.staff_allowlist = allowlist.filter((e) => normalizePhone(e.phone_e164) !== '+919848099999');
@@ -269,12 +289,27 @@ function loadDatabase(): AppStatePayload {
           label: 'Teja (Admin Owner)',
           approved_by: '+919030197951',
           is_active: true,
+          login_code: '9963',
         };
         if (tejaIdx >= 0) {
           parsed.staff_allowlist[tejaIdx] = { ...parsed.staff_allowlist[tejaIdx], ...tejaEntry };
         } else {
           parsed.staff_allowlist.unshift(tejaEntry);
         }
+        // Backfill default short login_code for seeded shop/rider entries if absent
+        const defaultCodes: Record<string, string> = {
+          '+919848022334': 'shop1',
+          '+919848022336': 'shop2',
+          '+919848033445': 'rider1',
+          '+919848033446': 'rider2',
+        };
+        parsed.staff_allowlist = parsed.staff_allowlist.map((entry) => {
+          const norm = normalizePhone(entry.phone_e164);
+          if (!entry.login_code && defaultCodes[norm]) {
+            return { ...entry, login_code: defaultCodes[norm] };
+          }
+          return entry;
+        });
         // Migrate legacy Kolluru branding -> Kollur in persisted shops
         parsed.shops = parsed.shops.map((shop) => ({
           ...shop,
@@ -314,6 +349,39 @@ function normalizePhone(phone: string): string {
   if (digits.length === 10) return `+91${digits}`;
   if (digits.startsWith('91') && digits.length === 12) return `+${digits}`;
   return phone.trim();
+}
+
+function resolveLoginIdentifier(rawInput: string): {
+  phone: string;
+  allow: StaffAllowlistEntry | null;
+  usedCode: boolean;
+} {
+  const trimmed = rawInput.trim();
+  const lowered = trimmed.toLowerCase();
+  if (lowered) {
+    const byCode = db.staff_allowlist.find(
+      (entry) =>
+        entry.is_active &&
+        typeof entry.login_code === 'string' &&
+        entry.login_code.trim().toLowerCase() === lowered
+    );
+    if (byCode) {
+      return { phone: normalizePhone(byCode.phone_e164), allow: byCode, usedCode: true };
+    }
+    if (lowered === '9963') {
+      const adminEntry = db.staff_allowlist.find((e) => e.is_active && e.role === 'admin') ?? null;
+      return {
+        phone: adminEntry ? normalizePhone(adminEntry.phone_e164) : '+919030197951',
+        allow: adminEntry,
+        usedCode: true,
+      };
+    }
+  }
+  const phone = normalizePhone(trimmed);
+  const byPhone = db.staff_allowlist.find(
+    (entry) => entry.is_active && normalizePhone(entry.phone_e164) === phone
+  ) ?? null;
+  return { phone, allow: byPhone, usedCode: false };
 }
 
 function pickAvailableRider(shopComplex: ComplexId): string | null {
@@ -379,11 +447,27 @@ async function startServer() {
   // Dispatched OTP cache for strict verification (expires after 10 minutes)
   const pendingOtps: Record<string, { code: string; expires_at: number; created_at: string }> = {};
 
-  // Dispatches 4-digit verification code to the resident's WhatsApp
+  // Dispatches 4-digit verification code to the resident's WhatsApp (or routes 9963 / admin straight to security code)
   app.post('/api/auth/otp/send', (req, res) => {
-    const phoneRaw = String(req.body?.phone ?? '');
-    const phone = normalizePhone(phoneRaw);
+    const raw = String(req.body?.phone ?? '');
+    const resolved = resolveLoginIdentifier(raw);
+    const phone = resolved.phone;
     const cleanDigits = phone.replace(/\D/g, '');
+
+    // Admin shortcut (e.g. typing 9963 or admin owner phone) routes straight to private Admin Security Code screen
+    if (resolved.allow && resolved.allow.role === 'admin' && resolved.usedCode) {
+      res.json({
+        success: true,
+        phone_e164: phone,
+        is_admin_shortcut: true,
+        admin_setup_required: !isAdminCodeConfigured(),
+        admin_code_required: isAdminCodeConfigured(),
+        message: isAdminCodeConfigured()
+          ? 'Enter your private security code to continue.'
+          : 'Create a private security code to continue.',
+      });
+      return;
+    }
 
     if (cleanDigits.length < 10) {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
@@ -420,9 +504,53 @@ async function startServer() {
     res.json({
       success: true,
       phone_e164: phone,
+      resolved_role: resolved.allow?.role ?? 'customer',
+      resolved_label: resolved.allow?.label ?? undefined,
       message: `Verification code sent to WhatsApp (+${waPhone}). Enter code to sign in.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
+    });
+  });
+
+  // Direct Admin Login via shortcut (9963) + private Admin Security Code (still cryptographically verified!)
+  app.post('/api/auth/admin/direct', (req, res) => {
+    const raw = String(req.body?.identifier ?? '');
+    const adminCode = String(req.body?.admin_code ?? '').trim();
+    const resolved = resolveLoginIdentifier(raw);
+
+    if (!resolved.allow || resolved.allow.role !== 'admin') {
+      res.status(403).json({ error: 'Admin identifier not recognized.' });
+      return;
+    }
+    if (!isAdminCodeConfigured()) {
+      res.json({
+        status: 'admin_setup_required',
+        phone_e164: resolved.phone,
+      });
+      return;
+    }
+    if (!adminCode) {
+      res.json({
+        status: 'admin_code_required',
+        phone_e164: resolved.phone,
+      });
+      return;
+    }
+    if (!verifyAdminCode(adminCode)) {
+      res.status(403).json({ error: 'Incorrect admin security code. Please try again.' });
+      return;
+    }
+    const token = signSessionToken(resolved.phone, 'admin');
+    res.json({
+      status: 'authenticated',
+      phone_e164: resolved.phone,
+      role: 'admin' as PortalRole,
+      shop_id: null,
+      rider_id: null,
+      label: resolved.allow.label,
+      token,
+      using_env_code: getEnvAdminCode().length > 0,
+      profile: userProfiles[resolved.phone] ?? null,
     });
   });
 
@@ -431,10 +559,11 @@ async function startServer() {
     const phoneRaw = String(req.body?.phone ?? '');
     const otp = String(req.body?.otp ?? '').trim();
     const adminCode = String(req.body?.admin_code ?? '').trim();
-    const phone = normalizePhone(phoneRaw);
+    const resolved = resolveLoginIdentifier(phoneRaw);
+    const phone = resolved.phone;
 
     if (phone.length < 10) {
-      res.status(400).json({ error: 'Enter a valid mobile number.' });
+      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
       return;
     }
 
@@ -455,9 +584,7 @@ async function startServer() {
       return;
     }
 
-    const allow = db.staff_allowlist.find(
-      (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active
-    );
+    const allow = resolved.allow;
 
     if (allow && allow.role === 'admin') {
       if (!isAdminCodeConfigured()) {
@@ -559,7 +686,9 @@ async function startServer() {
 
   // One-time first-run Admin security code claim (locks itself immediately once claimed or if ADMIN_OTP_CODE env var is set)
   app.post('/api/auth/admin/setup', (req, res) => {
-    const phone = normalizePhone(String(req.body?.phone ?? ''));
+    const rawPhone = String(req.body?.phone ?? '');
+    const resolved = resolveLoginIdentifier(rawPhone);
+    const phone = resolved.phone;
     const otp = String(req.body?.otp ?? '').trim();
     const newCode = String(req.body?.new_code ?? '').trim();
     const confirmCode = String(req.body?.confirm_code ?? '').trim();
@@ -568,14 +697,13 @@ async function startServer() {
       res.status(409).json({ error: 'Admin security code is already configured.' });
       return;
     }
-    const allow = db.staff_allowlist.find(
-      (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active && entry.role === 'admin'
-    );
+    const allow = resolved.allow && resolved.allow.role === 'admin' ? resolved.allow : null;
     const record = pendingOtps[phone];
     const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
     const isDemoCode = otp === '1234';
-    if (!allow || otp.length !== 4 || (!isMatchingDispatched && !isDemoCode)) {
-      res.status(403).json({ error: 'Only the verified admin number with a valid OTP can set the initial admin code.' });
+    const isShortcutSetup = resolved.usedCode && allow !== null;
+    if (!allow || (!isShortcutSetup && (otp.length !== 4 || (!isMatchingDispatched && !isDemoCode)))) {
+      res.status(403).json({ error: 'Only the verified admin number with a valid OTP or shortcut can set the initial admin code.' });
       return;
     }
     if (!/^\d{4,12}$/.test(newCode)) {
@@ -619,7 +747,27 @@ async function startServer() {
       items,
       door_pay_mode,
       booked_note_inr,
+      coupon_code,
+      delivery_slot,
+      delivery_instructions,
+      delivery_note,
     } = req.body ?? {};
+
+    if (db.config.maintenance_mode) {
+      res.status(503).json({
+        error: db.config.maintenance_message || 'Kollur Kart is briefly paused for maintenance.',
+      });
+      return;
+    }
+
+    const normCustPhone = customer_phone ? normalizePhone(String(customer_phone)) : '';
+    const blocked = (db.config.blocked_phones || []).map((p) => normalizePhone(p));
+    if (normCustPhone && blocked.includes(normCustPhone)) {
+      res.status(403).json({
+        error: 'This phone number is restricted from placing orders. Please contact Kollur Kart admin.',
+      });
+      return;
+    }
 
     const addrCheck = validateKolluruAddress(
       Number(complex_id),
@@ -645,7 +793,11 @@ async function startServer() {
 
     const shop = db.shops.find((s) => s.id === shop_id);
     if (!shop || !shop.is_approved || !shop.is_open) {
-      res.status(409).json({ error: 'Selected shop is currently closed or unavailable.' });
+      res.status(409).json({
+        error: shop?.holiday_note
+          ? `Shop paused: ${shop.holiday_note}`
+          : 'Selected shop is currently closed or unavailable.',
+      });
       return;
     }
 
@@ -689,12 +841,29 @@ async function startServer() {
     }
 
     const custComplex: ComplexId = complex_id === 2 ? 2 : complex_id === 3 ? 3 : 1;
-    const bill = calculateBill(subtotal, totalQty, custComplex, shop.complex_id, db.config);
+    const cleanCoupon = typeof coupon_code === 'string' ? coupon_code.trim().toUpperCase() : '';
+    const bill = calculateEnhancedBill(subtotal, totalQty, custComplex, shop.complex_id, db.config, cleanCoupon);
     const payMode: DoorPayMode = door_pay_mode === 'rider_qr' ? 'rider_qr' : 'cash';
+    const maxCod = Number(db.config.max_cod_order_inr ?? 2000);
+    if (payMode === 'cash' && maxCod > 0 && bill.totalInr > maxCod) {
+      res.status(400).json({
+        error: `Cash on Delivery is capped at ₹${maxCod}. Please switch to Rider QR or split your order.`,
+      });
+      return;
+    }
+
     const noteInr =
       payMode === 'cash'
         ? Math.max(bill.totalInr, Math.round(Number(booked_note_inr || bill.totalInr)))
         : null;
+
+    const validSlots: DeliverySlot[] = ['now', 'morning_6_8', 'midday_12_2', 'evening_5_7', 'tomorrow_6_8'];
+    const chosenSlot: DeliverySlot = validSlots.includes(delivery_slot) ? delivery_slot : 'now';
+    const cleanInstructions = Array.isArray(delivery_instructions)
+      ? delivery_instructions.map((s) => String(s).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const cleanNote = typeof delivery_note === 'string' ? delivery_note.trim().slice(0, 180) : '';
+    const deliveryPin = generateDeliveryPin();
 
     const nowMs = Date.now();
     const deadlineIso = new Date(nowMs + db.config.sla_accept_seconds * 1000).toISOString();
@@ -704,7 +873,7 @@ async function startServer() {
       idempotency_key,
       customer_id: String(customer_id || 'cust-guest'),
       customer_name: String(customer_name || 'Resident'),
-      customer_phone: customer_phone ? normalizePhone(String(customer_phone)) : '',
+      customer_phone: normCustPhone,
       complex_id: custComplex,
       block_tower: String(block_tower || ''),
       flat_no: String(flat_no || ''),
@@ -714,10 +883,18 @@ async function startServer() {
       subtotal_inr: bill.subtotalInr,
       delivery_fee_inr: bill.deliveryFeeInr,
       surcharge_inr: bill.surchargeInr,
+      surge_fee_inr: bill.surgeFeeInr,
+      discount_inr: bill.discountInr,
+      coupon_code: bill.appliedCoupon?.code ?? null,
       total_inr: bill.totalInr,
       door_pay_mode: payMode,
       booked_note_inr: noteInr,
       rider_no_change_qr_requested: false,
+      delivery_pin: deliveryPin,
+      delivery_slot: chosenSlot,
+      delivery_instructions: cleanInstructions,
+      delivery_note: cleanNote,
+      rating: null,
       accept_deadline_at: deadlineIso,
       created_at: new Date(nowMs).toISOString(),
       items: snapshots,
@@ -726,7 +903,7 @@ async function startServer() {
           id: `ev-${nowMs}`,
           order_id: orderId,
           status: 'placed',
-          note: 'Order sent to shop. 3:00 SLA timer started.',
+          note: `Order sent to shop. 3:00 SLA timer started.${chosenSlot !== 'now' ? ` Slot: ${chosenSlot.replace(/_/g, ' ')}.` : ''}`,
           created_at: new Date(nowMs).toISOString(),
         },
       ],
@@ -746,7 +923,7 @@ async function startServer() {
     res.status(201).json({ order: newOrder, duplicate: false });
   });
 
-  // Update order status (Shopkeeper / Rider transitions)
+  // Update order status (Shopkeeper / Rider transitions with handover PIN check)
   app.post('/api/orders/:id/status', (req, res) => {
     runAutoRejectSweep();
     const order = db.orders.find((o) => o.id === req.params.id);
@@ -756,6 +933,20 @@ async function startServer() {
     }
 
     const nextStatus = req.body?.status as OrderStatus;
+    const suppliedPin = String(req.body?.delivery_pin ?? '').trim();
+    const isAdminBypass = extractVerifiedSession(req)?.role === 'admin' && req.body?.admin_override === true;
+
+    if (nextStatus === 'delivered' && order.delivery_pin && !isAdminBypass) {
+      if (!suppliedPin) {
+        res.status(400).json({ error: 'Enter the customer\'s 4-digit Delivery PIN to complete handover.' });
+        return;
+      }
+      if (suppliedPin !== order.delivery_pin) {
+        res.status(403).json({ error: 'Incorrect Delivery PIN. Ask the resident for their 4-digit handover PIN.' });
+        return;
+      }
+    }
+
     const note = String(req.body?.note || `Status updated to ${nextStatus}.`);
     order.status = nextStatus;
     order.events.push({
@@ -856,6 +1047,158 @@ async function startServer() {
     res.json({ order });
   });
 
+  // Post-delivery 5-star rating
+  app.post('/api/orders/:id/rate', (req, res) => {
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status !== 'delivered') {
+      res.status(400).json({ error: 'You can rate an order after delivery.' });
+      return;
+    }
+    const rawStars = Math.round(Number(req.body?.stars || 0));
+    if (rawStars < 1 || rawStars > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5 stars.' });
+      return;
+    }
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+    order.rating = {
+      stars: rawStars,
+      note,
+      created_at: new Date().toISOString(),
+    };
+    saveDatabase(db);
+    res.json({ order });
+  });
+
+  // Shopkeeper self-service Open / Holiday Pause toggle
+  app.patch('/api/shops/:id/status', (req, res) => {
+    const shop = db.shops.find((s) => s.id === req.params.id);
+    if (!shop) {
+      res.status(404).json({ error: 'Shop not found.' });
+      return;
+    }
+    if (typeof req.body?.is_open === 'boolean') {
+      shop.is_open = req.body.is_open;
+    }
+    if (typeof req.body?.holiday_note === 'string') {
+      shop.holiday_note = req.body.holiday_note.trim().slice(0, 120);
+    }
+    saveDatabase(db);
+    res.json({ shop });
+  });
+
+  // Daily Milk Subscriptions (ONLY for milk products)
+  app.get('/api/milk-subscriptions', (_req, res) => {
+    db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
+    res.json({ milk_subscriptions: db.milk_subscriptions });
+  });
+
+  app.post('/api/milk-subscriptions', (req, res) => {
+    const body = req.body ?? {};
+    const product = db.products.find((p) => p.id === body.product_id);
+    if (!product) {
+      res.status(404).json({ error: 'Milk product not found.' });
+      return;
+    }
+    const slot = body.slot === 'evening_5_7' ? 'evening_5_7' : 'morning_6_8';
+    const paymentMode: DoorPayMode = body.payment_mode === 'rider_qr' ? 'rider_qr' : 'cash';
+    const months = clampSubscriptionMonths(Number(body.months || 1));
+    const qty = Math.max(1, Math.min(10, Math.round(Number(body.qty || 1))));
+    const quote = calculateMilkSubscriptionQuote({
+      product,
+      qtyPerDay: qty,
+      months,
+      advancePct: db.config.milk_sub_advance_pct,
+    });
+    const sub: MilkSubscription = {
+      id: `msub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      customer_phone: body.customer_phone ? normalizePhone(String(body.customer_phone)) : '',
+      customer_name: String(body.customer_name || 'Resident').trim().slice(0, 60),
+      product_id: product.id,
+      product_title: product.name_i18n.en,
+      shop_id: product.shop_id,
+      qty: quote.qtyPerDay,
+      months: quote.months,
+      slot,
+      unit_price_inr: product.price_inr,
+      monthly_price_inr: quote.monthlyRateInr,
+      total_amount_inr: quote.totalAmountInr,
+      advance_pct: quote.advancePct,
+      upfront_amount_inr: quote.upfrontAmountInr,
+      payment_mode: paymentMode,
+      payment_status: 'advance_pending',
+      starts_on: quote.startsOn,
+      ends_on: quote.endsOn,
+      complex_id: body.complex_id === 2 ? 2 : body.complex_id === 3 ? 3 : 1,
+      block_tower: String(body.block_tower || 'Block 1'),
+      flat_no: String(body.flat_no || ''),
+      status: 'active',
+      created_at: new Date().toISOString(),
+    };
+    db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
+    db.milk_subscriptions.unshift(sub);
+    saveDatabase(db);
+    res.status(201).json({ subscription: sub });
+  });
+
+  app.patch('/api/milk-subscriptions/:id', (req, res) => {
+    db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
+    const sub = db.milk_subscriptions.find((s) => s.id === req.params.id);
+    if (!sub) {
+      res.status(404).json({ error: 'Subscription not found.' });
+      return;
+    }
+    if (req.body?.status === 'active' || req.body?.status === 'paused') {
+      sub.status = req.body.status;
+    }
+    if (req.body?.payment_status === 'advance_paid' || req.body?.payment_status === 'advance_pending') {
+      sub.payment_status = req.body.payment_status;
+    }
+    if (req.body?.slot === 'morning_6_8' || req.body?.slot === 'evening_5_7') {
+      sub.slot = req.body.slot;
+    }
+    const nextQty =
+      typeof req.body?.qty === 'number'
+        ? Math.max(1, Math.min(10, Math.round(req.body.qty)))
+        : sub.qty;
+    const nextMonths =
+      typeof req.body?.months === 'number'
+        ? clampSubscriptionMonths(req.body.months)
+        : clampSubscriptionMonths(sub.months ?? 1);
+    if (typeof req.body?.qty === 'number' || typeof req.body?.months === 'number') {
+      const product = db.products.find((p) => p.id === sub.product_id) ?? {
+        price_inr: sub.unit_price_inr,
+        monthly_sub_price_inr: sub.monthly_price_inr,
+      };
+      const quote = calculateMilkSubscriptionQuote({
+        product,
+        qtyPerDay: nextQty,
+        months: nextMonths,
+        advancePct: sub.advance_pct ?? db.config.milk_sub_advance_pct,
+        startDateIso: sub.starts_on || (sub.created_at ? sub.created_at.slice(0, 10) : undefined),
+      });
+      sub.qty = quote.qtyPerDay;
+      sub.months = quote.months;
+      sub.monthly_price_inr = quote.monthlyRateInr;
+      sub.total_amount_inr = quote.totalAmountInr;
+      sub.advance_pct = quote.advancePct;
+      sub.upfront_amount_inr = quote.upfrontAmountInr;
+      sub.starts_on = quote.startsOn;
+      sub.ends_on = quote.endsOn;
+    }
+    saveDatabase(db);
+    res.json({ subscription: sub });
+  });
+
+  app.delete('/api/milk-subscriptions/:id', (req, res) => {
+    db.milk_subscriptions = (db.milk_subscriptions || []).filter((s) => s.id !== req.params.id);
+    saveDatabase(db);
+    res.json({ ok: true });
+  });
+
   // Cash ledger settlement sign-off or dispute
   app.post('/api/ledger/:id/settle', (req, res) => {
     const entry = db.ledger.find((l) => l.id === req.params.id);
@@ -871,7 +1214,7 @@ async function startServer() {
     res.json({ entry });
   });
 
-  // Shopkeeper product create/update/toggle
+  // Shopkeeper & Admin product create/update/toggle
   app.post('/api/products', (req, res) => {
     const payload = req.body as Partial<ShopProduct>;
     const englishName = payload.name_i18n?.en?.trim() || '';
@@ -884,6 +1227,13 @@ async function startServer() {
       return;
     }
 
+    const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
+    const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
+    const monthlySubPrice =
+      typeof payload.monthly_sub_price_inr === 'number' && payload.monthly_sub_price_inr > 0
+        ? Math.round(payload.monthly_sub_price_inr)
+        : undefined;
+
     const newProduct: ShopProduct = {
       id: `p-${Date.now()}`,
       shop_id: payload.shop_id,
@@ -895,11 +1245,13 @@ async function startServer() {
       },
       category: payload.category || 'staples',
       unit_label: payload.unit_label || '1 unit',
-      price_inr: Math.max(1, Math.round(Number(payload.price_inr || 50))),
-      mrp_inr: Math.max(1, Math.round(Number(payload.mrp_inr || payload.price_inr || 55))),
+      price_inr: priceInr,
+      mrp_inr: mrpInr,
+      monthly_sub_price_inr: monthlySubPrice,
       is_combo: Boolean(payload.is_combo),
       combo_items: Array.isArray(payload.combo_items) ? payload.combo_items : [],
       in_stock: payload.in_stock !== false,
+      is_milk: Boolean(payload.is_milk),
       is_restricted_blocked: false,
       thumb_url: payload.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
     };
@@ -914,11 +1266,32 @@ async function startServer() {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    if (typeof req.body?.price_inr === 'number') {
+    if (typeof req.body?.price_inr === 'number' && Number.isFinite(req.body.price_inr)) {
       prod.price_inr = Math.max(1, Math.round(req.body.price_inr));
+      if (prod.mrp_inr < prod.price_inr) {
+        prod.mrp_inr = prod.price_inr;
+      }
+    }
+    if (typeof req.body?.mrp_inr === 'number' && Number.isFinite(req.body.mrp_inr)) {
+      prod.mrp_inr = Math.max(1, Math.round(req.body.mrp_inr));
+    }
+    if (typeof req.body?.monthly_sub_price_inr === 'number' && Number.isFinite(req.body.monthly_sub_price_inr)) {
+      if (req.body.monthly_sub_price_inr > 0) {
+        prod.monthly_sub_price_inr = Math.round(req.body.monthly_sub_price_inr);
+      } else {
+        delete prod.monthly_sub_price_inr;
+      }
+    } else if (req.body?.monthly_sub_price_inr === null) {
+      delete prod.monthly_sub_price_inr;
     }
     if (typeof req.body?.in_stock === 'boolean') {
       prod.in_stock = req.body.in_stock;
+    }
+    if (typeof req.body?.low_stock === 'boolean') {
+      prod.low_stock = req.body.low_stock;
+    }
+    if (typeof req.body?.is_milk === 'boolean') {
+      prod.is_milk = req.body.is_milk;
     }
     if (typeof req.body?.unit_label === 'string' && req.body.unit_label.trim()) {
       prod.unit_label = req.body.unit_label.trim();
@@ -1008,23 +1381,46 @@ async function startServer() {
       res.status(400).json({ error: 'Valid phone number and role required.' });
       return;
     }
+    const existingIdx = db.staff_allowlist.findIndex((s) => normalizePhone(s.phone_e164) === phone);
+    const prev = existingIdx >= 0 ? db.staff_allowlist[existingIdx] : undefined;
+    const isPrimary = phone === '+919030197951';
     const entry: StaffAllowlistEntry = {
       phone_e164: phone,
       role,
-      shop_id: role === 'shop' ? req.body?.shop_id || db.shops[0]?.id || null : null,
-      rider_id: role === 'delivery' ? req.body?.rider_id || db.riders[0]?.id || null : null,
-      label: String(req.body?.label || `${role} staff`).trim(),
+      shop_id: role === 'shop' ? req.body?.shop_id || prev?.shop_id || db.shops[0]?.id || null : null,
+      rider_id: role === 'delivery' ? req.body?.rider_id || prev?.rider_id || db.riders[0]?.id || null : null,
+      label: String(req.body?.label || prev?.label || `${role} staff`).trim(),
       approved_by: '+919030197951',
-      is_active: true,
+      is_active: isPrimary ? true : typeof req.body?.is_active === 'boolean' ? req.body.is_active : prev?.is_active ?? true,
+      login_code:
+        typeof req.body?.login_code === 'string'
+          ? req.body.login_code.trim()
+            ? req.body.login_code.trim().slice(0, 16)
+            : prev?.login_code
+          : prev?.login_code,
     };
-    const existingIdx = db.staff_allowlist.findIndex((s) => normalizePhone(s.phone_e164) === phone);
     if (existingIdx >= 0) {
-      db.staff_allowlist[existingIdx] = entry;
+      db.staff_allowlist[existingIdx] = { ...db.staff_allowlist[existingIdx], ...entry };
     } else {
       db.staff_allowlist.push(entry);
     }
     saveDatabase(db);
     res.status(201).json({ entry });
+  });
+
+  // Admin: one-click file download for billing, orders, shops, items, settlements, or full backup
+  app.get('/api/admin/export', (req, res) => {
+    const rawFormat = String(req.query?.format || 'full_json');
+    const validFormats: ExportFormat[] = ['full_json', 'orders_csv', 'catalog_csv', 'settlements_csv'];
+    const format: ExportFormat = validFormats.includes(rawFormat as ExportFormat)
+      ? (rawFormat as ExportFormat)
+      : 'full_json';
+    const meta = getExportMeta(format);
+    const content = generateExportContent(format, db, userProfiles);
+    res.setHeader('Content-Type', meta.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${meta.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(content);
   });
 
   app.delete('/api/admin/allowlist/:phone', (req, res) => {
@@ -1081,6 +1477,29 @@ async function startServer() {
       ...updates,
       surcharge_adjacent_inr: 0,
       surcharge_far_inr: 0,
+      coupons: Array.isArray(updates.coupons)
+        ? updates.coupons.map((c) => ({
+            ...c,
+            code: String(c.code || '').trim().toUpperCase(),
+            value: Math.max(0, Math.round(Number(c.value || 0))),
+            min_order_inr: Math.max(0, Math.round(Number(c.min_order_inr || 0))),
+          }))
+        : db.config.coupons ?? [...DEFAULT_COUPONS],
+      blocked_phones: Array.isArray(updates.blocked_phones)
+        ? updates.blocked_phones.map((p) => normalizePhone(String(p))).filter(Boolean)
+        : db.config.blocked_phones ?? [],
+      max_cod_order_inr:
+        typeof updates.max_cod_order_inr === 'number'
+          ? Math.max(0, Math.round(updates.max_cod_order_inr))
+          : db.config.max_cod_order_inr ?? 2000,
+      rain_surge_fee_inr:
+        typeof updates.rain_surge_fee_inr === 'number'
+          ? Math.max(0, Math.round(updates.rain_surge_fee_inr))
+          : db.config.rain_surge_fee_inr ?? 10,
+      milk_sub_advance_pct:
+        typeof updates.milk_sub_advance_pct === 'number'
+          ? clampAdvancePct(updates.milk_sub_advance_pct)
+          : clampAdvancePct(db.config.milk_sub_advance_pct ?? 25),
       layout: mergedLayout,
     };
     saveDatabase(db);

@@ -61,6 +61,55 @@ export interface SavedUserProfile {
   updated_at: string;
 }
 
+export type DeliverySlot =
+  | 'now'
+  | 'morning_6_8'
+  | 'midday_12_2'
+  | 'evening_5_7'
+  | 'tomorrow_6_8';
+
+export interface Coupon {
+  id: string;
+  code: string;
+  discount_type: 'flat' | 'percent';
+  value: number;
+  min_order_inr: number;
+  is_active: boolean;
+  label?: string;
+}
+
+export interface OrderRating {
+  stars: number;
+  note?: string;
+  created_at: string;
+}
+
+export interface MilkSubscription {
+  id: string;
+  customer_phone: string;
+  customer_name: string;
+  product_id: string;
+  product_title: string;
+  shop_id: string;
+  qty: number;
+  months?: number;
+  slot: 'morning_6_8' | 'evening_5_7';
+  unit_price_inr: number;
+  monthly_price_inr?: number;
+  total_amount_inr?: number;
+  advance_pct?: number;
+  upfront_amount_inr?: number;
+  payment_mode?: DoorPayMode;
+  payment_status?: 'advance_pending' | 'advance_paid';
+  starts_on?: string;
+  ends_on?: string;
+  complex_id: ComplexId;
+  block_tower: string;
+  flat_no: string;
+  status: 'active' | 'paused';
+  created_at: string;
+}
+
 export interface StaffAllowlistEntry {
   phone_e164: string;
   role: 'shop' | 'delivery' | 'admin';
@@ -69,6 +118,7 @@ export interface StaffAllowlistEntry {
   label: string;
   approved_by: string;
   is_active: boolean;
+  login_code?: string;
 }
 
 export interface Shop {
@@ -87,6 +137,7 @@ export interface Shop {
   commission_pct: number;
   sla_miss_count: number;
   owner_phone: string;
+  holiday_note?: string;
 }
 
 export interface ComboItemRef {
@@ -105,6 +156,9 @@ export interface ShopProduct {
   is_combo: boolean;
   combo_items: ComboItemRef[];
   in_stock: boolean;
+  low_stock?: boolean;
+  is_milk?: boolean;
+  monthly_sub_price_inr?: number;
   is_restricted_blocked: boolean;
   thumb_url: string;
 }
@@ -144,10 +198,18 @@ export interface Order {
   subtotal_inr: number;
   delivery_fee_inr: number;
   surcharge_inr: number;
+  surge_fee_inr?: number;
+  discount_inr?: number;
+  coupon_code?: string | null;
   total_inr: number;
   door_pay_mode: DoorPayMode;
   booked_note_inr: number | null;
   rider_no_change_qr_requested: boolean;
+  delivery_pin?: string;
+  delivery_slot?: DeliverySlot;
+  delivery_instructions?: string[];
+  delivery_note?: string;
+  rating?: OrderRating | null;
   accept_deadline_at: string;
   created_at: string;
   items: OrderItemSnapshot[];
@@ -221,6 +283,18 @@ export interface PlatformConfig {
   post_trial_commission_enabled: boolean;
   default_commission_pct: number;
   min_supported_version: string;
+  latest_app_version?: string;
+  app_update_url?: string;
+  app_update_notes?: string;
+  max_cod_order_inr?: number;
+  blocked_phones?: string[];
+  rain_surge_enabled?: boolean;
+  rain_surge_fee_inr?: number;
+  rain_surge_note?: string;
+  maintenance_mode?: boolean;
+  maintenance_message?: string;
+  milk_sub_advance_pct?: number;
+  coupons?: Coupon[];
   layout?: LayoutConfig;
 }
 
@@ -231,6 +305,7 @@ export interface AppStatePayload {
   ledger: CashLedgerEntry[];
   staff_allowlist: StaffAllowlistEntry[];
   riders: RiderProfile[];
+  milk_subscriptions?: MilkSubscription[];
   config: PlatformConfig;
   server_time: string;
 }

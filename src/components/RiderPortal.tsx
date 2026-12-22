@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, MapPin, Phone, QrCode, Truck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, MapPin, Phone, QrCode, ShieldCheck, Star, Truck } from 'lucide-react';
 import { toggleRiderNoChangeQr, updateOrderStatus } from '../lib/api';
 import { playClickTick } from '../lib/audio';
-import { maskPhoneNumber } from '../lib/economics';
+import { DELIVERY_SLOT_OPTIONS, maskPhoneNumber } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import type { CashLedgerEntry, Language, Order, RiderProfile, Shop } from '../types/schema';
 
@@ -31,7 +31,13 @@ export function RiderPortal({
   onRefresh,
 }: RiderPortalProps) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const assignedOrders = orders.filter((o) => o.rider_id === rider.id);
+  const ratedOrders = assignedOrders.filter((o) => o.rating && o.rating.stars > 0);
+  const avgRating =
+    ratedOrders.length > 0
+      ? (ratedOrders.reduce((s, o) => s + (o.rating?.stars || 0), 0) / ratedOrders.length).toFixed(1)
+      : null;
   const riderLedger = ledger.filter((l) => l.rider_id === rider.id);
   const unconfirmedCash = riderLedger
     .filter((l) => l.settlement_status === 'pending')
@@ -63,8 +69,13 @@ export function RiderPortal({
           <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
             {rider.name}
           </h1>
-          <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-            {assignedOrders.length} assigned orders
+          <p className="text-xs mt-1 tabular-nums flex items-center gap-2" style={{ color: 'var(--kk-ink-muted)' }}>
+            <span>{assignedOrders.length} assigned orders</span>
+            {avgRating && (
+              <span className="inline-flex items-center gap-1 font-semibold" style={{ color: '#D97706' }}>
+                <Star size={12} fill="#D97706" /> {avgRating}
+              </span>
+            )}
           </p>
         </div>
 
@@ -159,6 +170,19 @@ export function RiderPortal({
                     'Payment mode: Rider UPI QR'
                   )}
                 </div>
+                {order.delivery_slot && order.delivery_slot !== 'now' && (
+                  <p style={{ color: 'var(--kk-primary)' }}>
+                    Slot: {DELIVERY_SLOT_OPTIONS.find((s) => s.id === order.delivery_slot)?.label || order.delivery_slot}
+                  </p>
+                )}
+                {order.delivery_instructions && order.delivery_instructions.length > 0 && (
+                  <p style={{ color: 'var(--kk-ink-muted)' }}>
+                    Instructions: {order.delivery_instructions.join(', ')}
+                  </p>
+                )}
+                {order.delivery_note && (
+                  <p style={{ color: 'var(--kk-ink-muted)' }}>Note: {order.delivery_note}</p>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -201,19 +225,62 @@ export function RiderPortal({
                 )}
 
                 {order.status === 'out_for_delivery' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runAction(
-                        () => updateOrderStatus(order.id, 'delivered', 'Delivered at flat door.'),
-                        `Order ${order.order_code} marked delivered and cash recorded.`
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-status-green)', color: 'var(--kk-primary-contrast)' }}
-                  >
-                    <CheckCircle2 size={14} /> {dict.markDelivered}
-                  </button>
+                  <div className="w-full flex flex-wrap items-center gap-2 pt-1">
+                    {order.delivery_pin && (
+                      <div className="relative flex items-center">
+                        <ShieldCheck
+                          size={14}
+                          className="absolute start-2.5"
+                          style={{ color: 'var(--kk-primary)' }}
+                        />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={pinInputs[order.id] || ''}
+                          onChange={(e) =>
+                            setPinInputs((prev) => ({
+                              ...prev,
+                              [order.id]: e.target.value.replace(/\D/g, ''),
+                            }))
+                          }
+                          placeholder="4-digit PIN"
+                          dir="ltr"
+                          className="w-32 ps-8 pe-2.5 py-2 rounded-xl text-xs font-mono font-bold tracking-widest"
+                          style={{
+                            backgroundColor: 'var(--kk-canvas)',
+                            border: '1px solid var(--kk-border)',
+                            color: 'var(--kk-ink)',
+                          }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runAction(
+                          () =>
+                            updateOrderStatus(
+                              order.id,
+                              'delivered',
+                              'Delivered at flat door with PIN verification.',
+                              { delivery_pin: pinInputs[order.id] || '' }
+                            ),
+                          `Order ${order.order_code} marked delivered and cash recorded.`
+                        ).then(() =>
+                          setPinInputs((prev) => {
+                            const next = { ...prev };
+                            delete next[order.id];
+                            return next;
+                          })
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-status-green)', color: 'var(--kk-primary-contrast)' }}
+                    >
+                      <CheckCircle2 size={14} /> {dict.markDelivered}
+                    </button>
+                  </div>
                 )}
               </div>
             </article>

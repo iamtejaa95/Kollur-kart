@@ -1,10 +1,7 @@
-import { useEffect, useState } from 'react';
 import {
   ArrowRight,
-  Banknote,
   Minus,
   Plus,
-  QrCode,
   ShoppingBasket,
   Trash2,
   X,
@@ -13,7 +10,6 @@ import { IMAGES } from '../data/seed';
 import {
   calculateBill,
   formatFullFlatLabel,
-  getBookedNoteOptions,
   validateKolluruAddress,
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
@@ -21,7 +17,6 @@ import { playClickTick } from '../lib/audio';
 import type {
   CartEntry,
   ComplexId,
-  DoorPayMode,
   Language,
   PlatformConfig,
   Shop,
@@ -41,12 +36,11 @@ interface CartDockAndSheetProps {
   lang: Language;
   dict: Dictionary;
   config: PlatformConfig;
-  isSubmitting: boolean;
   errorMsg: string | null;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onClearCart: () => void;
-  onPlaceOrder: (doorPayMode: DoorPayMode, bookedNoteInr: number | null) => void;
+  onContinueToCheckout: () => void;
 }
 
 /**
@@ -65,15 +59,12 @@ export function CartDockAndSheet({
   lang,
   dict,
   config,
-  isSubmitting,
   errorMsg,
   onAdd,
   onDecrement,
   onClearCart,
-  onPlaceOrder,
+  onContinueToCheckout,
 }: CartDockAndSheetProps) {
-  const [payMode, setPayMode] = useState<DoorPayMode>('cash');
-  const [selectedNote, setSelectedNote] = useState<number | null>(null);
   const addressCheck = validateKolluruAddress(selectedComplex, blockTower, flatNo, isInsideKolluru2Bhk);
 
   const lines = cart
@@ -89,13 +80,6 @@ export function CartDockAndSheet({
   const itemCount = lines.reduce((sum, l) => sum + l.entry.qty, 0);
   const shopComplex = activeShop?.complex_id ?? selectedComplex;
   const bill = calculateBill(subtotal, itemCount, selectedComplex, shopComplex, config);
-  const noteOptions = getBookedNoteOptions(bill.totalInr);
-
-  useEffect(() => {
-    if (noteOptions.length > 0 && (selectedNote === null || !noteOptions.includes(selectedNote))) {
-      setSelectedNote(noteOptions[0]);
-    }
-  }, [bill.totalInr, noteOptions, selectedNote]);
 
 
   const freeDeliverySuggestions =
@@ -457,96 +441,10 @@ export function CartDockAndSheet({
                         />
                       </div>
                       <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-status-green)' }}>
-                        {dict.freeDeliveryUnlocked}! Your rider fee is ₹0.
+                        {dict.freeDeliveryUnlocked}! Set delivery slot, coupons &amp; payment on the next page.
                       </p>
                     </div>
                   )}
-
-                  {/* Door Payment Selector */}
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                      {dict.doorPayTitle}
-                    </h3>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playClickTick();
-                          setPayMode('cash');
-                        }}
-                        className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-medium cursor-pointer morph-fast"
-                        style={{
-                          backgroundColor:
-                            payMode === 'cash' ? 'var(--kk-primary-soft)' : 'var(--kk-surface)',
-                          color: payMode === 'cash' ? 'var(--kk-primary)' : 'var(--kk-ink)',
-                          border: `1px solid ${payMode === 'cash' ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-                        }}
-                      >
-                        <Banknote size={16} aria-hidden="true" />
-                        <span>{dict.payCash}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playClickTick();
-                          setPayMode('rider_qr');
-                        }}
-                        className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-medium cursor-pointer morph-fast"
-                        style={{
-                          backgroundColor:
-                            payMode === 'rider_qr' ? 'var(--kk-primary-soft)' : 'var(--kk-surface)',
-                          color: payMode === 'rider_qr' ? 'var(--kk-primary)' : 'var(--kk-ink)',
-                          border: `1px solid ${payMode === 'rider_qr' ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-                        }}
-                      >
-                        <QrCode size={16} aria-hidden="true" />
-                        <span>{dict.payRiderQr}</span>
-                      </button>
-                    </div>
-
-                    {payMode === 'cash' ? (
-                      <div className="space-y-2">
-                        <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-                          {dict.cashNotePrompt}
-                        </p>
-                        {/* Booked denomination chips — displays exact numeric rupee total, NEVER the word "Exact" */}
-                        <div className="flex flex-wrap gap-2">
-                          {noteOptions.map((amount) => {
-                            const selected = selectedNote === amount;
-                            return (
-                              <button
-                                key={amount}
-                                type="button"
-                                onClick={() => {
-                                  playClickTick();
-                                  setSelectedNote(amount);
-                                }}
-                                aria-label={`Pay with ${formatINR(amount)}`}
-                                className="px-4 py-2 rounded-xl text-sm font-semibold tabular-nums cursor-pointer morph-fast"
-                                style={{
-                                  backgroundColor: selected
-                                    ? 'var(--kk-primary)'
-                                    : 'var(--kk-surface-muted)',
-                                  color: selected
-                                    ? 'var(--kk-primary-contrast)'
-                                    : 'var(--kk-ink)',
-                                  border: `1px solid ${selected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-                                }}
-                              >
-                                <span dir="ltr">{formatINR(amount)}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-                        {dict.qrPrompt}
-                      </p>
-                    )}
-                  </div>
 
                   {freeDeliverySuggestions.length > 0 && (
                     <div className="space-y-2">
@@ -640,10 +538,11 @@ export function CartDockAndSheet({
 
                 <button
                   type="button"
-                  disabled={isSubmitting || !addressCheck.valid}
+                  disabled={!addressCheck.valid}
                   onClick={() => {
                     playClickTick();
-                    onPlaceOrder(payMode, payMode === 'cash' ? selectedNote ?? bill.totalInr : null);
+                    onToggle(false);
+                    onContinueToCheckout();
                   }}
                   className="w-full py-3.5 px-5 kk-morph-btn text-sm font-semibold flex items-center justify-between cursor-pointer disabled:opacity-50"
                   style={{
@@ -651,7 +550,10 @@ export function CartDockAndSheet({
                     color: 'var(--kk-primary-contrast)',
                   }}
                 >
-                  <span>{isSubmitting ? dict.placingOrder : dict.placeOrder}</span>
+                  <span className="inline-flex items-center gap-2">
+                    <span>Continue to Checkout</span>
+                    <ArrowRight size={16} className="rtl:rotate-180" />
+                  </span>
                   <span dir="ltr" className="tabular-nums">
                     {formatINR(bill.totalInr)}
                   </span>

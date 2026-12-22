@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Minus, Plus, ShoppingBasket, Store, X } from 'lucide-react';
+import { CalendarCheck, Minus, Plus, ShoppingBasket, Store, X } from 'lucide-react';
+import { isMilkProduct } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
-import { playClickTick } from '../lib/audio';
-import type { ComplexId, Language, PlatformConfig, Shop, ShopProduct } from '../types/schema';
+import { playClickTick, playSuccessChime } from '../lib/audio';
+import { PRESET_SUB_MONTHS, calculateMilkSubscriptionQuote } from '../lib/subscriptions';
+import type { ComplexId, DoorPayMode, Language, PlatformConfig, Shop, ShopProduct } from '../types/schema';
 
 interface ProductDetailSheetProps {
   product: ShopProduct;
@@ -14,6 +16,13 @@ interface ProductDetailSheetProps {
   qty: number;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
+  onSubscribeMilk?: (
+    product: ShopProduct,
+    qty: number,
+    months: number,
+    slot: 'morning_6_8' | 'evening_5_7',
+    paymentMode: DoorPayMode
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -30,13 +39,29 @@ export function ProductDetailSheet({
   qty,
   onAdd,
   onDecrement,
+  onSubscribeMilk,
   onClose,
 }: ProductDetailSheetProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [showSub, setShowSub] = useState(false);
+  const [subQty, setSubQty] = useState(1);
+  const [subMonths, setSubMonths] = useState(1);
+  const [subSlot, setSubSlot] = useState<'morning_6_8' | 'evening_5_7'>('morning_6_8');
+  const [subPaymentMode, setSubPaymentMode] = useState<DoorPayMode>('cash');
+  const [subSaving, setSubSaving] = useState(false);
+  const [subDone, setSubDone] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
   const title = pickText(product.name_i18n, lang);
   const shopName = shop ? pickText(shop.name_i18n, lang) : '';
   const savings = Math.max(0, product.mrp_inr - product.price_inr);
   const unavailable = !product.in_stock || (shop ? !shop.is_open : false);
+  const isMilk = isMilkProduct(product);
+  const quote = calculateMilkSubscriptionQuote({
+    product,
+    qtyPerDay: subQty,
+    months: subMonths,
+    advancePct: config.milk_sub_advance_pct,
+  });
 
   return (
     <div
@@ -147,6 +172,287 @@ export function ProductDetailSheet({
           <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-subtle)' }}>
             Freshly packed and dispatched inside Kollur Double Bedroom (Complex 1–3) with a 3-minute shop acceptance guarantee. Non-medical daily grocery item.
           </p>
+
+          {/* Optional Monthly Milk Subscription — shown ONLY for Milk products */}
+          {isMilk && onSubscribeMilk && !unavailable && (
+            <div
+              className="p-3.5 rounded-2xl space-y-3"
+              style={{
+                backgroundColor: 'var(--kk-primary-soft)',
+                border: '1px solid var(--kk-primary)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span
+                    className="inline-flex items-center gap-1.5 text-xs font-bold"
+                    style={{ color: 'var(--kk-primary)' }}
+                  >
+                    <CalendarCheck size={15} aria-hidden="true" />
+                    <span>Monthly Milk Subscription</span>
+                  </span>
+                  <p className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                    <span dir="ltr">{formatINR(quote.monthlyRateInr)}</span>/mo · Pay{' '}
+                    <span dir="ltr" className="font-semibold">{quote.advancePct}%</span> start advance
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    setSubDone(false);
+                    setSubError(null);
+                    setShowSub((s) => !s);
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: showSub ? 'var(--kk-surface)' : 'var(--kk-primary)',
+                    color: showSub ? 'var(--kk-primary)' : '#fff',
+                  }}
+                >
+                  {showSub ? 'Hide' : 'Subscribe'}
+                </button>
+              </div>
+
+              {subDone && (
+                <p className="text-xs font-semibold leading-relaxed" style={{ color: 'var(--kk-status-green)' }}>
+                  Started {quote.months}-month milk plan! Pay{' '}
+                  <span dir="ltr">{formatINR(quote.upfrontAmountInr)}</span> start advance via{' '}
+                  {subPaymentMode === 'rider_qr' ? 'Rider UPI QR' : 'Cash at Door'} on first morning/evening handover.
+                </p>
+              )}
+
+              {showSub && !subDone && (
+                <div className="space-y-3 pt-1">
+                  {/* Duration in Months */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                        Select Plan Duration (Months)
+                      </span>
+                      <div
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5"
+                        style={{ backgroundColor: 'var(--kk-surface)' }}
+                      >
+                        <button
+                          type="button"
+                          aria-label="Decrease subscription months"
+                          onClick={() => {
+                            playClickTick();
+                            setSubMonths((m) => Math.max(1, m - 1));
+                          }}
+                          className="w-5 h-5 flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus size={12} />
+                        </button>
+                        <span dir="ltr" className="text-xs font-bold tabular-nums min-w-[44px] text-center">
+                          {subMonths} {subMonths === 1 ? 'Mo' : 'Mos'}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Increase subscription months"
+                          onClick={() => {
+                            playClickTick();
+                            setSubMonths((m) => Math.min(12, m + 1));
+                          }}
+                          className="w-5 h-5 flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {PRESET_SUB_MONTHS.map((m) => {
+                        const active = subMonths === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => {
+                              playClickTick();
+                              setSubMonths(m);
+                            }}
+                            className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer tabular-nums"
+                            style={{
+                              backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                              color: active ? '#fff' : 'var(--kk-ink)',
+                              border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                            }}
+                          >
+                            {m} {m === 1 ? 'Mo' : 'Mos'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Delivery Slot & Daily Qty */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setSubSlot('morning_6_8');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: subSlot === 'morning_6_8' ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                          color: subSlot === 'morning_6_8' ? '#fff' : 'var(--kk-ink)',
+                        }}
+                      >
+                        Morning 6–8 AM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setSubSlot('evening_5_7');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: subSlot === 'evening_5_7' ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                          color: subSlot === 'evening_5_7' ? '#fff' : 'var(--kk-ink)',
+                        }}
+                      >
+                        Evening 5–7 PM
+                      </button>
+                    </div>
+
+                    <div
+                      className="inline-flex items-center gap-2 rounded-lg px-2 py-1"
+                      style={{ backgroundColor: 'var(--kk-surface)' }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Decrease daily milk packs"
+                        onClick={() => {
+                          playClickTick();
+                          setSubQty((q) => Math.max(1, q - 1));
+                        }}
+                        className="w-6 h-6 flex items-center justify-center cursor-pointer"
+                      >
+                        <Minus size={13} />
+                      </button>
+                      <span dir="ltr" className="text-xs font-bold tabular-nums">
+                        {subQty} / day
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase daily milk packs"
+                        onClick={() => {
+                          playClickTick();
+                          setSubQty((q) => Math.min(10, q + 1));
+                        }}
+                        className="w-6 h-6 flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Monthly & Upfront Advance Payment Summary */}
+                  <div
+                    className="p-3 rounded-xl space-y-1.5 text-xs"
+                    style={{
+                      backgroundColor: 'var(--kk-surface)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between" style={{ color: 'var(--kk-ink-muted)' }}>
+                      <span>Monthly rate ({subQty}/day)</span>
+                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                        {formatINR(quote.monthlyRateInr * subQty)} / mo
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between" style={{ color: 'var(--kk-ink-muted)' }}>
+                      <span>
+                        Plan total ({quote.months} {quote.months === 1 ? 'month' : 'months'})
+                      </span>
+                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                        {formatINR(quote.totalAmountInr)}
+                      </span>
+                    </div>
+                    <div
+                      className="pt-1.5 flex items-center justify-between font-bold"
+                      style={{ borderTop: '1px dashed var(--kk-border)', color: 'var(--kk-primary)' }}
+                    >
+                      <span>Pay to start ({quote.advancePct}% advance)</span>
+                      <span dir="ltr" className="text-sm tabular-nums">
+                        {formatINR(quote.upfrontAmountInr)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                      Remaining <span dir="ltr">{formatINR(quote.remainingBalanceInr)}</span> settled over{' '}
+                      {quote.months} {quote.months === 1 ? 'month' : 'months'} ({quote.startsOn} → {quote.endsOn}).
+                    </p>
+                  </div>
+
+                  {/* Upfront Advance Payment Method & Start CTA */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setSubPaymentMode('cash');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: subPaymentMode === 'cash' ? 'var(--kk-ink)' : 'var(--kk-surface)',
+                          color: subPaymentMode === 'cash' ? '#fff' : 'var(--kk-ink)',
+                        }}
+                      >
+                        Cash at Door
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setSubPaymentMode('rider_qr');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: subPaymentMode === 'rider_qr' ? 'var(--kk-ink)' : 'var(--kk-surface)',
+                          color: subPaymentMode === 'rider_qr' ? '#fff' : 'var(--kk-ink)',
+                        }}
+                      >
+                        Rider UPI QR
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={subSaving}
+                      onClick={async () => {
+                        setSubSaving(true);
+                        setSubError(null);
+                        try {
+                          await onSubscribeMilk(product, subQty, subMonths, subSlot, subPaymentMode);
+                          playSuccessChime();
+                          setSubDone(true);
+                        } catch (err) {
+                          setSubError(err instanceof Error ? err.message : 'Unable to start subscription.');
+                        } finally {
+                          setSubSaving(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: '#fff' }}
+                    >
+                      {subSaving ? 'Starting...' : `Pay ${formatINR(quote.upfrontAmountInr)} & Start`}
+                    </button>
+                  </div>
+
+                  {subError && (
+                    <p className="text-[11px] font-medium" style={{ color: 'var(--kk-status-red)' }}>
+                      {subError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             className="pt-3 flex items-center justify-between gap-4"

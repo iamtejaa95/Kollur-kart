@@ -51,27 +51,73 @@ export function playClickTick(): void {
 }
 
 /**
- * Plays a clear dual-tone incoming order chime for the Shopkeeper portal.
+ * Plays a gentle, pleasant marimba-style notification chime (soft, never siren-like)
+ * for incoming orders and subtle mobile vibration.
  */
 export function playOrderChime(): void {
+  try {
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate([40, 60, 40]);
+    }
+  } catch {
+    // Ignore haptic refusal
+  }
+
   const ctx = getAudioContext();
   if (!ctx) return;
   try {
     const now = ctx.currentTime;
-    const notes = [880, 1174.66];
+    // Soft warm G5 -> B5 gentle bell interval
+    const notes = [523.25, 659.25];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      const start = now + idx * 0.14;
+      const start = now + idx * 0.16;
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.14, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      gain.gain.linearRampToValueAtTime(0.08, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.42);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.3);
+      osc.stop(start + 0.45);
+    });
+  } catch {
+    // Ignore autoplay restrictions
+  }
+}
+
+/**
+ * Plays a soft uplifting three-note chime for free-delivery unlocks, coupons, or order placed.
+ */
+export function playSuccessChime(): void {
+  try {
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate([18, 30, 18]);
+    }
+  } catch {
+    // Ignore haptic refusal
+  }
+
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const start = now + idx * 0.09;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.075, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.38);
     });
   } catch {
     // Ignore autoplay restrictions

@@ -2,15 +2,23 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Ban,
+  BarChart3,
+  Bell,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   KeyRound,
   LayoutGrid,
+  Milk,
   Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import {
   adminAddShop,
@@ -18,24 +26,41 @@ import {
   adminClearDemoData,
   adminDeleteAllowlist,
   adminDeleteShop,
+  adminDownloadExport,
   adminPatchRider,
   adminPatchShop,
   adminSaveAllowlist,
   adminUpdateConfig,
+  deleteMilkSubscription,
+  patchShopProduct,
+  updateMilkSubscription,
 } from '../lib/api';
-import { DEFAULT_LAYOUT_CONFIG, normalizeLayoutConfig } from '../lib/economics';
+import { APP_VERSION, DEFAULT_LAYOUT_CONFIG, isMilkProduct, normalizeLayoutConfig } from '../lib/economics';
 import { playClickTick } from '../lib/audio';
+import type { ExportFormat } from '../lib/export';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
+import {
+  getNotificationPermission,
+  requestPushPermission,
+  showSystemPushNotification,
+} from '../lib/notifications';
+import {
+  clampAdvancePct,
+  getEffectiveMonthlySubPrice,
+  normalizeMilkSubscriptionRecord,
+} from '../lib/subscriptions';
 import type {
   AppStatePayload,
   CardDensityMode,
   ComplexId,
+  Coupon,
   HomeLayoutMode,
   HomeSectionId,
   Language,
   LayoutConfig,
   MapPageLayoutMode,
   MobileProductGridMode,
+  PortalRole,
   SearchPageLayoutMode,
   StaffAllowlistEntry,
 } from '../types/schema';
@@ -55,10 +80,15 @@ interface AdminPortalProps {
   lang: Language;
   dict: Dictionary;
   onRefresh: () => Promise<void>;
+  onPreviewPortal?: (role: PortalRole) => void;
 }
 
-export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) {
+type AdminTab = 'dashboard' | 'pricing' | 'coupons' | 'downloads' | 'app' | 'shops' | 'milk';
+
+export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: AdminPortalProps) {
+  const [adminTab, setAdminTab] = useState<AdminTab>('dashboard');
   const [notice, setNotice] = useState<string | null>(null);
+  const [downloadingFormat, setDownloadingFormat] = useState<ExportFormat | null>(null);
   const [shopName, setShopName] = useState('');
   const [shopComplex, setShopComplex] = useState<ComplexId>(1);
   const [shopPhone, setShopPhone] = useState('+919848055667');
@@ -66,18 +96,54 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
   const [staffPhone, setStaffPhone] = useState('');
   const [staffRole, setStaffRole] = useState<StaffAllowlistEntry['role']>('shop');
   const [staffLabel, setStaffLabel] = useState('');
+  const [staffLoginCode, setStaffLoginCode] = useState('');
+  const [staffShopId, setStaffShopId] = useState<string>(state.shops[0]?.id || '');
+  const [staffRiderId, setStaffRiderId] = useState<string>(state.riders[0]?.id || '');
 
   const [threshold, setThreshold] = useState(String(state.config.free_delivery_threshold_inr));
   const [slabSmall, setSlabSmall] = useState(String(state.config.fee_slab_small_inr));
+  const [slabMedium, setSlabMedium] = useState(String(state.config.fee_slab_medium_inr));
   const [slabLarge, setSlabLarge] = useState(String(state.config.fee_slab_large_inr));
+  const [commissionPct, setCommissionPct] = useState(String(state.config.default_commission_pct ?? 5));
+  const [surgeEnabled, setSurgeEnabled] = useState(Boolean(state.config.rain_surge_enabled));
+  const [surgeFee, setSurgeFee] = useState(String(state.config.rain_surge_fee_inr ?? 10));
+  const [surgeNote, setSurgeNote] = useState(state.config.rain_surge_note || 'Light rain / busy hour fee');
   const [minVersion, setMinVersion] = useState(state.config.min_supported_version);
+  const [latestVersion, setLatestVersion] = useState(state.config.latest_app_version || APP_VERSION);
+  const [updateUrl, setUpdateUrl] = useState(state.config.app_update_url || '');
+  const [updateNotes, setUpdateNotes] = useState(state.config.app_update_notes || '');
+  const [maxCod, setMaxCod] = useState(String(state.config.max_cod_order_inr ?? 2000));
+  const [blockPhoneInput, setBlockPhoneInput] = useState('');
+  const [maintMode, setMaintMode] = useState(Boolean(state.config.maintenance_mode));
+  const [maintMsg, setMaintMsg] = useState(state.config.maintenance_message || 'Briefly paused for maintenance.');
+
+  const [cpnCode, setCpnCode] = useState('');
+  const [cpnType, setCpnType] = useState<'flat' | 'percent'>('flat');
+  const [cpnValue, setCpnValue] = useState('25');
+  const [cpnMin, setCpnMin] = useState('149');
+  const [cpnLabel, setCpnLabel] = useState('');
+
   const [confirmClear, setConfirmClear] = useState(false);
   const [newAdminCode, setNewAdminCode] = useState('');
   const [confirmAdminCode, setConfirmAdminCode] = useState('');
+  const [advancePctInput, setAdvancePctInput] = useState(
+    String(clampAdvancePct(state.config.milk_sub_advance_pct ?? 25))
+  );
+  const [milkPriceDrafts, setMilkPriceDrafts] = useState<
+    Record<string, { price: string; monthly: string }>
+  >({});
+  const [adminPriceShopFilter, setAdminPriceShopFilter] = useState<string>('all');
+  const [adminItemDrafts, setAdminItemDrafts] = useState<
+    Record<string, { price: string; mrp: string; monthly: string }>
+  >({});
   const [layoutDraft, setLayoutDraft] = useState<LayoutConfig>(() =>
     normalizeLayoutConfig(state.config.layout)
   );
   const [layoutDirty, setLayoutDirty] = useState(false);
+
+  useEffect(() => {
+    setAdvancePctInput(String(clampAdvancePct(state.config.milk_sub_advance_pct ?? 25)));
+  }, [state.config.milk_sub_advance_pct]);
 
   useEffect(() => {
     if (!layoutDirty) {
@@ -86,6 +152,26 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
   }, [state.config.layout, layoutDirty]);
 
   const totalAutoRejects = state.orders.filter((o) => o.status === 'auto_rejected').length;
+  const deliveredOrders = state.orders.filter((o) => o.status === 'delivered');
+  const grossSales = deliveredOrders.reduce((s, o) => s + o.total_inr, 0);
+  const totalDeliveryFees = state.orders.reduce((s, o) => s + o.delivery_fee_inr, 0);
+  const freeDeliveryCount = state.orders.filter((o) => o.delivery_fee_inr === 0).length;
+  const freeDeliverySubsidy = freeDeliveryCount * (state.config.fee_slab_small_inr || 30);
+  const pendingCash = state.ledger
+    .filter((l) => l.settlement_status === 'pending')
+    .reduce((s, l) => s + l.cash_collected_inr, 0);
+  const confirmedCash = state.ledger
+    .filter((l) => l.settlement_status === 'confirmed')
+    .reduce((s, l) => s + l.cash_collected_inr, 0);
+  const ratedOrders = state.orders.filter((o) => o.rating && o.rating.stars > 0);
+  const avgRating =
+    ratedOrders.length > 0
+      ? (ratedOrders.reduce((s, o) => s + (o.rating?.stars || 0), 0) / ratedOrders.length).toFixed(1)
+      : '—';
+  const milkSubs = state.milk_subscriptions || [];
+  const activeMilkSubs = milkSubs.filter((m) => m.status === 'active').length;
+  const coupons = state.config.coupons || [];
+  const blockedPhones = state.config.blocked_phones || [];
 
   const updateDraft = (updater: (prev: LayoutConfig) => LayoutConfig) => {
     setLayoutDirty(true);
@@ -151,14 +237,31 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
           phone_e164: staffPhone.trim(),
           role: staffRole,
           label: staffLabel.trim() || `${staffRole} account`,
-          shop_id: staffRole === 'shop' ? state.shops[0]?.id ?? null : null,
-          rider_id: staffRole === 'delivery' ? state.riders[0]?.id ?? null : null,
+          login_code: staffLoginCode.trim() || undefined,
+          shop_id: staffRole === 'shop' ? staffShopId || state.shops[0]?.id || null : null,
+          rider_id: staffRole === 'delivery' ? staffRiderId || state.riders[0]?.id || null : null,
+          is_active: true,
         }),
-      'Staff allowlist updated.'
+      'Partner account approved and login code saved.'
     ).then(() => {
       setStaffPhone('');
       setStaffLabel('');
+      setStaffLoginCode('');
     });
+  };
+
+  const handleDownload = async (format: ExportFormat) => {
+    playClickTick();
+    setDownloadingFormat(format);
+    setNotice(null);
+    try {
+      const filename = await adminDownloadExport(format, state);
+      setNotice(`Downloaded ${filename}`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to download file.');
+    } finally {
+      setDownloadingFormat(null);
+    }
   };
 
   const handleSaveConfig = (e: FormEvent) => {
@@ -166,12 +269,49 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
     void exec(
       () =>
         adminUpdateConfig({
-          free_delivery_threshold_inr: Math.max(99, Number(threshold) || 299),
-          fee_slab_small_inr: Math.max(10, Number(slabSmall) || 30),
-          fee_slab_large_inr: Math.max(20, Number(slabLarge) || 50),
+          free_delivery_threshold_inr: Math.max(0, Number(threshold) || 0),
+          fee_slab_small_inr: Math.max(0, Number(slabSmall) || 0),
+          fee_slab_medium_inr: Math.max(0, Number(slabMedium) || 0),
+          fee_slab_large_inr: Math.max(0, Number(slabLarge) || 0),
+          default_commission_pct: Math.max(0, Math.min(50, Number(commissionPct) || 0)),
+          rain_surge_enabled: surgeEnabled,
+          rain_surge_fee_inr: Math.max(0, Number(surgeFee) || 0),
+          rain_surge_note: surgeNote.trim(),
           min_supported_version: minVersion.trim() || '1.0.0',
         }),
-      'Delivery economics & version policy saved.'
+      'Delivery charges, free-delivery price & commission rules saved.'
+    );
+  };
+
+  const handleAddCoupon = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = cpnCode.trim().toUpperCase();
+    if (!clean) return;
+    const nextCoupon: Coupon = {
+      id: `cpn-${Date.now()}`,
+      code: clean,
+      discount_type: cpnType,
+      value: Math.max(1, Number(cpnValue) || 10),
+      min_order_inr: Math.max(0, Number(cpnMin) || 0),
+      is_active: true,
+      label: cpnLabel.trim() || (cpnType === 'percent' ? `${cpnValue}% off` : `₹${cpnValue} off`),
+    };
+    void exec(
+      () => adminUpdateConfig({ coupons: [nextCoupon, ...coupons.filter((c) => c.code !== clean)] }),
+      `Coupon ${clean} created.`
+    ).then(() => {
+      setCpnCode('');
+      setCpnLabel('');
+    });
+  };
+
+  const handleBlockPhone = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = blockPhoneInput.trim();
+    if (clean.replace(/\D/g, '').length < 10) return;
+    const next = Array.from(new Set([...blockedPhones, clean]));
+    void exec(() => adminUpdateConfig({ blocked_phones: next }), `Blocked ${clean}.`).then(() =>
+      setBlockPhoneInput('')
     );
   };
 
@@ -263,6 +403,69 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
         </div>
       </div>
 
+      {onPreviewPortal && (
+        <div
+          className="p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2"
+          style={{ backgroundColor: 'var(--kk-primary-soft)', border: '1px solid var(--kk-primary)' }}
+        >
+          <span className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
+            Inspect any portal without rebuilding:
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(['customer', 'shop', 'delivery'] as PortalRole[]).map((role) => (
+              <button
+                key={role}
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  onPreviewPortal(role);
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-surface)', color: 'var(--kk-primary)' }}
+              >
+                Preview {role === 'customer' ? 'Customer' : role === 'shop' ? 'Shopkeeper' : 'Rider'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
+            { id: 'pricing', label: 'Charges & Layout', icon: LayoutGrid },
+            { id: 'coupons', label: 'Coupons & Safety', icon: Tag },
+            { id: 'downloads', label: 'Downloads', icon: Download },
+            { id: 'app', label: 'App & Updates', icon: Wrench },
+            { id: 'shops', label: 'Shops & Staff', icon: ShieldCheck },
+            { id: 'milk', label: `Milk Subs (${activeMilkSubs})`, icon: Milk },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = adminTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                playClickTick();
+                setAdminTab(id);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+              }}
+            >
+              <Icon size={14} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {notice && (
         <div
           className="p-3 rounded-xl text-xs font-medium"
@@ -272,68 +475,834 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
         </div>
       )}
 
-      {/* Economics & Version Form */}
-      <form
-        onSubmit={handleSaveConfig}
-        className="p-5 rounded-2xl grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div>
-          <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-            Free delivery (₹)
-          </label>
-          <input
-            type="number"
-            value={threshold}
-            onChange={(e) => setThreshold(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
+      {/* TAB: Dashboard */}
+      {adminTab === 'dashboard' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {[
+              { label: 'Total Orders', value: String(state.orders.length), sub: `${deliveredOrders.length} delivered` },
+              { label: 'Gross Sales', value: formatINR(grossSales), sub: 'Delivered value' },
+              { label: 'Delivery Fees', value: formatINR(totalDeliveryFees), sub: `Subsidy est. ${formatINR(freeDeliverySubsidy)}` },
+              { label: 'Avg Rating', value: avgRating === '—' ? '—' : `${avgRating} ★`, sub: `${ratedOrders.length} ratings` },
+              { label: 'Pending Cash', value: formatINR(pendingCash), sub: 'With riders' },
+              { label: 'Confirmed Cash', value: formatINR(confirmedCash), sub: 'Settled' },
+              { label: 'Active Coupons', value: String(coupons.filter((c) => c.is_active).length), sub: `${coupons.length} total` },
+              { label: 'Milk Subs', value: String(activeMilkSubs), sub: `${milkSubs.length} total` },
+            ].map((kpi) => (
+              <div
+                key={kpi.label}
+                className="p-4 rounded-2xl space-y-1"
+                style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+              >
+                <p className="text-[11px] font-medium" style={{ color: 'var(--kk-ink-subtle)' }}>
+                  {kpi.label}
+                </p>
+                <p dir="ltr" className="text-xl font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                  {kpi.value}
+                </p>
+                <p className="text-[10px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {kpi.sub}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div
+            className="p-5 rounded-2xl space-y-3"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <h2 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Shop-wise Summary
+            </h2>
+            <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
+              {state.shops.map((shop) => {
+                const sOrders = state.orders.filter((o) => o.shop_id === shop.id);
+                const sSales = sOrders.filter((o) => o.status === 'delivered').reduce((a, b) => a + b.total_inr, 0);
+                return (
+                  <div key={shop.id} className="py-2.5 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                        {pickText(shop.name_i18n, lang)}
+                      </span>
+                      <span className="ms-2" style={{ color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}>
+                        {shop.is_open ? 'Open' : 'Paused'}
+                      </span>
+                    </div>
+                    <span dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                      {sOrders.length} orders · {formatINR(sSales)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
-        <div>
-          <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-            Base slab (₹)
-          </label>
-          <input
-            type="number"
-            value={slabSmall}
-            onChange={(e) => setSlabSmall(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
+      )}
+
+      {/* TAB: Coupons & Safety */}
+      {adminTab === 'coupons' && (
+        <div className="space-y-5">
+          <section
+            className="p-5 rounded-2xl space-y-4"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Promo Coupons
+            </h2>
+            <form onSubmit={handleAddCoupon} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
+              <input
+                type="text"
+                value={cpnCode}
+                onChange={(e) => setCpnCode(e.target.value.toUpperCase())}
+                placeholder="CODE (e.g. SAVE30)"
+                className="col-span-2 sm:col-span-1 px-3 py-2 rounded-xl text-xs uppercase font-bold"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <select
+                value={cpnType}
+                onChange={(e) => setCpnType(e.target.value as 'flat' | 'percent')}
+                className="px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              >
+                <option value="flat">Flat ₹</option>
+                <option value="percent">Percent %</option>
+              </select>
+              <input
+                type="number"
+                value={cpnValue}
+                onChange={(e) => setCpnValue(e.target.value)}
+                placeholder="Value"
+                className="px-3 py-2 rounded-xl text-xs tabular-nums"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <input
+                type="number"
+                value={cpnMin}
+                onChange={(e) => setCpnMin(e.target.value)}
+                placeholder="Min ₹"
+                className="px-3 py-2 rounded-xl text-xs tabular-nums"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <input
+                type="text"
+                value={cpnLabel}
+                onChange={(e) => setCpnLabel(e.target.value)}
+                placeholder="Short label"
+                className="px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                Add Coupon
+              </button>
+            </form>
+
+            <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
+              {coupons.map((cpn) => (
+                <div key={cpn.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="font-bold tracking-wide" style={{ color: 'var(--kk-ink)' }}>
+                      {cpn.code}
+                    </span>
+                    <span className="ms-2" style={{ color: 'var(--kk-ink-muted)' }}>
+                      {cpn.discount_type === 'percent' ? `${cpn.value}% off` : `₹${cpn.value} off`} · Min ₹{cpn.min_order_inr}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exec(
+                          () =>
+                            adminUpdateConfig({
+                              coupons: coupons.map((c) =>
+                                c.id === cpn.id ? { ...c, is_active: !c.is_active } : c
+                              ),
+                            }),
+                          `Coupon ${cpn.code} ${cpn.is_active ? 'paused' : 'activated'}.`
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: cpn.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                        color: cpn.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                      }}
+                    >
+                      {cpn.is_active ? 'Active' : 'Paused'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exec(
+                          () => adminUpdateConfig({ coupons: coupons.filter((c) => c.id !== cpn.id) }),
+                          `Deleted ${cpn.code}.`
+                        )
+                      }
+                      className="p-1.5 rounded-lg cursor-pointer"
+                      style={{ color: 'var(--kk-status-red)' }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section
+            className="p-5 rounded-2xl space-y-4"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <h2 className="text-base font-bold flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
+              <Ban size={16} style={{ color: 'var(--kk-status-red)' }} />
+              COD Safety Limit &amp; Blocked Numbers
+            </h2>
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label className="block text-[11px] mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Max Cash on Delivery (₹)
+                </label>
+                <input
+                  type="number"
+                  value={maxCod}
+                  onChange={(e) => setMaxCod(e.target.value)}
+                  className="w-36 px-3 py-2 rounded-xl text-xs tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void exec(
+                    () => adminUpdateConfig({ max_cod_order_inr: Math.max(0, Number(maxCod) || 0) }),
+                    'COD safety limit saved.'
+                  )
+                }
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                Save COD Limit
+              </button>
+            </div>
+
+            <form onSubmit={handleBlockPhone} className="flex flex-wrap gap-2">
+              <input
+                type="tel"
+                value={blockPhoneInput}
+                onChange={(e) => setBlockPhoneInput(e.target.value)}
+                placeholder="+91 9XXXXXXXXX to block"
+                dir="ltr"
+                className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-status-red)', color: '#fff' }}
+              >
+                Block Phone
+              </button>
+            </form>
+            {blockedPhones.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {blockedPhones.map((ph) => (
+                  <button
+                    key={ph}
+                    type="button"
+                    onClick={() =>
+                      void exec(
+                        () => adminUpdateConfig({ blocked_phones: blockedPhones.filter((p) => p !== ph) }),
+                        `Unblocked ${ph}.`
+                      )
+                    }
+                    className="px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer"
+                    style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                  >
+                    {ph} ×
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
-        <div>
-          <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-            Max slab (₹)
-          </label>
-          <input
-            type="number"
-            value={slabLarge}
-            onChange={(e) => setSlabLarge(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-            Minimum app version
-          </label>
+      )}
+
+      {/* TAB: One-Click Data & Billing Downloads (files only, zero on-screen data dump) */}
+      {adminTab === 'downloads' && (
+        <section
+          className="p-5 sm:p-6 rounded-2xl space-y-4"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <div>
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Billing &amp; Full Data Downloads
+            </h2>
+            <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              One tap saves the complete record directly to your phone or computer as a file.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {(
+              [
+                {
+                  format: 'full_json' as ExportFormat,
+                  title: 'Complete Backup (.json)',
+                  desc: 'All shops, items, orders, billing, staff, riders, coupons & milk subs',
+                  icon: Download,
+                },
+                {
+                  format: 'orders_csv' as ExportFormat,
+                  title: 'Billing & Orders (.csv)',
+                  desc: 'Excel/Sheets file with item totals, fees, coupons, PINs & ratings',
+                  icon: FileSpreadsheet,
+                },
+                {
+                  format: 'catalog_csv' as ExportFormat,
+                  title: 'Shops & Items (.csv)',
+                  desc: 'Every shop, item price, MRP, unit & live stock status',
+                  icon: FileSpreadsheet,
+                },
+                {
+                  format: 'settlements_csv' as ExportFormat,
+                  title: 'Cash & Settlements (.csv)',
+                  desc: 'Rider cash collections, earnings & shop payout status',
+                  icon: FileSpreadsheet,
+                },
+              ] as const
+            ).map(({ format, title, desc, icon: Icon }) => (
+              <button
+                key={format}
+                type="button"
+                disabled={downloadingFormat !== null}
+                onClick={() => void handleDownload(format)}
+                className="p-4 rounded-2xl text-start flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                style={{
+                  backgroundColor: 'var(--kk-canvas)',
+                  border: '1px solid var(--kk-border)',
+                }}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+                    {title}
+                  </p>
+                  <p className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {desc}
+                  </p>
+                </div>
+                <span
+                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                  style={{
+                    backgroundColor: 'var(--kk-primary)',
+                    color: 'var(--kk-primary-contrast)',
+                  }}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* TAB: App & Updates */}
+      {adminTab === 'app' && (
+        <section
+          className="p-5 rounded-2xl space-y-4"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+            In-App Update Banner &amp; Maintenance
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+            Current installed app version: <strong>v{APP_VERSION}</strong>. The update banner only appears when Latest Version is higher than v{APP_VERSION}.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                Latest Release Version
+              </label>
+              <input
+                type="text"
+                value={latestVersion}
+                onChange={(e) => setLatestVersion(e.target.value)}
+                dir="ltr"
+                placeholder="1.0.1"
+                className="w-full px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                Release APK Download URL
+              </label>
+              <input
+                type="url"
+                value={updateUrl}
+                onChange={(e) => setUpdateUrl(e.target.value)}
+                dir="ltr"
+                placeholder="https://github.com/.../releases/latest"
+                className="w-full px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+            </div>
+          </div>
           <input
             type="text"
-            value={minVersion}
-            onChange={(e) => setMinVersion(e.target.value)}
-            dir="ltr"
-            className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+            value={updateNotes}
+            onChange={(e) => setUpdateNotes(e.target.value)}
+            placeholder="What's new in this update?"
+            className="w-full px-3 py-2 rounded-xl text-xs"
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
           />
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-3" style={{ borderTop: '1px solid var(--kk-border)' }}>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
+              <input
+                type="checkbox"
+                checked={maintMode}
+                onChange={(e) => setMaintMode(e.target.checked)}
+              />
+              Pause app for maintenance
+            </label>
+            <input
+              type="text"
+              value={maintMsg}
+              onChange={(e) => setMaintMsg(e.target.value)}
+              placeholder="Maintenance message"
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                void exec(
+                  () =>
+                    adminUpdateConfig({
+                      latest_app_version: latestVersion.trim() || APP_VERSION,
+                      app_update_url: updateUrl.trim(),
+                      app_update_notes: updateNotes.trim(),
+                      maintenance_mode: maintMode,
+                      maintenance_message: maintMsg.trim(),
+                    }),
+                  'App update & maintenance settings saved.'
+                )
+              }
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+            >
+              Save App Settings
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                playClickTick();
+                const perm =
+                  getNotificationPermission() === 'granted'
+                    ? 'granted'
+                    : await requestPushPermission();
+                if (perm !== 'granted') {
+                  setNotice('Notifications are blocked or unavailable in this browser/device.');
+                  return;
+                }
+                const sent = await showSystemPushNotification({
+                  title: 'Kollur Kart Push Test',
+                  body: 'Live order push notifications are active on this device.',
+                  tag: 'kk-admin-test',
+                });
+                setNotice(sent ? 'Test push notification sent!' : 'Push permission active.');
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: 'var(--kk-primary-soft)',
+                color: 'var(--kk-primary)',
+                border: '1px solid var(--kk-border)',
+              }}
+            >
+              <Bell size={14} aria-hidden="true" />
+              <span>Test Push Notification</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* TAB: Monthly Milk Subscriptions & Plan Pricing */}
+      {adminTab === 'milk' && (
+        <div className="space-y-5">
+          <section
+            className="p-5 rounded-2xl space-y-4"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <div>
+              <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Monthly Milk Plan Pricing &amp; Start Advance
+              </h2>
+              <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                Customers subscribe by months (1–12 months) and pay this upfront advance percentage to start.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const nextPct = clampAdvancePct(Number(advancePctInput));
+                void exec(
+                  () => adminUpdateConfig({ milk_sub_advance_pct: nextPct }),
+                  `Start advance set to ${nextPct}% of plan total.`
+                );
+              }}
+              className="flex flex-wrap items-end gap-3 p-3.5 rounded-2xl"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+            >
+              <div>
+                <label
+                  htmlFor="admin-milk-advance-pct"
+                  className="block text-[11px] font-semibold mb-1"
+                  style={{ color: 'var(--kk-ink-muted)' }}
+                >
+                  Start Advance (% of plan total, 10–100%)
+                </label>
+                <input
+                  id="admin-milk-advance-pct"
+                  type="number"
+                  min={10}
+                  max={100}
+                  dir="ltr"
+                  value={advancePctInput}
+                  onChange={(e) => setAdvancePctInput(e.target.value)}
+                  className="w-40 px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: 'var(--kk-surface)',
+                    border: '1px solid var(--kk-border)',
+                    color: 'var(--kk-ink)',
+                  }}
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                Save Advance %
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Milk Item &amp; Monthly Subscription Rates
+              </p>
+              <div className="divide-y rounded-2xl overflow-hidden" style={{ border: '1px solid var(--kk-border)' }}>
+                {state.products.filter(isMilkProduct).map((prod) => {
+                  const shop = state.shops.find((s) => s.id === prod.shop_id);
+                  const draft = milkPriceDrafts[prod.id] ?? {
+                    price: String(prod.price_inr),
+                    monthly: String(getEffectiveMonthlySubPrice(prod)),
+                  };
+                  return (
+                    <div
+                      key={prod.id}
+                      className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                      style={{ backgroundColor: 'var(--kk-canvas)', borderColor: 'var(--kk-border)' }}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                          {pickText(prod.name_i18n, lang)}
+                        </p>
+                        <p style={{ color: 'var(--kk-ink-subtle)' }}>
+                          {shop ? pickText(shop.name_i18n, lang) : 'Shop'} · {prod.unit_label}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div>
+                          <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                            Item Price (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            dir="ltr"
+                            value={draft.price}
+                            onChange={(e) =>
+                              setMilkPriceDrafts((prev) => ({
+                                ...prev,
+                                [prod.id]: { ...draft, price: e.target.value },
+                              }))
+                            }
+                            className="w-24 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
+                            style={{
+                              backgroundColor: 'var(--kk-surface)',
+                              border: '1px solid var(--kk-border)',
+                              color: 'var(--kk-ink)',
+                            }}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-primary)' }}>
+                            Monthly Sub (₹/mo)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            dir="ltr"
+                            value={draft.monthly}
+                            onChange={(e) =>
+                              setMilkPriceDrafts((prev) => ({
+                                ...prev,
+                                [prod.id]: { ...draft, monthly: e.target.value },
+                              }))
+                            }
+                            className="w-28 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
+                            style={{
+                              backgroundColor: 'var(--kk-primary-soft)',
+                              border: '1px solid var(--kk-primary)',
+                              color: 'var(--kk-primary)',
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
+                            const nextMonthly = Math.max(1, Math.round(Number(draft.monthly) || nextPrice * 30));
+                            void exec(
+                              () =>
+                                patchShopProduct(prod.id, {
+                                  price_inr: nextPrice,
+                                  monthly_sub_price_inr: nextMonthly,
+                                }),
+                              `Updated ${pickText(prod.name_i18n, lang)} pricing.`
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                        >
+                          Save Milk Prices
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          <section
+            className="p-5 rounded-2xl space-y-3"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Monthly Milk Subscriptions
+            </h2>
+            {milkSubs.length === 0 ? (
+              <p className="text-xs py-6 text-center" style={{ color: 'var(--kk-ink-muted)' }}>
+                No monthly milk subscriptions yet. Residents can subscribe only from Milk product pages.
+              </p>
+            ) : (
+              <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
+                {milkSubs.map((rawSub) => {
+                  const sub = normalizeMilkSubscriptionRecord(rawSub, state.config.milk_sub_advance_pct);
+                  const advancePaid = sub.payment_status === 'advance_paid';
+                  return (
+                    <div key={sub.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                          {sub.qty}× {sub.product_title} ·{' '}
+                          <span dir="ltr">
+                            {sub.months} {sub.months === 1 ? 'Month' : 'Months'}
+                          </span>{' '}
+                          · {sub.slot === 'morning_6_8' ? 'Morning 6–8 AM' : 'Evening 5–7 PM'}
+                        </p>
+                        <p style={{ color: 'var(--kk-ink-muted)' }}>
+                          {sub.customer_name} · C{sub.complex_id} {sub.block_tower} {sub.flat_no} ·{' '}
+                          <span dir="ltr">{sub.starts_on} → {sub.ends_on}</span>
+                        </p>
+                        <p dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                          {formatINR(sub.monthly_price_inr)}/mo · Total {formatINR(sub.total_amount_inr)} · Start Advance ({sub.advance_pct}%):{' '}
+                          <strong style={{ color: 'var(--kk-primary)' }}>{formatINR(sub.upfront_amount_inr)}</strong> ({sub.payment_mode === 'rider_qr' ? 'Rider UPI QR' : 'Cash'}) · Balance {formatINR(sub.remaining_balance_inr)}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () =>
+                                updateMilkSubscription(sub.id, {
+                                  payment_status: advancePaid ? 'advance_pending' : 'advance_paid',
+                                }),
+                              advancePaid ? 'Marked advance pending.' : 'Marked start advance paid.'
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: advancePaid
+                              ? 'var(--kk-status-green-soft)'
+                              : 'var(--kk-status-amber-soft)',
+                            color: advancePaid ? 'var(--kk-status-green)' : 'var(--kk-accent-ink)',
+                          }}
+                        >
+                          {advancePaid ? 'Advance Paid' : 'Mark Advance Paid'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () =>
+                                updateMilkSubscription(sub.id, {
+                                  status: sub.status === 'active' ? 'paused' : 'active',
+                                }),
+                              `Subscription ${sub.status === 'active' ? 'paused' : 'resumed'}.`
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: sub.status === 'active' ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                            color: sub.status === 'active' ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                          }}
+                        >
+                          {sub.status === 'active' ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete subscription ${sub.id}`}
+                          onClick={() => void exec(() => deleteMilkSubscription(sub.id), 'Subscription removed.')}
+                          className="p-1.5 rounded-lg cursor-pointer"
+                          style={{ color: 'var(--kk-status-red)' }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
-        <button
-          type="submit"
-          className="px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-          style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-        >
-          {dict.save} Rules
-        </button>
+      )}
+
+      {/* Economics & Version Form (shown on Charges & Layout tab) */}
+      {adminTab === 'pricing' && (
+      <>
+      <form
+        onSubmit={handleSaveConfig}
+        className="p-5 rounded-2xl space-y-4"
+        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+      >
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Free delivery (₹)
+            </label>
+            <input
+              type="number"
+              value={threshold}
+              onChange={(e) => setThreshold(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Small slab (1–3 items ₹)
+            </label>
+            <input
+              type="number"
+              value={slabSmall}
+              onChange={(e) => setSlabSmall(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Mid slab (4–6 items ₹)
+            </label>
+            <input
+              type="number"
+              value={slabMedium}
+              onChange={(e) => setSlabMedium(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Large slab (7+ items ₹)
+            </label>
+            <input
+              type="number"
+              value={slabLarge}
+              onChange={(e) => setSlabLarge(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Commission (%)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              value={commissionPct}
+              onChange={(e) => setCommissionPct(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Min app version
+            </label>
+            <input
+              type="text"
+              value={minVersion}
+              onChange={(e) => setMinVersion(e.target.value)}
+              dir="ltr"
+              className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+        </div>
+
+        <div className="pt-3 flex flex-wrap items-center gap-3" style={{ borderTop: '1px solid var(--kk-border)' }}>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
+            <input
+              type="checkbox"
+              checked={surgeEnabled}
+              onChange={(e) => setSurgeEnabled(e.target.checked)}
+            />
+            Rain / Busy Hour Surge
+          </label>
+          <input
+            type="number"
+            value={surgeFee}
+            onChange={(e) => setSurgeFee(e.target.value)}
+            placeholder="Fee ₹"
+            className="w-24 px-3 py-1.5 rounded-xl text-xs tabular-nums"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          />
+          <input
+            type="text"
+            value={surgeNote}
+            onChange={(e) => setSurgeNote(e.target.value)}
+            placeholder="Surge label"
+            className="flex-1 min-w-[160px] px-3 py-1.5 rounded-xl text-xs"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+          >
+            {dict.save} Rules
+          </button>
+        </div>
       </form>
 
       {/* App Layout & Storefront Studio */}
@@ -767,8 +1736,12 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
           </div>
         </div>
       </section>
+      </>
+      )}
 
       {/* Shops Management */}
+      {adminTab === 'shops' && (
+      <>
       <section className="space-y-3">
         <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
           Shops & SLA Miss Monitoring
@@ -922,12 +1895,70 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
               <option value="delivery">Delivery Rider</option>
               <option value="admin">Admin</option>
             </select>
+            {staffRole === 'shop' ? (
+              <select
+                value={staffShopId}
+                onChange={(e) => setStaffShopId(e.target.value)}
+                className="px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              >
+                {state.shops.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {pickText(s.name_i18n, lang)} (C{s.complex_id})
+                  </option>
+                ))}
+              </select>
+            ) : staffRole === 'delivery' ? (
+              <select
+                value={staffRiderId}
+                onChange={(e) => setStaffRiderId(e.target.value)}
+                className="px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              >
+                {state.riders.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} (C{r.assigned_complex_ids.join(', C')})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="px-3 py-2 text-[11px] flex items-center" style={{ color: 'var(--kk-ink-muted)' }}>
+                Full owner access
+              </div>
+            )}
+            <div className="sm:col-span-2 flex gap-2">
+              <input
+                type="text"
+                value={staffLoginCode}
+                onChange={(e) => setStaffLoginCode(e.target.value)}
+                placeholder="Private login code (e.g. ks482)"
+                className="flex-1 px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  const prefix = staffRole === 'shop' ? 's' : staffRole === 'delivery' ? 'r' : 'a';
+                  const rnd = Math.floor(1000 + Math.random() * 9000);
+                  setStaffLoginCode(`${prefix}${rnd}`);
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--kk-surface-muted)',
+                  color: 'var(--kk-ink)',
+                  border: '1px solid var(--kk-border)',
+                }}
+              >
+                Generate Code
+              </button>
+            </div>
             <button
               type="submit"
-              className="px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              className="sm:col-span-2 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
             >
-              Assign Role
+              Approve &amp; Save Partner Code
             </button>
           </form>
           <div
@@ -948,30 +1979,53 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
                     </p>
                     <p dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
                       {entry.phone_e164}
+                      {entry.login_code ? ` · code: ${entry.login_code}` : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-semibold" style={{ color: 'var(--kk-primary)' }}>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-semibold me-1" style={{ color: 'var(--kk-primary)' }}>
                       {entry.role}
                     </span>
                     {!isPrimaryAdmin && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void exec(
-                            () => adminDeleteAllowlist(entry.phone_e164),
-                            `Removed ${entry.label} from allowlist.`
-                          )
-                        }
-                        aria-label={`Remove ${entry.label}`}
-                        className="p-1.5 rounded-lg cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--kk-surface-muted)',
-                          color: 'var(--kk-status-red)',
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () =>
+                                adminSaveAllowlist({
+                                  ...entry,
+                                  is_active: !entry.is_active,
+                                }),
+                              `${entry.label} ${entry.is_active ? 'paused' : 'approved'}.`
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: entry.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                            color: entry.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                          }}
+                        >
+                          {entry.is_active ? 'Approved' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminDeleteAllowlist(entry.phone_e164),
+                              `Removed ${entry.label} from allowlist.`
+                            )
+                          }
+                          aria-label={`Remove ${entry.label}`}
+                          className="p-1.5 rounded-lg cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--kk-surface-muted)',
+                            color: 'var(--kk-status-red)',
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1036,7 +2090,174 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
         </section>
       </div>
 
+      {/* Item & Subscription Prices across all shops */}
+      <section
+        className="p-5 rounded-2xl space-y-4"
+        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Item &amp; Subscription Prices
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+              Set selling price, MRP, and monthly milk subscription pricing across every shop.
+            </p>
+          </div>
+          <select
+            aria-label="Filter items by shop"
+            value={adminPriceShopFilter}
+            onChange={(e) => setAdminPriceShopFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl text-xs"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          >
+            <option value="all">All Shops ({state.products.length} items)</option>
+            {state.shops.map((s) => (
+              <option key={s.id} value={s.id}>
+                {pickText(s.name_i18n, lang)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="divide-y rounded-2xl overflow-hidden" style={{ border: '1px solid var(--kk-border)' }}>
+          {state.products
+            .filter((p) => adminPriceShopFilter === 'all' || p.shop_id === adminPriceShopFilter)
+            .map((prod) => {
+              const shop = state.shops.find((s) => s.id === prod.shop_id);
+              const isMilkItem = isMilkProduct(prod);
+              const draft = adminItemDrafts[prod.id] ?? {
+                price: String(prod.price_inr),
+                mrp: String(prod.mrp_inr),
+                monthly: String(getEffectiveMonthlySubPrice(prod)),
+              };
+              return (
+                <div
+                  key={prod.id}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  style={{ backgroundColor: 'var(--kk-canvas)', borderColor: 'var(--kk-border)' }}
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      {pickText(prod.name_i18n, lang)}
+                      {isMilkItem && (
+                        <span
+                          className="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold"
+                          style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
+                        >
+                          Milk Plan
+                        </span>
+                      )}
+                    </p>
+                    <p style={{ color: 'var(--kk-ink-subtle)' }}>
+                      {shop ? pickText(shop.name_i18n, lang) : 'Shop'} · {prod.unit_label}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div>
+                      <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Price (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        dir="ltr"
+                        value={draft.price}
+                        onChange={(e) =>
+                          setAdminItemDrafts((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...draft, price: e.target.value },
+                          }))
+                        }
+                        className="w-20 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--kk-surface)',
+                          border: '1px solid var(--kk-border)',
+                          color: 'var(--kk-ink)',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                        MRP (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        dir="ltr"
+                        value={draft.mrp}
+                        onChange={(e) =>
+                          setAdminItemDrafts((prev) => ({
+                            ...prev,
+                            [prod.id]: { ...draft, mrp: e.target.value },
+                          }))
+                        }
+                        className="w-20 px-2 py-1.5 rounded-lg text-xs tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--kk-surface)',
+                          border: '1px solid var(--kk-border)',
+                          color: 'var(--kk-ink)',
+                        }}
+                      />
+                    </div>
+                    {isMilkItem && (
+                      <div>
+                        <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-primary)' }}>
+                          Monthly Sub (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          dir="ltr"
+                          value={draft.monthly}
+                          onChange={(e) =>
+                            setAdminItemDrafts((prev) => ({
+                              ...prev,
+                              [prod.id]: { ...draft, monthly: e.target.value },
+                            }))
+                          }
+                          className="w-24 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--kk-primary-soft)',
+                            border: '1px solid var(--kk-primary)',
+                            color: 'var(--kk-primary)',
+                          }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
+                        const nextMrp = Math.max(nextPrice, Math.round(Number(draft.mrp) || nextPrice));
+                        const nextMonthly = Math.max(1, Math.round(Number(draft.monthly) || nextPrice * 30));
+                        void exec(
+                          () =>
+                            patchShopProduct(prod.id, {
+                              price_inr: nextPrice,
+                              mrp_inr: nextMrp,
+                              ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
+                            }),
+                          `Updated price for ${pickText(prod.name_i18n, lang)}.`
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                    >
+                      Save Price
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+        </div>
+      </section>
+      </>
+      )}
+
       {/* Private Admin Security Code Rotation */}
+      {adminTab === 'app' && (
       <section
         className="p-5 rounded-2xl flex flex-wrap items-end gap-3 justify-between"
         style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
@@ -1096,6 +2317,7 @@ export function AdminPortal({ state, lang, dict, onRefresh }: AdminPortalProps) 
           </button>
         </form>
       </section>
+      )}
     </div>
   );
 }

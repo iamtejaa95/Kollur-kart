@@ -135,6 +135,36 @@ jobs:
           ./node_modules/.bin/cap add android
           ./node_modules/.bin/cap sync android
 
+          # Replace default Capacitor launcher icons with the exact Kollur Kart logo
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick || true
+          fi
+          ICON_SRC="$GITHUB_WORKSPACE/public/pwa-512x512.png"
+          MASK_SRC="$GITHUB_WORKSPACE/public/pwa-maskable-512x512.png"
+          MONO_SRC="$GITHUB_WORKSPACE/public/notification-icon.png"
+          RES_DIR="android/app/src/main/res"
+          if [ -f "$ICON_SRC" ] && command -v convert >/dev/null 2>&1; then
+            for PAIR in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+              IFS=: read -r DENSITY LEGACY_PX ADAPT_PX <<< "$PAIR"
+              OUT_DIR="$RES_DIR/mipmap-$DENSITY"
+              mkdir -p "$OUT_DIR"
+              convert "$MASK_SRC" -resize "${LEGACY_PX}x${LEGACY_PX}" "$OUT_DIR/ic_launcher.png"
+              convert "$ICON_SRC" -resize "${LEGACY_PX}x${LEGACY_PX}" "$OUT_DIR/ic_launcher_round.png"
+              convert "$MASK_SRC" -resize "${ADAPT_PX}x${ADAPT_PX}" "$OUT_DIR/ic_launcher_foreground.png"
+            done
+            mkdir -p "$RES_DIR/values"
+            cat <<'BGXML' > "$RES_DIR/values/ic_launcher_background.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#F5EFE6</color>
+          </resources>
+          BGXML
+            if [ -f "$MONO_SRC" ]; then
+              mkdir -p "$RES_DIR/drawable"
+              convert "$MONO_SRC" -resize 96x96 "$RES_DIR/drawable/ic_stat_kollur.png"
+            fi
+          fi
+
           node -e '
             const fs = require("fs");
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
@@ -149,12 +179,19 @@ jobs:
               "android.permission.ACCESS_COARSE_LOCATION",
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
-              "android.permission.POST_NOTIFICATIONS"
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.VIBRATE"
             ];
             for (const p of perms) {
               if (!xml.includes(p)) {
                 xml = xml.replace("</manifest>", `    <uses-permission android:name="${p}" />\n</manifest>`);
               }
+            }
+            if (!xml.includes("default_notification_channel_id")) {
+              xml = xml.replace(
+                "</application>",
+                "        <meta-data android:name=\"com.google.firebase.messaging.default_notification_channel_id\" android:value=\"kollur_kart_orders\" />\n        <meta-data android:name=\"com.google.firebase.messaging.default_notification_icon\" android:resource=\"@drawable/ic_stat_kollur\" />\n    </application>"
+              );
             }
             fs.writeFileSync(manifestPath, xml);
           '
@@ -165,6 +202,8 @@ jobs:
           package com.kollur.kart;
 
           import android.Manifest;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
@@ -178,11 +217,29 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               private static final int REQ_APP_PERMISSIONS = 1001;
+              public static final String ORDER_CHANNEL_ID = "kollur_kart_orders";
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  createNotificationChannel();
                   requestAppPermissions();
+              }
+
+              private void createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel channel = new NotificationChannel(
+                          ORDER_CHANNEL_ID,
+                          "Order Updates",
+                          NotificationManager.IMPORTANCE_HIGH
+                      );
+                      channel.setDescription("Live order alerts and delivery updates from Kollur Kart");
+                      channel.enableVibration(true);
+                      NotificationManager manager = getSystemService(NotificationManager.class);
+                      if (manager != null) {
+                          manager.createNotificationChannel(channel);
+                      }
+                  }
               }
 
               @Override

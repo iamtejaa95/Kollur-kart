@@ -13,7 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { IMAGES } from '../data/seed';
-import { claimInitialAdminCode, sendWhatsAppOtp, setAuthToken, verifyOtpLogin } from '../lib/api';
+import {
+  claimInitialAdminCode,
+  sendWhatsAppOtp,
+  setAuthToken,
+  verifyAdminDirect,
+  verifyOtpLogin,
+} from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
 import {
@@ -71,6 +77,7 @@ export function AuthSheet({
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [adminShortcutMode, setAdminShortcutMode] = useState(false);
   const [perms, setPerms] = useState<MobilePermissionsState | null>(null);
   const [requestingPerms, setRequestingPerms] = useState(false);
 
@@ -90,8 +97,10 @@ export function AuthSheet({
   const handleSendOtp = async (e?: FormEvent) => {
     if (e) e.preventDefault();
     playClickTick();
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
+    const cleaned = phone.trim();
+    const digits = cleaned.replace(/\D/g, '');
+    const isShortStaffOrAdminCode = /^[a-z0-9]{4,16}$/i.test(cleaned) && !/^\d{5,9}$/.test(cleaned);
+    if (!isShortStaffOrAdminCode && digits.length < 10) {
       setError('Please enter a valid 10-digit mobile number.');
       return;
     }
@@ -99,7 +108,14 @@ export function AuthSheet({
     setError(null);
     setInfoMessage(null);
     try {
-      const res = await sendWhatsAppOtp(phone);
+      const res = await sendWhatsAppOtp(cleaned);
+      if (res.is_admin_shortcut) {
+        setAdminShortcutMode(true);
+        setStep(res.admin_setup_required ? 'admin_setup' : 'admin_code');
+        setInfoMessage(res.message);
+        return;
+      }
+      setAdminShortcutMode(false);
       if (res.whatsapp_url) {
         try {
           window.open(res.whatsapp_url, '_blank');
@@ -120,6 +136,38 @@ export function AuthSheet({
   const handleVerifyOtp = async (e: FormEvent) => {
     e.preventDefault();
     playClickTick();
+    if (step === 'admin_code' && adminShortcutMode) {
+      if (adminCode.trim().length < 4) {
+        setError('Please enter your Admin Security Code.');
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await verifyAdminDirect(phone.trim(), adminCode.trim());
+        if (res.status !== 'authenticated') {
+          setStep(res.status === 'admin_setup_required' ? 'admin_setup' : 'admin_code');
+          return;
+        }
+        setAuthToken(res.token);
+        onAuthenticated({
+          phone_e164: res.phone_e164,
+          role: res.role,
+          shop_id: res.shop_id,
+          rider_id: res.rider_id,
+          label: res.label,
+          token: res.token,
+          profile: res.profile ?? null,
+        });
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Incorrect admin security code.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (otp.trim().length !== 4) {
       setError('Please enter the 4-digit verification code sent to your WhatsApp.');
       return;
@@ -127,7 +175,7 @@ export function AuthSheet({
     setLoading(true);
     setError(null);
     try {
-      const res = await verifyOtpLogin(phone, otp, step === 'admin_code' ? adminCode : undefined);
+      const res = await verifyOtpLogin(phone.trim(), otp, step === 'admin_code' ? adminCode : undefined);
       if (res.status !== 'authenticated') {
         setStep(res.status === 'admin_setup_required' ? 'admin_setup' : 'admin_code');
         return;
@@ -208,9 +256,9 @@ export function AuthSheet({
                     ? `${dict.signIn} · ${dict.brand}`
                     : step === 'otp'
                       ? 'Verify WhatsApp OTP'
-                      : step === 'admin_setup'
-                        ? 'Set Private Owner Code'
-                        : 'Enter Owner Code'}
+                    : step === 'admin_setup'
+                      ? 'Private Setup'
+                      : 'Private Verification'}
               </h2>
               <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
                 {showingSavedAccount
@@ -220,8 +268,8 @@ export function AuthSheet({
                     : step === 'otp'
                       ? `Enter the 4-digit verification code sent to ${phone} to authenticate your sign in.`
                       : step === 'admin_setup'
-                        ? 'Choose a separate 4–12 digit code to protect your owner dashboard and approvals.'
-                        : 'Confirm your private owner code to unlock shop and staff approvals.'}
+                        ? 'Choose a separate 4–12 digit security code.'
+                        : 'Enter your private security code to continue.'}
               </p>
             </div>
             <button
@@ -337,7 +385,7 @@ export function AuthSheet({
                     </label>
                     <input
                       id="auth-phone"
-                      type="tel"
+                      type="text"
                       required
                       autoFocus
                       value={phone}
@@ -356,7 +404,7 @@ export function AuthSheet({
 
                   <button
                     type="submit"
-                    disabled={loading || phone.replace(/\D/g, '').length < 10}
+                    disabled={loading || phone.trim().length < 4}
                     className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
                     style={{
                       backgroundColor: '#1E6B47',
@@ -365,12 +413,12 @@ export function AuthSheet({
                   >
                     <MessageCircle size={18} aria-hidden="true" />
                     <span className="text-sm">
-                      {loading ? 'Sending OTP via WhatsApp...' : 'Send OTP via WhatsApp'}
+                      {loading ? 'Sending...' : 'Send OTP via WhatsApp'}
                     </span>
                   </button>
 
                   <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                    🔒 We will send a 4-digit verification code to your WhatsApp to authenticate your sign in.
+                    🔒 We send a one-time 4-digit verification code to your WhatsApp to keep your account safe.
                   </p>
                 </form>
               )}
@@ -687,6 +735,7 @@ export function AuthSheet({
                   onClick={() => {
                     if (step === 'otp' || step === 'admin_code' || step === 'admin_setup') {
                       setStep('phone');
+                      setAdminShortcutMode(false);
                     } else if (switchingAccount) {
                       setSwitchingAccount(false);
                       if (currentPhone) setPhone(currentPhone);

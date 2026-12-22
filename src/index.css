@@ -467,7 +467,7 @@
 }
 
 .kk-page-enter {
-  animation: kkPageEnter 340ms var(--kk-ease-apple) forwards;
+  animation: kkPageEnter 340ms var(--kk-ease-apple) backwards;
 }
 
 /* Hide scrollbars cleanly on horizontal e-commerce recommendation shelves */
@@ -478,6 +478,63 @@
 
 .kk-no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Skeleton shimmer loading */
+@keyframes kkShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.kk-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--kk-surface-muted) 25%,
+    var(--kk-surface) 50%,
+    var(--kk-surface-muted) 75%
+  );
+  background-size: 200% 100%;
+  animation: kkShimmer 1.4s ease-in-out infinite;
+}
+
+/* Lightweight confetti burst particles */
+@keyframes kkConfettiFall {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tx, 40px), var(--ty, -120px), 0) rotate(var(--rot, 240deg)) scale(0.7);
+  }
+}
+
+.kk-confetti-dot {
+  animation: kkConfettiFall 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle home-screen free delivery toast pop */
+@keyframes kkToastPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.92);
+  }
+  15%, 85% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.95);
+  }
+}
+
+.kk-toast-pop {
+  animation: kkToastPop 2400ms var(--kk-ease-apple) forwards;
 }
 
 /* Safe area helper for mobile bottom nav */
@@ -496,6 +553,9 @@
   .kk-art-pop,
   .kk-spot-pulse,
   .kk-page-enter,
+  .kk-shimmer,
+  .kk-confetti-dot,
+  .kk-toast-pop,
   .kk-qty-stepper[data-active="true"] {
     animation: none !important;
   }
@@ -511,4 +571,3 @@
     transition-duration: 0ms !important;
   }
 }
-

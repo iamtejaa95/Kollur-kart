@@ -1,5 +1,7 @@
 import type {
   ComplexId,
+  Coupon,
+  DeliverySlot,
   HomeLayoutMode,
   HomeSectionId,
   HomeSectionRule,
@@ -9,6 +11,35 @@ import type {
   PlatformConfig,
   ShopProduct,
 } from '../types/schema';
+
+export const APP_VERSION = '1.0.0';
+
+export const DEFAULT_COUPONS: Coupon[] = [
+  {
+    id: 'cpn-welcome20',
+    code: 'WELCOME20',
+    discount_type: 'flat',
+    value: 20,
+    min_order_inr: 149,
+    is_active: true,
+    label: '₹20 off first order',
+  },
+];
+
+export const DELIVERY_SLOT_OPTIONS: { id: DeliverySlot; label: string; hint: string }[] = [
+  { id: 'now', label: 'Deliver Now', hint: 'Fastest · 20–35 min' },
+  { id: 'morning_6_8', label: 'Morning 6–8 AM', hint: 'Fresh start slot' },
+  { id: 'midday_12_2', label: 'Midday 12–2 PM', hint: 'Lunchtime drop' },
+  { id: 'evening_5_7', label: 'Evening 5–7 PM', hint: 'After-work slot' },
+  { id: 'tomorrow_6_8', label: 'Tomorrow 6–8 AM', hint: 'Next morning' },
+];
+
+export const DELIVERY_INSTRUCTION_CHIPS: string[] = [
+  "Don't ring bell",
+  'Leave at door',
+  'Call on arrival',
+  'Gate pass needed',
+];
 
 export const ALL_HOME_SECTION_IDS: HomeSectionId[] = [
   'address_bar',
@@ -95,6 +126,18 @@ export const DEFAULT_CONFIG: PlatformConfig = {
   post_trial_commission_enabled: false,
   default_commission_pct: 4.5,
   min_supported_version: '1.0.0',
+  latest_app_version: '1.0.0',
+  app_update_url: 'https://github.com/iamtejaa95/Kollur-kart/releases/latest',
+  app_update_notes: '',
+  max_cod_order_inr: 2000,
+  blocked_phones: [],
+  rain_surge_enabled: false,
+  rain_surge_fee_inr: 10,
+  rain_surge_note: 'Light rain / busy hour delivery support fee',
+  maintenance_mode: false,
+  maintenance_message: 'We are briefly paused for maintenance and will reopen shortly.',
+  milk_sub_advance_pct: 25,
+  coupons: DEFAULT_COUPONS,
   layout: DEFAULT_LAYOUT_CONFIG,
 };
 
@@ -462,3 +505,112 @@ export function validateKolluruAddress(
   return { valid: true };
 }
 
+/**
+ * Compares two simple semver strings (e.g. "1.0.1" vs "1.0.0").
+ * Returns 1 if a > b, -1 if a < b, 0 if equal.
+ */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const pa = String(a || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+/**
+ * Identifies strictly Milk items so the optional daily subscription control
+ * appears ONLY on milk products.
+ */
+export function isMilkProduct(product: Pick<ShopProduct, 'is_milk' | 'category' | 'name_i18n'>): boolean {
+  if (typeof product.is_milk === 'boolean') return product.is_milk;
+  if (product.category !== 'dairy') return false;
+  const title = (product.name_i18n?.en || '').toLowerCase();
+  if (!title.includes('milk')) return false;
+  if (/(buttermilk|butter|curd|paneer|cheese|ghee|sweet|cake|bread)/i.test(title)) {
+    return false;
+  }
+  return true;
+}
+
+export function generateDeliveryPin(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+export interface CouponValidationResult {
+  valid: boolean;
+  coupon: Coupon | null;
+  discountInr: number;
+  error?: string;
+}
+
+export function validateCoupon(
+  rawCode: string,
+  subtotalInr: number,
+  coupons: Coupon[] = []
+): CouponValidationResult {
+  const code = rawCode.trim().toUpperCase();
+  if (!code) {
+    return { valid: false, coupon: null, discountInr: 0 };
+  }
+  const match = coupons.find((c) => c.code.trim().toUpperCase() === code && c.is_active);
+  if (!match) {
+    return { valid: false, coupon: null, discountInr: 0, error: `Coupon "${code}" is invalid or inactive.` };
+  }
+  if (subtotalInr < match.min_order_inr) {
+    return {
+      valid: false,
+      coupon: null,
+      discountInr: 0,
+      error: `Add ₹${Math.ceil(match.min_order_inr - subtotalInr)} more to use ${match.code}.`,
+    };
+  }
+  const rawDiscount =
+    match.discount_type === 'percent'
+      ? Math.round((subtotalInr * match.value) / 100)
+      : Math.round(match.value);
+  const discountInr = Math.max(0, Math.min(subtotalInr, rawDiscount));
+  return { valid: true, coupon: match, discountInr };
+}
+
+export interface EnhancedBillSummary extends BillSummary {
+  surgeFeeInr: number;
+  discountInr: number;
+  appliedCoupon: Coupon | null;
+  couponError?: string;
+}
+
+export function calculateEnhancedBill(
+  subtotalInr: number,
+  itemCount: number,
+  customerComplex: ComplexId,
+  shopComplex: ComplexId,
+  config: PlatformConfig = DEFAULT_CONFIG,
+  couponCode: string = ''
+): EnhancedBillSummary {
+  const base = calculateBill(subtotalInr, itemCount, customerComplex, shopComplex, config);
+  const surgeFeeInr =
+    subtotalInr > 0 && config.rain_surge_enabled ? Math.max(0, Math.round(config.rain_surge_fee_inr || 0)) : 0;
+  const cpnRes = couponCode.trim()
+    ? validateCoupon(couponCode, subtotalInr, config.coupons || [])
+    : { valid: false, coupon: null, discountInr: 0 };
+  const discountInr = cpnRes.valid ? cpnRes.discountInr : 0;
+  const totalInr = Math.max(0, subtotalInr + base.deliveryFeeInr + base.surchargeInr + surgeFeeInr - discountInr);
+  return {
+    ...base,
+    surgeFeeInr,
+    discountInr,
+    appliedCoupon: cpnRes.coupon,
+    couponError: cpnRes.error,
+    totalInr,
+  };
+}

@@ -253,7 +253,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
       },
       cart: {
         title: 'Cart Bill & Free-Delivery Bar',
-        body: 'Review every rupee line item, watch your ₹299 free-delivery bar at the bottom of the card, and pick cash note or door UPI QR before placing your order.',
+        body: 'Review every rupee line item, watch your ₹299 free-delivery bar, then tap Continue to Checkout to pick your slot, coupon, and payment method.',
       },
       orders: {
         title: 'Your Private Live Orders',

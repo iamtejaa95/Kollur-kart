@@ -25,7 +25,7 @@ export function ColdStartLoader({
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setMinAnimDone(true), 850);
+    const timer = window.setTimeout(() => setMinAnimDone(true), 2000);
     return () => window.clearTimeout(timer);
   }, []);
 

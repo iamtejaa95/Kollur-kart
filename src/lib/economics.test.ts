@@ -2,18 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ALL_HOME_SECTION_IDS,
+  DEFAULT_CONFIG,
   DEFAULT_LAYOUT_CONFIG,
   calculateBill,
   calculateComplexSurcharge,
   calculateDeliveryFee,
+  calculateEnhancedBill,
+  compareSemver,
   formatCountdown,
+  generateDeliveryPin,
   getBookedNoteOptions,
   getSlaRemainingSeconds,
+  isMilkProduct,
   isRestrictedItemQuery,
   maskPhoneNumber,
   normalizeLayoutConfig,
   recalculateOrderTotalAfterOOS,
   smartSearchProducts,
+  validateCoupon,
   validateKolluruAddress,
 } from './economics';
 import type { OrderItemSnapshot, ShopProduct } from '../types/schema';
@@ -221,3 +227,78 @@ test('normalizeLayoutConfig preserves defaults and appends missing sections whil
   assert.equal(custom.home_sections.length, ALL_HOME_SECTION_IDS.length);
   assert.equal(DEFAULT_LAYOUT_CONFIG.search_layout, 'bento');
 });
+
+test('compareSemver orders versions accurately including v-prefix', () => {
+  assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
+  assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('1.0.0', '1.0.2'), -1);
+  assert.equal(compareSemver('2.0', '1.9.9'), 1);
+});
+
+test('isMilkProduct matches strictly milk items and excludes curd/butter/buttermilk', () => {
+  assert.equal(isMilkProduct({ category: 'dairy', name_i18n: { en: 'Farm Fresh Cow Milk', te: '', hi: '', ur: '' } }), true);
+  assert.equal(isMilkProduct({ category: 'dairy', name_i18n: { en: 'Thick Pot Curd', te: '', hi: '', ur: '' } }), false);
+  assert.equal(isMilkProduct({ category: 'dairy', name_i18n: { en: 'Spiced Buttermilk', te: '', hi: '', ur: '' } }), false);
+  assert.equal(isMilkProduct({ category: 'dairy', name_i18n: { en: 'Salted Butter', te: '', hi: '', ur: '' } }), false);
+  assert.equal(isMilkProduct({ category: 'vegetables', name_i18n: { en: 'Country Tomatoes', te: '', hi: '', ur: '' } }), false);
+  assert.equal(isMilkProduct({ is_milk: true, category: 'dairy', name_i18n: { en: 'Buffalo Milk', te: '', hi: '', ur: '' } }), true);
+  assert.equal(isMilkProduct({ is_milk: false, category: 'dairy', name_i18n: { en: 'Milk Chocolate', te: '', hi: '', ur: '' } }), false);
+});
+
+test('generateDeliveryPin always returns a 4-digit numeric string', () => {
+  for (let i = 0; i < 20; i++) {
+    const pin = generateDeliveryPin();
+    assert.match(pin, /^\d{4}$/);
+  }
+});
+
+test('validateCoupon supports flat, percent, min order shortfall, and inactive codes', () => {
+  const coupons = [
+    { id: 'c1', code: 'FLAT20', discount_type: 'flat' as const, value: 20, min_order_inr: 150, is_active: true },
+    { id: 'c2', code: 'SAVE10', discount_type: 'percent' as const, value: 10, min_order_inr: 100, is_active: true },
+    { id: 'c3', code: 'OLD50', discount_type: 'flat' as const, value: 50, min_order_inr: 50, is_active: false },
+  ];
+  const flatOk = validateCoupon('flat20', 200, coupons);
+  assert.equal(flatOk.valid, true);
+  assert.equal(flatOk.discountInr, 20);
+
+  const pctOk = validateCoupon('SAVE10', 250, coupons);
+  assert.equal(pctOk.valid, true);
+  assert.equal(pctOk.discountInr, 25);
+
+  const shortfall = validateCoupon('FLAT20', 100, coupons);
+  assert.equal(shortfall.valid, false);
+  assert.match(shortfall.error || '', /₹50 more/);
+
+  const inactive = validateCoupon('OLD50', 200, coupons);
+  assert.equal(inactive.valid, false);
+  assert.match(inactive.error || '', /invalid or inactive/);
+});
+
+test('calculateEnhancedBill applies rain surge, coupon discount, and free delivery accurately', () => {
+  const surgeConfig = {
+    ...DEFAULT_CONFIG,
+    rain_surge_enabled: true,
+    rain_surge_fee_inr: 15,
+    coupons: [
+      { id: 'c1', code: 'WELCOME20', discount_type: 'flat' as const, value: 20, min_order_inr: 149, is_active: true },
+    ],
+  };
+
+  // Below free delivery threshold with surge and valid coupon
+  const bill1 = calculateEnhancedBill(200, 2, 1, 1, surgeConfig, 'WELCOME20');
+  assert.equal(bill1.deliveryFeeInr, 30);
+  assert.equal(bill1.surgeFeeInr, 15);
+  assert.equal(bill1.discountInr, 20);
+  assert.equal(bill1.totalInr, 225);
+
+  // At/above free delivery threshold with surge disabled
+  const noSurgeConfig = { ...surgeConfig, rain_surge_enabled: false };
+  const bill2 = calculateEnhancedBill(320, 4, 1, 2, noSurgeConfig, 'WELCOME20');
+  assert.equal(bill2.deliveryFeeInr, 0);
+  assert.equal(bill2.surgeFeeInr, 0);
+  assert.equal(bill2.discountInr, 20);
+  assert.equal(bill2.totalInr, 300);
+});
+

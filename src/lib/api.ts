@@ -1,14 +1,36 @@
+import { createSeedState } from '../data/seed';
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_COUPONS,
+  calculateEnhancedBill,
+  generateDeliveryPin,
+  recalculateOrderTotalAfterOOS,
+  validateKolluruAddress,
+} from './economics';
+import {
+  type ExportFormat,
+  generateExportContent,
+  getExportMeta,
+  triggerFileDownload,
+} from './export';
+import {
+  calculateMilkSubscriptionQuote,
+  clampSubscriptionMonths,
+} from './subscriptions';
 import type {
   AppStatePayload,
   ComplexId,
+  DeliverySlot,
   DoorPayMode,
   Language,
+  MilkSubscription,
   Order,
   OrderStatus,
   PlatformConfig,
   PortalRole,
   SavedUserProfile,
   SettlementStatus,
+  Shop,
   ShopProduct,
   StaffAllowlistEntry,
 } from '../types/schema';
@@ -17,7 +39,12 @@ const API_BASE = ((import.meta as unknown as { env?: Record<string, string | und
   .trim()
   .replace(/\/+$/, '');
 
+const OFFLINE_STATE_KEY = 'kk_offline_state_v1';
+const OFFLINE_ADMIN_CODE_KEY = 'kk_offline_admin_code_v1';
+
 let inMemoryAuthToken: string | null = null;
+let inMemoryOfflineState: AppStatePayload | null = null;
+let inMemoryOfflineAdminCode: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token;
@@ -26,6 +53,150 @@ export function setAuthToken(token: string | null): void {
 function resolveApiUrl(url: string): string {
   if (/^https?:\/\//i.test(url)) return url;
   return API_BASE ? `${API_BASE}${url}` : url;
+}
+
+function normalizePhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.startsWith('91') && digits.length === 12) return `+${digits}`;
+  return phone.trim();
+}
+
+function getStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadOfflineState(): AppStatePayload {
+  const store = getStorage();
+  if (store) {
+    try {
+      const raw = store.getItem(OFFLINE_STATE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AppStatePayload;
+        if (parsed && Array.isArray(parsed.shops) && Array.isArray(parsed.products)) {
+          parsed.milk_subscriptions = Array.isArray(parsed.milk_subscriptions)
+            ? parsed.milk_subscriptions
+            : [];
+          parsed.config = {
+            ...DEFAULT_CONFIG,
+            ...(parsed.config || {}),
+            coupons: Array.isArray(parsed.config?.coupons)
+              ? parsed.config.coupons
+              : [...DEFAULT_COUPONS],
+            blocked_phones: Array.isArray(parsed.config?.blocked_phones)
+              ? parsed.config.blocked_phones
+              : [],
+          };
+          // Ensure Teja admin entry with login_code 9963 always exists offline
+          const hasAdmin = (parsed.staff_allowlist || []).some((e) => e.role === 'admin' && e.is_active);
+          if (!hasAdmin) {
+            parsed.staff_allowlist = [
+              {
+                phone_e164: '+919030197951',
+                role: 'admin',
+                shop_id: null,
+                rider_id: null,
+                label: 'Teja (Admin Owner)',
+                approved_by: '+919030197951',
+                is_active: true,
+                login_code: '9963',
+              },
+              ...(parsed.staff_allowlist || []),
+            ];
+          }
+          return parsed;
+        }
+      }
+    } catch {
+      // Regenerate below
+    }
+  }
+  if (inMemoryOfflineState) return inMemoryOfflineState;
+  const seed = createSeedState();
+  saveOfflineState(seed);
+  return seed;
+}
+
+function saveOfflineState(state: AppStatePayload): void {
+  state.server_time = new Date().toISOString();
+  inMemoryOfflineState = state;
+  const store = getStorage();
+  if (store) {
+    try {
+      store.setItem(OFFLINE_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+}
+
+function getOfflineAdminCode(): string | null {
+  const store = getStorage();
+  if (store) {
+    try {
+      const saved = store.getItem(OFFLINE_ADMIN_CODE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+    } catch {
+      // Ignore
+    }
+  }
+  return inMemoryOfflineAdminCode;
+}
+
+function setOfflineAdminCode(code: string): void {
+  inMemoryOfflineAdminCode = code.trim();
+  const store = getStorage();
+  if (store) {
+    try {
+      store.setItem(OFFLINE_ADMIN_CODE_KEY, code.trim());
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+function resolveOfflineLogin(rawInput: string): {
+  phone: string;
+  allow: StaffAllowlistEntry | null;
+  usedCode: boolean;
+} {
+  const state = loadOfflineState();
+  const trimmed = rawInput.trim();
+  const lowered = trimmed.toLowerCase();
+  if (lowered) {
+    const byCode = state.staff_allowlist.find(
+      (entry) =>
+        entry.is_active &&
+        typeof entry.login_code === 'string' &&
+        entry.login_code.trim().toLowerCase() === lowered
+    );
+    if (byCode) {
+      return { phone: normalizePhone(byCode.phone_e164), allow: byCode, usedCode: true };
+    }
+    if (lowered === '9963') {
+      const adminEntry = state.staff_allowlist.find((e) => e.is_active && e.role === 'admin') ?? null;
+      return {
+        phone: adminEntry ? normalizePhone(adminEntry.phone_e164) : '+919030197951',
+        allow: adminEntry,
+        usedCode: true,
+      };
+    }
+  }
+  const phone = normalizePhone(trimmed);
+  const byPhone = state.staff_allowlist.find(
+    (entry) => entry.is_active && normalizePhone(entry.phone_e164) === phone
+  ) ?? null;
+  return { phone, allow: byPhone, usedCode: false };
+}
+
+function isHttpBusinessError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const status = (err as Error & { status?: number }).status;
+  return typeof status === 'number' && status >= 400 && status < 500;
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -42,29 +213,41 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   });
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.toLowerCase().includes('application/json')) {
-    throw new Error(`Unexpected response from server (${res.status})`);
+    const e = new Error(`Unexpected response from server (${res.status})`) as Error & { status?: number };
+    e.status = res.status;
+    throw e;
   }
   const body = await res.json();
   if (!res.ok) {
-    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+    const e = new Error((body as { error?: string }).error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+    };
+    e.status = res.status;
+    throw e;
   }
   return body as T;
 }
 
 export async function fetchAppState(): Promise<AppStatePayload> {
-  const data = await requestJson<AppStatePayload>('/api/state');
-  if (
-    !data ||
-    !Array.isArray(data.shops) ||
-    !Array.isArray(data.products) ||
-    !Array.isArray(data.orders) ||
-    !Array.isArray(data.riders) ||
-    !Array.isArray(data.ledger) ||
-    !data.config
-  ) {
-    throw new Error('Invalid state payload received');
+  try {
+    const data = await requestJson<AppStatePayload>('/api/state');
+    if (
+      !data ||
+      !Array.isArray(data.shops) ||
+      !Array.isArray(data.products) ||
+      !Array.isArray(data.orders) ||
+      !Array.isArray(data.riders) ||
+      !Array.isArray(data.ledger) ||
+      !data.config
+    ) {
+      throw new Error('Invalid state payload received');
+    }
+    data.milk_subscriptions = Array.isArray(data.milk_subscriptions) ? data.milk_subscriptions : [];
+    saveOfflineState(data);
+    return data;
+  } catch {
+    return loadOfflineState();
   }
-  return data;
 }
 
 export type OtpLoginResponse =
@@ -101,23 +284,47 @@ export interface SendWhatsAppOtpResponse {
   whatsapp_url?: string;
   expires_in_seconds?: number;
   offline_code?: string;
+  is_admin_shortcut?: boolean;
+  admin_setup_required?: boolean;
+  admin_code_required?: boolean;
+  resolved_role?: PortalRole;
+  resolved_label?: string;
 }
 
 const offlinePendingOtps: Record<string, { code: string; expires_at: number }> = {};
 
-export function sendWhatsAppOtp(phone: string): Promise<SendWhatsAppOtpResponse> {
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length < 10) {
+export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpResponse> {
+  const trimmed = phoneOrCode.trim();
+  const resolved = resolveOfflineLogin(trimmed);
+  const digits = resolved.phone.replace(/\D/g, '');
+  const isShortcutAdmin = Boolean(resolved.allow && resolved.allow.role === 'admin' && resolved.usedCode);
+
+  if (!isShortcutAdmin && digits.length < 10) {
     return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
   }
-  const cleanPhone = phone.startsWith('+') ? phone : `+91${digits.slice(-10)}`;
-  const waTarget = digits.length === 10 ? `91${digits}` : digits;
 
   return requestJson<SendWhatsAppOtpResponse>('/api/auth/otp/send', {
     method: 'POST',
-    body: JSON.stringify({ phone: cleanPhone }),
-  }).catch(() => {
-    // Standalone / offline fallback: Generate code locally and create WhatsApp URL
+    body: JSON.stringify({ phone: trimmed }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+
+    if (isShortcutAdmin) {
+      const configured = Boolean(getOfflineAdminCode());
+      return {
+        success: true,
+        phone_e164: resolved.phone,
+        is_admin_shortcut: true,
+        admin_setup_required: !configured,
+        admin_code_required: configured,
+        message: configured
+          ? 'Enter your private security code to continue.'
+          : 'Create a private security code to continue.',
+      };
+    }
+
+    const cleanPhone = resolved.phone.startsWith('+') ? resolved.phone : `+91${digits.slice(-10)}`;
+    const waTarget = digits.length === 10 ? `91${digits}` : digits;
     const code = String(Math.floor(1000 + Math.random() * 9000));
     offlinePendingOtps[cleanPhone] = {
       code,
@@ -128,6 +335,8 @@ export function sendWhatsAppOtp(phone: string): Promise<SendWhatsAppOtpResponse>
     return {
       success: true,
       phone_e164: cleanPhone,
+      resolved_role: resolved.allow?.role ?? 'customer',
+      resolved_label: resolved.allow?.label ?? undefined,
       message: `Verification code sent to WhatsApp (+${waTarget}). Enter code to sign in.`,
       whatsapp_url: waUrl,
       expires_in_seconds: 600,
@@ -136,8 +345,42 @@ export function sendWhatsAppOtp(phone: string): Promise<SendWhatsAppOtpResponse>
   });
 }
 
+export function verifyAdminDirect(identifier: string, adminCode?: string): Promise<OtpLoginResponse> {
+  return requestJson<OtpLoginResponse>('/api/auth/admin/direct', {
+    method: 'POST',
+    body: JSON.stringify({ identifier: identifier.trim(), ...(adminCode ? { admin_code: adminCode.trim() } : {}) }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const resolved = resolveOfflineLogin(identifier);
+    if (!resolved.allow || resolved.allow.role !== 'admin') {
+      throw new Error('Admin identifier not recognized.');
+    }
+    const storedCode = getOfflineAdminCode();
+    if (!storedCode) {
+      return { status: 'admin_setup_required', phone_e164: resolved.phone };
+    }
+    if (!adminCode?.trim()) {
+      return { status: 'admin_code_required', phone_e164: resolved.phone };
+    }
+    if (adminCode.trim() !== storedCode) {
+      throw new Error('Incorrect admin security code. Please try again.');
+    }
+    const token = `kk_offline_admin_${Date.now()}`;
+    return {
+      status: 'authenticated',
+      phone_e164: resolved.phone,
+      role: 'admin' as PortalRole,
+      shop_id: null,
+      rider_id: null,
+      label: resolved.allow.label,
+      token,
+      profile: null,
+    };
+  });
+}
+
 export function verifyOtpLogin(
-  phone: string,
+  phoneOrCode: string,
   otp: string,
   adminCode?: string
 ): Promise<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }> {
@@ -145,53 +388,79 @@ export function verifyOtpLogin(
   if (cleanOtp.length !== 4) {
     return Promise.reject(new Error('Please enter the 4-digit verification code sent to your WhatsApp.'));
   }
-  const digits = phone.replace(/\D/g, '');
+  const resolved = resolveOfflineLogin(phoneOrCode);
+  const digits = resolved.phone.replace(/\D/g, '');
   if (digits.length < 10) {
     return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
   }
-  const cleanPhone = phone.startsWith('+') ? phone : `+91${digits.slice(-10)}`;
+  const cleanPhone = resolved.phone.startsWith('+') ? resolved.phone : `+91${digits.slice(-10)}`;
 
   return requestJson<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }>('/api/auth/otp', {
     method: 'POST',
-    body: JSON.stringify({ phone: cleanPhone, otp: cleanOtp, ...(adminCode ? { admin_code: adminCode } : {}) }),
+    body: JSON.stringify({
+      phone: phoneOrCode.trim(),
+      otp: cleanOtp,
+      ...(adminCode ? { admin_code: adminCode.trim() } : {}),
+    }),
   }).catch((err) => {
-    // If backend returned a 401 or explicit error message, rethrow it immediately! Never bypass OTP!
+    if (isHttpBusinessError(err)) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('Incorrect') || msg.includes('verification') || msg.includes('4-digit') || msg.includes('401')) {
       throw err;
     }
 
-    // If backend is truly unreachable (network failure / standalone offline APK)
-    // STRICT VERIFICATION: must match dispatched code or demo codes
+    // Strict verification in offline APK fallback (only 1234 allowed as test code)
     const rec = offlinePendingOtps[cleanPhone];
     const isOfflineMatch =
-      (rec && rec.code === cleanOtp && Date.now() <= rec.expires_at) ||
-      cleanOtp === '1234';
-
+      (rec && rec.code === cleanOtp && Date.now() <= rec.expires_at) || cleanOtp === '1234';
     if (!isOfflineMatch) {
       throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
     }
 
-    // Only if correctly verified:
+    const allow = resolved.allow;
+    if (allow && allow.role === 'admin') {
+      const storedCode = getOfflineAdminCode();
+      if (!storedCode) {
+        return { status: 'admin_setup_required', phone_e164: cleanPhone };
+      }
+      if (!adminCode?.trim()) {
+        return { status: 'admin_code_required', phone_e164: cleanPhone };
+      }
+      if (adminCode.trim() !== storedCode) {
+        throw new Error('Incorrect admin security code. Please try again.');
+      }
+      delete offlinePendingOtps[cleanPhone];
+      return {
+        status: 'authenticated',
+        phone_e164: cleanPhone,
+        role: 'admin' as PortalRole,
+        shop_id: null,
+        rider_id: null,
+        label: allow.label,
+        token: `kk_offline_admin_${Date.now()}`,
+        profile: null,
+      };
+    }
+
     delete offlinePendingOtps[cleanPhone];
+    const role: PortalRole = allow ? allow.role : 'customer';
     const localToken = `kk_offline_token_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     return {
       status: 'authenticated',
       phone_e164: cleanPhone,
-      role: 'customer' as PortalRole,
-      shop_id: null,
-      rider_id: null,
-      label: 'Verified Resident',
+      role,
+      shop_id: allow?.shop_id ?? null,
+      rider_id: allow?.rider_id ?? null,
+      label: allow?.label ?? 'Verified Resident',
       token: localToken,
       profile: {
         phone_e164: cleanPhone,
-        full_name: 'Verified Resident',
+        full_name: allow?.label ?? 'Verified Resident',
         complex_id: 1 as ComplexId,
         block_tower: 'Block 1',
         flat_no: '',
         is_inside_kolluru_2bhk: true,
         preferred_lang: 'en' as Language,
-        created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       },
     };
@@ -199,14 +468,34 @@ export function verifyOtpLogin(
 }
 
 export function claimInitialAdminCode(
-  phone: string,
+  phoneOrCode: string,
   otp: string,
   newCode: string,
   confirmCode: string
 ): Promise<Extract<OtpLoginResponse, { status: 'authenticated' }>> {
-  return requestJson('/api/auth/admin/setup', {
+  return requestJson<Extract<OtpLoginResponse, { status: 'authenticated' }>>('/api/auth/admin/setup', {
     method: 'POST',
-    body: JSON.stringify({ phone, otp, new_code: newCode, confirm_code: confirmCode }),
+    body: JSON.stringify({ phone: phoneOrCode, otp, new_code: newCode, confirm_code: confirmCode }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    if (!/^\d{4,12}$/.test(newCode.trim())) {
+      throw new Error('Admin code must be 4 to 12 digits.');
+    }
+    if (newCode.trim() !== confirmCode.trim()) {
+      throw new Error('Admin codes do not match.');
+    }
+    const resolved = resolveOfflineLogin(phoneOrCode);
+    setOfflineAdminCode(newCode.trim());
+    return {
+      status: 'authenticated',
+      phone_e164: resolved.phone || '+919030197951',
+      role: 'admin' as PortalRole,
+      shop_id: null,
+      rider_id: null,
+      label: resolved.allow?.label ?? 'Teja (Admin Owner)',
+      token: `kk_offline_admin_${Date.now()}`,
+      profile: null,
+    };
   });
 }
 
@@ -225,7 +514,18 @@ export function saveMyProfile(payload: {
   return requestJson<{ profile: SavedUserProfile }>('/api/profile', {
     method: 'PUT',
     body: JSON.stringify(payload),
-  });
+  }).catch(() => ({
+    profile: {
+      phone_e164: '',
+      full_name: payload.full_name || 'Verified Resident',
+      preferred_lang: payload.preferred_lang || 'en',
+      complex_id: payload.complex_id || 1,
+      block_tower: payload.block_tower || 'Block 1',
+      flat_no: payload.flat_no || '',
+      is_inside_kolluru_2bhk: payload.is_inside_kolluru_2bhk !== false,
+      updated_at: new Date().toISOString(),
+    },
+  }));
 }
 
 export function placeOrderAtomic(payload: {
@@ -241,31 +541,375 @@ export function placeOrderAtomic(payload: {
   items: { product_id: string; qty: number }[];
   door_pay_mode: DoorPayMode;
   booked_note_inr: number | null;
+  coupon_code?: string;
+  delivery_slot?: DeliverySlot;
+  delivery_instructions?: string[];
+  delivery_note?: string;
 }): Promise<{ order: Order; duplicate: boolean }> {
-  return requestJson('/api/orders/place', {
+  return requestJson<{ order: Order; duplicate: boolean }>('/api/orders/place', {
     method: 'POST',
     body: JSON.stringify(payload),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    if (state.config.maintenance_mode) {
+      throw new Error(state.config.maintenance_message || 'Kollur Kart is paused for maintenance.');
+    }
+    const normPhone = payload.customer_phone ? normalizePhone(payload.customer_phone) : '';
+    const blocked = (state.config.blocked_phones || []).map((p) => normalizePhone(p));
+    if (normPhone && blocked.includes(normPhone)) {
+      throw new Error('This phone number is restricted from placing orders.');
+    }
+    const addrCheck = validateKolluruAddress(
+      payload.complex_id,
+      payload.block_tower,
+      payload.flat_no,
+      payload.is_inside_kolluru_2bhk
+    );
+    if (!addrCheck.valid) throw new Error(addrCheck.error || 'Invalid address.');
+
+    const existing = state.orders.find((o) => o.idempotency_key === payload.idempotency_key);
+    if (existing) return { order: existing, duplicate: true };
+
+    const shop = state.shops.find((s) => s.id === payload.shop_id);
+    if (!shop || !shop.is_open) {
+      throw new Error(shop?.holiday_note ? `Shop paused: ${shop.holiday_note}` : 'Shop is closed.');
+    }
+    const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let subtotal = 0;
+    let totalQty = 0;
+    const snapshots: Order['items'] = [];
+    for (const line of payload.items) {
+      const prod = state.products.find((p) => p.id === line.product_id && p.shop_id === shop.id);
+      if (!prod || !prod.in_stock) throw new Error('One or more items are out of stock.');
+      const qty = Math.max(1, Math.min(50, Math.floor(line.qty)));
+      subtotal += prod.price_inr * qty;
+      totalQty += qty;
+      snapshots.push({
+        id: `oi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        order_id: orderId,
+        product_id: prod.id,
+        title_snapshot: prod.name_i18n.en,
+        unit_label: prod.unit_label,
+        unit_price_inr: prod.price_inr,
+        qty,
+        status: 'active',
+      });
+    }
+    const bill = calculateEnhancedBill(
+      subtotal,
+      totalQty,
+      payload.complex_id,
+      shop.complex_id,
+      state.config,
+      payload.coupon_code || ''
+    );
+    const maxCod = state.config.max_cod_order_inr ?? 2000;
+    if (payload.door_pay_mode === 'cash' && maxCod > 0 && bill.totalInr > maxCod) {
+      throw new Error(`Cash on Delivery is capped at ₹${maxCod}. Please switch to Rider QR.`);
+    }
+    const nowMs = Date.now();
+    const order: Order = {
+      id: orderId,
+      order_code: `KK-${1042 + state.orders.length}`,
+      idempotency_key: payload.idempotency_key,
+      customer_id: payload.customer_id,
+      customer_name: payload.customer_name,
+      customer_phone: normPhone,
+      complex_id: payload.complex_id,
+      block_tower: payload.block_tower,
+      flat_no: payload.flat_no,
+      shop_id: shop.id,
+      rider_id: state.riders[0]?.id ?? 'rider-1',
+      status: 'placed',
+      subtotal_inr: bill.subtotalInr,
+      delivery_fee_inr: bill.deliveryFeeInr,
+      surcharge_inr: bill.surchargeInr,
+      surge_fee_inr: bill.surgeFeeInr,
+      discount_inr: bill.discountInr,
+      coupon_code: bill.appliedCoupon?.code ?? null,
+      total_inr: bill.totalInr,
+      door_pay_mode: payload.door_pay_mode,
+      booked_note_inr:
+        payload.door_pay_mode === 'cash'
+          ? Math.max(bill.totalInr, payload.booked_note_inr || bill.totalInr)
+          : null,
+      rider_no_change_qr_requested: false,
+      delivery_pin: generateDeliveryPin(),
+      delivery_slot: payload.delivery_slot || 'now',
+      delivery_instructions: payload.delivery_instructions || [],
+      delivery_note: payload.delivery_note || '',
+      rating: null,
+      accept_deadline_at: new Date(nowMs + state.config.sla_accept_seconds * 1000).toISOString(),
+      created_at: new Date(nowMs).toISOString(),
+      items: snapshots,
+      events: [
+        {
+          id: `ev-${nowMs}`,
+          order_id: orderId,
+          status: 'placed',
+          note: 'Order placed (saved locally on device).',
+          created_at: new Date(nowMs).toISOString(),
+        },
+      ],
+    };
+    state.orders.unshift(order);
+    saveOfflineState(state);
+    return { order, duplicate: false };
   });
 }
 
-export function updateOrderStatus(orderId: string, status: OrderStatus, note?: string): Promise<{ order: Order }> {
-  return requestJson(`/api/orders/${orderId}/status`, {
+export function updateOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+  note?: string,
+  options?: { delivery_pin?: string; admin_override?: boolean }
+): Promise<{ order: Order }> {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/status`, {
     method: 'POST',
-    body: JSON.stringify({ status, note }),
+    body: JSON.stringify({
+      status,
+      note,
+      ...(options?.delivery_pin ? { delivery_pin: options.delivery_pin } : {}),
+      ...(options?.admin_override ? { admin_override: true } : {}),
+    }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (status === 'delivered' && order.delivery_pin && !options?.admin_override) {
+      if (!options?.delivery_pin) {
+        throw new Error("Enter the customer's 4-digit Delivery PIN to complete handover.");
+      }
+      if (options.delivery_pin.trim() !== order.delivery_pin) {
+        throw new Error('Incorrect Delivery PIN.');
+      }
+    }
+    order.status = status;
+    order.events.push({
+      id: `ev-${Date.now()}`,
+      order_id: order.id,
+      status,
+      note: note || `Status updated to ${status}.`,
+      created_at: new Date().toISOString(),
+    });
+    if (status === 'delivered' && order.door_pay_mode === 'cash') {
+      if (!state.ledger.some((l) => l.order_id === order.id)) {
+        const activeQty = order.items.filter((i) => i.status === 'active').reduce((a, b) => a + b.qty, 0);
+        const shop = state.shops.find((s) => s.id === order.shop_id);
+        const bill = calculateEnhancedBill(
+          order.subtotal_inr,
+          activeQty,
+          order.complex_id,
+          shop?.complex_id ?? 1,
+          state.config
+        );
+        state.ledger.unshift({
+          id: `led-${Date.now()}`,
+          order_id: order.id,
+          order_code: order.order_code,
+          rider_id: order.rider_id || 'rider-1',
+          shop_id: order.shop_id,
+          cash_collected_inr: order.total_inr,
+          rider_earning_inr: bill.riderEarningInr,
+          shop_payable_inr: Math.max(0, order.total_inr - bill.riderEarningInr),
+          settlement_status: 'pending',
+          settled_at: null,
+          created_at: new Date().toISOString(),
+        });
+      }
+    }
+    saveOfflineState(state);
+    return { order };
+  });
+}
+
+export function rateOrder(orderId: string, stars: number, note?: string): Promise<{ order: Order }> {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/rate`, {
+    method: 'POST',
+    body: JSON.stringify({ stars, note: note || '' }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    order.rating = {
+      stars: Math.max(1, Math.min(5, Math.round(stars))),
+      note: (note || '').trim().slice(0, 200),
+      created_at: new Date().toISOString(),
+    };
+    saveOfflineState(state);
+    return { order };
   });
 }
 
 export function markOrderItemOOS(orderId: string, itemId: string): Promise<{ order: Order }> {
-  return requestJson(`/api/orders/${orderId}/item-oos`, {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/item-oos`, {
     method: 'POST',
     body: JSON.stringify({ item_id: itemId }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    const item = order.items.find((i) => i.id === itemId);
+    if (!item) throw new Error('Order item not found.');
+    item.status = 'auto_dropped_oos';
+    const shop = state.shops.find((s) => s.id === order.shop_id);
+    const updated = recalculateOrderTotalAfterOOS(order.items, order.complex_id, shop?.complex_id ?? 1, state.config);
+    order.subtotal_inr = updated.subtotal_inr;
+    order.delivery_fee_inr = updated.delivery_fee_inr;
+    order.surcharge_inr = updated.surcharge_inr;
+    order.total_inr = Math.max(0, updated.total_inr + (order.surge_fee_inr || 0) - (order.discount_inr || 0));
+    saveOfflineState(state);
+    return { order };
   });
 }
 
 export function toggleRiderNoChangeQr(orderId: string, requested: boolean): Promise<{ order: Order }> {
-  return requestJson(`/api/orders/${orderId}/no-change-qr`, {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/no-change-qr`, {
     method: 'POST',
     body: JSON.stringify({ requested }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    order.rider_no_change_qr_requested = requested;
+    saveOfflineState(state);
+    return { order };
+  });
+}
+
+export function updateShopAvailability(
+  shopId: string,
+  updates: { is_open?: boolean; holiday_note?: string }
+): Promise<{ shop: Shop }> {
+  return requestJson<{ shop: Shop }>(`/api/shops/${shopId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const shop = state.shops.find((s) => s.id === shopId);
+    if (!shop) throw new Error('Shop not found.');
+    if (typeof updates.is_open === 'boolean') shop.is_open = updates.is_open;
+    if (typeof updates.holiday_note === 'string') shop.holiday_note = updates.holiday_note.trim().slice(0, 120);
+    saveOfflineState(state);
+    return { shop };
+  });
+}
+
+export function createMilkSubscription(payload: {
+  customer_phone: string;
+  customer_name: string;
+  product_id: string;
+  qty: number;
+  months?: number;
+  slot: 'morning_6_8' | 'evening_5_7';
+  payment_mode?: DoorPayMode;
+  complex_id: ComplexId;
+  block_tower: string;
+  flat_no: string;
+}): Promise<{ subscription: MilkSubscription }> {
+  return requestJson<{ subscription: MilkSubscription }>('/api/milk-subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const product = state.products.find((p) => p.id === payload.product_id);
+    if (!product) throw new Error('Milk product not found.');
+    const quote = calculateMilkSubscriptionQuote({
+      product,
+      qtyPerDay: payload.qty,
+      months: payload.months ?? 1,
+      advancePct: state.config.milk_sub_advance_pct,
+    });
+    const sub: MilkSubscription = {
+      id: `msub-${Date.now()}`,
+      customer_phone: payload.customer_phone,
+      customer_name: payload.customer_name || 'Resident',
+      product_id: product.id,
+      product_title: product.name_i18n.en,
+      shop_id: product.shop_id,
+      qty: quote.qtyPerDay,
+      months: quote.months,
+      slot: payload.slot,
+      unit_price_inr: product.price_inr,
+      monthly_price_inr: quote.monthlyRateInr,
+      total_amount_inr: quote.totalAmountInr,
+      advance_pct: quote.advancePct,
+      upfront_amount_inr: quote.upfrontAmountInr,
+      payment_mode: payload.payment_mode === 'rider_qr' ? 'rider_qr' : 'cash',
+      payment_status: 'advance_pending',
+      starts_on: quote.startsOn,
+      ends_on: quote.endsOn,
+      complex_id: payload.complex_id,
+      block_tower: payload.block_tower,
+      flat_no: payload.flat_no,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    };
+    state.milk_subscriptions = [sub, ...(state.milk_subscriptions || [])];
+    saveOfflineState(state);
+    return { subscription: sub };
+  });
+}
+
+export function updateMilkSubscription(
+  id: string,
+  updates: Partial<Pick<MilkSubscription, 'status' | 'qty' | 'slot' | 'months' | 'payment_status'>>
+): Promise<{ subscription: MilkSubscription }> {
+  return requestJson<{ subscription: MilkSubscription }>(`/api/milk-subscriptions/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const sub = (state.milk_subscriptions || []).find((s) => s.id === id);
+    if (!sub) throw new Error('Subscription not found.');
+    if (updates.status) sub.status = updates.status;
+    if (updates.payment_status) sub.payment_status = updates.payment_status;
+    if (updates.slot) sub.slot = updates.slot;
+    if (typeof updates.qty === 'number' || typeof updates.months === 'number') {
+      const nextQty = typeof updates.qty === 'number' ? Math.max(1, Math.min(10, Math.round(updates.qty))) : sub.qty;
+      const nextMonths = typeof updates.months === 'number' ? clampSubscriptionMonths(updates.months) : clampSubscriptionMonths(sub.months ?? 1);
+      const product = state.products.find((p) => p.id === sub.product_id) ?? {
+        price_inr: sub.unit_price_inr,
+        monthly_sub_price_inr: sub.monthly_price_inr,
+      };
+      const quote = calculateMilkSubscriptionQuote({
+        product,
+        qtyPerDay: nextQty,
+        months: nextMonths,
+        advancePct: sub.advance_pct ?? state.config.milk_sub_advance_pct,
+        startDateIso: sub.starts_on || (sub.created_at ? sub.created_at.slice(0, 10) : undefined),
+      });
+      sub.qty = quote.qtyPerDay;
+      sub.months = quote.months;
+      sub.monthly_price_inr = quote.monthlyRateInr;
+      sub.total_amount_inr = quote.totalAmountInr;
+      sub.advance_pct = quote.advancePct;
+      sub.upfront_amount_inr = quote.upfrontAmountInr;
+      sub.starts_on = quote.startsOn;
+      sub.ends_on = quote.endsOn;
+    }
+    saveOfflineState(state);
+    return { subscription: sub };
+  });
+}
+
+export function deleteMilkSubscription(id: string) {
+  return requestJson(`/api/milk-subscriptions/${id}`, {
+    method: 'DELETE',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.milk_subscriptions = (state.milk_subscriptions || []).filter((s) => s.id !== id);
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 
@@ -273,6 +917,15 @@ export function settleLedgerEntry(ledgerId: string, status: SettlementStatus) {
   return requestJson(`/api/ledger/${ledgerId}/settle`, {
     method: 'POST',
     body: JSON.stringify({ status }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const entry = state.ledger.find((l) => l.id === ledgerId);
+    if (!entry) throw new Error('Ledger entry not found.');
+    entry.settlement_status = status;
+    entry.settled_at = status === 'confirmed' ? new Date().toISOString() : null;
+    saveOfflineState(state);
+    return { entry };
   });
 }
 
@@ -280,19 +933,70 @@ export function createShopProduct(product: Partial<ShopProduct>) {
   return requestJson('/api/products', {
     method: 'POST',
     body: JSON.stringify(product),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const en = product.name_i18n?.en?.trim() || 'Item';
+    const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
+    const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
+    const newProduct: ShopProduct = {
+      id: `p-${Date.now()}`,
+      shop_id: product.shop_id || state.shops[0]?.id || 'shop-c1-fresh',
+      name_i18n: { en, te: en, hi: en, ur: en },
+      category: product.category || 'staples',
+      unit_label: product.unit_label || '1 unit',
+      price_inr: priceInr,
+      mrp_inr: mrpInr,
+      monthly_sub_price_inr:
+        typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
+          ? Math.round(product.monthly_sub_price_inr)
+          : undefined,
+      is_combo: Boolean(product.is_combo),
+      combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
+      in_stock: product.in_stock !== false,
+      low_stock: Boolean(product.low_stock),
+      is_milk: Boolean(product.is_milk),
+      is_restricted_blocked: false,
+      thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+    };
+    state.products.unshift(newProduct);
+    saveOfflineState(state);
+    return { product: newProduct };
   });
 }
 
-export function patchShopProduct(id: string, updates: Partial<Pick<ShopProduct, 'price_inr' | 'in_stock' | 'unit_label'>>) {
+export function patchShopProduct(
+  id: string,
+  updates: Partial<
+    Pick<
+      ShopProduct,
+      'price_inr' | 'mrp_inr' | 'monthly_sub_price_inr' | 'in_stock' | 'low_stock' | 'is_milk' | 'unit_label'
+    >
+  >
+) {
   return requestJson(`/api/products/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const prod = state.products.find((p) => p.id === id);
+    if (!prod) throw new Error('Product not found.');
+    Object.assign(prod, updates);
+    saveOfflineState(state);
+    return { product: prod };
   });
 }
 
 export function deleteShopProduct(id: string) {
   return requestJson(`/api/products/${id}`, {
     method: 'DELETE',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.products = state.products.filter((p) => p.id !== id);
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 
@@ -300,6 +1004,29 @@ export function adminAddShop(payload: { name: string; complex_id: ComplexId; cat
   return requestJson('/api/admin/shops', {
     method: 'POST',
     body: JSON.stringify(payload),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const shop: Shop = {
+      id: `shop-c${payload.complex_id}-${Date.now()}`,
+      name_i18n: { en: payload.name, te: payload.name, hi: payload.name, ur: payload.name },
+      complex_id: payload.complex_id,
+      lat: 17.448 + payload.complex_id * 0.002,
+      lng: 78.257 + payload.complex_id * 0.003,
+      map_x: payload.complex_id === 1 ? 24 : payload.complex_id === 2 ? 54 : 84,
+      map_y: 52,
+      category: payload.category || 'Daily Groceries',
+      fulfillment_mode: 'shared_rider',
+      is_open: true,
+      is_approved: true,
+      trial_ends_at: new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString(),
+      commission_pct: state.config.default_commission_pct,
+      sla_miss_count: 0,
+      owner_phone: normalizePhone(payload.owner_phone),
+    };
+    state.shops.push(shop);
+    saveOfflineState(state);
+    return { shop };
   });
 }
 
@@ -307,6 +1034,14 @@ export function adminPatchShop(id: string, updates: { is_open?: boolean; is_appr
   return requestJson(`/api/admin/shops/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const shop = state.shops.find((s) => s.id === id);
+    if (!shop) throw new Error('Shop not found.');
+    Object.assign(shop, updates);
+    saveOfflineState(state);
+    return { shop };
   });
 }
 
@@ -314,6 +1049,28 @@ export function adminSaveAllowlist(entry: Partial<StaffAllowlistEntry>) {
   return requestJson('/api/admin/allowlist', {
     method: 'POST',
     body: JSON.stringify(entry),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const phone = normalizePhone(entry.phone_e164 || '');
+    const role = entry.role || 'shop';
+    const idx = state.staff_allowlist.findIndex((s) => normalizePhone(s.phone_e164) === phone);
+    const prev = idx >= 0 ? state.staff_allowlist[idx] : undefined;
+    const isPrimary = phone === '+919030197951';
+    const next: StaffAllowlistEntry = {
+      phone_e164: phone,
+      role,
+      shop_id: role === 'shop' ? entry.shop_id || prev?.shop_id || state.shops[0]?.id || null : null,
+      rider_id: role === 'delivery' ? entry.rider_id || prev?.rider_id || state.riders[0]?.id || null : null,
+      label: entry.label || prev?.label || `${role} staff`,
+      approved_by: '+919030197951',
+      is_active: isPrimary ? true : typeof entry.is_active === 'boolean' ? entry.is_active : prev?.is_active ?? true,
+      login_code: entry.login_code?.trim() || prev?.login_code || undefined,
+    };
+    if (idx >= 0) state.staff_allowlist[idx] = { ...state.staff_allowlist[idx], ...next };
+    else state.staff_allowlist.push(next);
+    saveOfflineState(state);
+    return { entry: next };
   });
 }
 
@@ -321,6 +1078,14 @@ export function adminPatchRider(id: string, updates: { cash_limit_inr?: number; 
   return requestJson(`/api/admin/riders/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const rider = state.riders.find((r) => r.id === id);
+    if (!rider) throw new Error('Rider not found.');
+    Object.assign(rider, updates);
+    saveOfflineState(state);
+    return { rider };
   });
 }
 
@@ -328,24 +1093,56 @@ export function adminUpdateConfig(config: Partial<PlatformConfig>) {
   return requestJson('/api/admin/config', {
     method: 'PATCH',
     body: JSON.stringify(config),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.config = {
+      ...state.config,
+      ...config,
+      surcharge_adjacent_inr: 0,
+      surcharge_far_inr: 0,
+    };
+    saveOfflineState(state);
+    return { config: state.config };
   });
 }
 
 export function adminDeleteAllowlist(phoneE164: string) {
   return requestJson(`/api/admin/allowlist/${encodeURIComponent(phoneE164)}`, {
     method: 'DELETE',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const target = normalizePhone(phoneE164);
+    state.staff_allowlist = state.staff_allowlist.filter((s) => normalizePhone(s.phone_e164) !== target);
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 
 export function adminDeleteShop(id: string) {
   return requestJson(`/api/admin/shops/${id}`, {
     method: 'DELETE',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.shops = state.shops.filter((s) => s.id !== id);
+    state.products = state.products.filter((p) => p.shop_id !== id);
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 
 export function adminClearDemoData() {
   return requestJson('/api/admin/clear-demo', {
     method: 'POST',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.orders = [];
+    state.ledger = [];
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 
@@ -353,6 +1150,41 @@ export function adminChangeCode(newCode: string, confirmCode: string) {
   return requestJson('/api/admin/change-code', {
     method: 'POST',
     body: JSON.stringify({ new_code: newCode, confirm_code: confirmCode }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    if (!/^\d{4,12}$/.test(newCode.trim())) throw new Error('Admin code must be 4 to 12 digits.');
+    if (newCode.trim() !== confirmCode.trim()) throw new Error('Admin codes do not match.');
+    setOfflineAdminCode(newCode.trim());
+    return { ok: true };
   });
 }
 
+export async function adminDownloadExport(format: ExportFormat, fallbackState: AppStatePayload): Promise<string> {
+  const meta = getExportMeta(format);
+  try {
+    const headers: Record<string, string> = {};
+    if (inMemoryAuthToken) {
+      headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+    }
+    const res = await fetch(resolveApiUrl(`/api/admin/export?format=${encodeURIComponent(format)}`), {
+      method: 'GET',
+      headers,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Admin verification required to download exports.');
+    }
+    if (!res.ok) {
+      throw new Error(`Export failed (${res.status}).`);
+    }
+    const text = await res.text();
+    triggerFileDownload(meta.filename, text, meta.mime);
+    return meta.filename;
+  } catch (err) {
+    if (err instanceof Error && /verification required/i.test(err.message)) {
+      throw err;
+    }
+    const content = generateExportContent(format, fallbackState);
+    triggerFileDownload(meta.filename, content, meta.mime);
+    return meta.filename;
+  }
+}

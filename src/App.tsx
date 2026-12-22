@@ -3,24 +3,37 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
-import { HelpCircle, UserCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, BellRing, Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
+  createMilkSubscription,
   fetchAppState,
   fetchCurrentSession,
   placeOrderAtomic,
+  rateOrder,
   saveMyProfile,
   setAuthToken,
+  updateMilkSubscription,
 } from './lib/api';
-import { KOLLURU_BLOCKS } from './lib/economics';
+import { APP_VERSION, KOLLURU_BLOCKS, compareSemver } from './lib/economics';
 import { DICTIONARY, isRtlLanguage } from './lib/i18n';
-import { playClickTick } from './lib/audio';
+import { playClickTick, playSuccessChime } from './lib/audio';
+import {
+  diffOrderPushAlerts,
+  getNotificationPermission,
+  isPushEnabledPref,
+  registerNotificationServiceWorker,
+  requestPushPermission,
+  setPushEnabledPref,
+  showSystemPushNotification,
+} from './lib/notifications';
 import { isNativeCapacitorApp, requestAllMobilePermissions } from './lib/permissions';
 import { AddressSheet } from './components/AddressSheet';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthSheet } from './components/AuthSheet';
 import { CartDockAndSheet } from './components/CartDockAndSheet';
+import { CheckoutPage, type PlaceOrderPayload } from './components/CheckoutPage';
 import { CoachmarkOverlay, ContextualSpotlight } from './components/CoachmarkOverlay';
 import { ColdStartLoader } from './components/ColdStartLoader';
 import { ComplexMapPage } from './components/ComplexMapPage';
@@ -30,9 +43,12 @@ import { LanguageMorph } from './components/LanguageMorph';
 import { MobileBottomNav, type MobileNavTab } from './components/MobileBottomNav';
 import { OrderTracker } from './components/OrderTracker';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
+import { PullToRefresh } from './components/PullToRefresh';
+import { ReceiptSheet } from './components/ReceiptSheet';
 import { RiderPortal } from './components/RiderPortal';
 import { SearchPage } from './components/SearchPage';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
+import { UpdateBanner } from './components/UpdateBanner';
 import type {
   AppStatePayload,
   CartEntry,
@@ -208,6 +224,22 @@ export default function App() {
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const [inspectedProduct, setInspectedProduct] = useState<ShopProduct | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kk_dismissed_update_ver') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [freeDeliveryToast, setFreeDeliveryToast] = useState(false);
+  const prevSubtotalRef = useRef(0);
+  const prevOrdersRef = useRef<Order[] | null>(null);
+  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+  const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushEnabledPref());
   const [authOpen, setAuthOpen] = useState(false);
   const [addressOpen, setAddressOpen] = useState(false);
   const [pendingOrderAfterAuth, setPendingOrderAfterAuth] = useState(false);
@@ -312,6 +344,10 @@ export default function App() {
     };
   }, [applySavedProfile]);
 
+  useEffect(() => {
+    void registerNotificationServiceWorker();
+  }, []);
+
   const refreshState = useCallback(async () => {
     try {
       const latest = await fetchAppState();
@@ -321,6 +357,18 @@ export default function App() {
         Array.isArray(latest.products) &&
         Array.isArray(latest.orders)
       ) {
+        if (prevOrdersRef.current !== null && session) {
+          const alerts = diffOrderPushAlerts(prevOrdersRef.current, latest.orders, portal, {
+            myOrderIds,
+            customerPhone: session.phone_e164,
+            shopId: session.shop_id ?? latest.shops[0]?.id ?? null,
+            riderId: session.rider_id ?? latest.riders[0]?.id ?? null,
+          });
+          for (const alert of alerts) {
+            void showSystemPushNotification(alert);
+          }
+        }
+        prevOrdersRef.current = latest.orders;
         setState(latest);
       }
     } catch {
@@ -328,7 +376,7 @@ export default function App() {
     } finally {
       setInitialLoadDone(true);
     }
-  }, []);
+  }, [session, portal, myOrderIds]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -443,11 +491,11 @@ export default function App() {
     );
   };
 
-  const handlePlaceOrder = async (doorPayMode: DoorPayMode, bookedNoteInr: number | null) => {
+  const handlePlaceOrder = async (payload: PlaceOrderPayload) => {
     if (cart.length === 0) return;
     if (!session) {
       setPendingOrderAfterAuth(true);
-      setCartOpen(false);
+      setCheckoutOpen(false);
       setAuthOpen(true);
       return;
     }
@@ -469,14 +517,21 @@ export default function App() {
         is_inside_kolluru_2bhk: isInsideKolluru2Bhk,
         shop_id: firstProd.shop_id,
         items: cart,
-        door_pay_mode: doorPayMode,
-        booked_note_inr: bookedNoteInr,
+        door_pay_mode: payload.doorPayMode,
+        booked_note_inr: payload.bookedNoteInr,
+        coupon_code: payload.couponCode,
+        delivery_slot: payload.deliverySlot,
+        delivery_instructions: payload.deliveryInstructions,
+        delivery_note: payload.deliveryNote,
       });
       setMyOrderIds((prev) => (prev.includes(res.order.id) ? prev : [res.order.id, ...prev]));
       setCart([]);
       setCartOpen(false);
+      setCheckoutOpen(false);
+      playSuccessChime();
       await refreshState();
       setMobileTab('orders');
+      setReceiptOrderId(res.order.id);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       if (!seenTips.orders) {
         window.setTimeout(() => triggerContextTip('orders'), 260);
@@ -486,6 +541,38 @@ export default function App() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleRateOrder = async (orderId: string, stars: number, note: string) => {
+    await rateOrder(orderId, stars, note);
+    await refreshState();
+  };
+
+  const handleSubscribeMilk = async (
+    product: ShopProduct,
+    qty: number,
+    months: number,
+    slot: 'morning_6_8' | 'evening_5_7',
+    paymentMode: DoorPayMode
+  ) => {
+    if (!session) {
+      setInspectedProduct(null);
+      setAuthOpen(true);
+      throw new Error('Please sign in first to start a monthly milk subscription.');
+    }
+    await createMilkSubscription({
+      customer_phone: session.phone_e164,
+      customer_name: session.label || 'Resident',
+      product_id: product.id,
+      qty,
+      months,
+      slot,
+      payment_mode: paymentMode,
+      complex_id: selectedComplex,
+      block_tower: blockTower,
+      flat_no: flatNo,
+    });
+    await refreshState();
   };
 
   const handleReorderOtherShop = (order: Order) => {
@@ -502,12 +589,46 @@ export default function App() {
   };
 
   const cartLinesCount = cart.reduce((sum, entry) => sum + entry.qty, 0);
+  const cartSubtotal = cart.reduce((sum, entry) => {
+    const prod = state.products.find((p) => p.id === entry.product_id);
+    return sum + (prod ? prod.price_inr * entry.qty : 0);
+  }, 0);
+  const freeThreshold = state.config.free_delivery_threshold_inr || 299;
+
+  // Small home-screen pop ONLY when crossing the free-delivery threshold
+  useEffect(() => {
+    const prev = prevSubtotalRef.current;
+    prevSubtotalRef.current = cartSubtotal;
+    if (
+      portal === 'customer' &&
+      !checkoutOpen &&
+      prev > 0 &&
+      prev < freeThreshold &&
+      cartSubtotal >= freeThreshold
+    ) {
+      setFreeDeliveryToast(true);
+      playSuccessChime();
+      const id = window.setTimeout(() => setFreeDeliveryToast(false), 3200);
+      return () => window.clearTimeout(id);
+    }
+  }, [cartSubtotal, freeThreshold, portal, checkoutOpen]);
+
+  const latestAppVer = state.config.latest_app_version || APP_VERSION;
+  const shouldShowUpdateBanner =
+    compareSemver(latestAppVer, APP_VERSION) > 0 && dismissedUpdateVer !== latestAppVer;
+
+  const receiptOrder = receiptOrderId
+    ? state.orders.find((o) => o.id === receiptOrderId) || null
+    : null;
 
   // Privacy: Customer storefront only displays THIS customer's own placed orders (never neighbors' or staff data)
   const customerVisibleOrders = state.orders.filter(
     (order) =>
       myOrderIds.includes(order.id) ||
       (session && session.phone_e164 && order.customer_phone === session.phone_e164)
+  );
+  const customerVisibleMilkSubs = (state.milk_subscriptions || []).filter((sub) =>
+    Boolean(session?.phone_e164 && sub.customer_phone === session.phone_e164)
   );
 
   const activeShopForPortal =
@@ -537,7 +658,8 @@ export default function App() {
         if (!addressReady) {
           setAddressOpen(true);
         } else {
-          setCartOpen(true);
+          setCartOpen(false);
+          setCheckoutOpen(true);
         }
       } else if (!addressReady) {
         // Ask for address only until saved; never re-prompt once saved
@@ -599,6 +721,7 @@ export default function App() {
   const handleNavigatePage = (tab: MobileNavTab) => {
     setPortal('customer');
     setCartOpen(false);
+    setCheckoutOpen(false);
     setMobileTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (tab === 'map' && !seenTips.map) {
@@ -719,7 +842,63 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {pushPerm !== 'unsupported' && (
+              <button
+                type="button"
+                aria-label={
+                  pushPerm === 'granted' && pushEnabled
+                    ? 'Notifications on — tap to mute'
+                    : 'Enable push notifications'
+                }
+                title={
+                  pushPerm === 'granted' && pushEnabled
+                    ? 'Order alerts ON'
+                    : pushPerm === 'denied'
+                      ? 'Notifications blocked in browser settings'
+                      : 'Enable order alerts'
+                }
+                onClick={async () => {
+                  playClickTick();
+                  if (pushPerm !== 'granted') {
+                    const next = await requestPushPermission();
+                    setPushPerm(next);
+                    if (next === 'granted') {
+                      setPushEnabled(true);
+                      setPushEnabledPref(true);
+                      void showSystemPushNotification({
+                        id: `welcome-push-${Date.now()}`,
+                        title: 'Kollur Kart alerts enabled',
+                        body: 'You will get instant updates when orders change status.',
+                        tag: 'kk-push-enabled',
+                      });
+                    }
+                  } else {
+                    const nextPref = !pushEnabled;
+                    setPushEnabled(nextPref);
+                    setPushEnabledPref(nextPref);
+                  }
+                }}
+                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer kk-morph-btn"
+                style={{
+                  backgroundColor:
+                    pushPerm === 'granted' && pushEnabled
+                      ? 'var(--kk-primary-soft)'
+                      : 'var(--kk-surface-muted)',
+                  color:
+                    pushPerm === 'granted' && pushEnabled
+                      ? 'var(--kk-primary)'
+                      : 'var(--kk-ink-muted)',
+                  border: '1px solid var(--kk-border)',
+                }}
+              >
+                {pushPerm === 'granted' && pushEnabled ? (
+                  <BellRing size={15} aria-hidden="true" />
+                ) : (
+                  <Bell size={15} aria-hidden="true" />
+                )}
+              </button>
+            )}
             <LanguageMorph
               value={lang}
               onChange={(nextLang) => {
@@ -758,13 +937,71 @@ export default function App() {
         </div>
       </header>
 
+      {/* Dismissible In-App Update Banner (ONLY shown when a newer release version exists) */}
+      {shouldShowUpdateBanner && (
+        <UpdateBanner
+          latestVersion={latestAppVer}
+          updateUrl={state.config.app_update_url || 'https://github.com/iamtejaa95/Kollur-kart/releases/latest'}
+          notes={state.config.app_update_notes}
+          onDismiss={() => {
+            setDismissedUpdateVer(latestAppVer);
+            try {
+              localStorage.setItem('kk_dismissed_update_ver', latestAppVer);
+            } catch {
+              // Ignore
+            }
+          }}
+        />
+      )}
+
+      {/* Small Home-Screen Pop Toast ONLY when unlocking Free Delivery */}
+      {freeDeliveryToast && (
+        <div
+          className="fixed top-[78px] inset-x-4 flex justify-center z-50 pointer-events-none kk-toast-pop"
+          role="status"
+          aria-live="polite"
+        >
+          <div
+            className="px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 shadow-lg"
+            style={{ backgroundColor: 'var(--kk-status-green)', color: '#FFFFFF' }}
+          >
+            <Check size={14} />
+            <span>{dict.freeDeliveryUnlocked}! Delivery fee is now ₹0.</span>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Preview Bar when Admin inspects Customer / Shop / Rider portal */}
+      {session?.role === 'admin' && portal !== 'admin' && (
+        <div
+          className="px-4 py-2 flex items-center justify-between gap-3 text-xs font-semibold"
+          style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+        >
+          <span>
+            Admin Preview Mode · Viewing {portal === 'customer' ? 'Customer' : portal === 'shop' ? 'Shopkeeper' : 'Rider'} Portal
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              playClickTick();
+              setCheckoutOpen(false);
+              setPortal('admin');
+            }}
+            className="px-3 py-1 rounded-lg cursor-pointer"
+            style={{ backgroundColor: 'rgba(255,255,255,0.2)', color: '#FFFFFF' }}
+          >
+            Return to Admin
+          </button>
+        </div>
+      )}
+
       {/* Main Content Workspace */}
       <main
         className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-12 ${
-          cartLinesCount > 0 ? 'pb-48 md:pb-36' : 'pb-28 md:pb-24'
+          cartLinesCount > 0 && !checkoutOpen ? 'pb-48 md:pb-36' : 'pb-28 md:pb-24'
         }`}
       >
-        {portal !== 'customer' && (
+        {portal !== 'customer' && session?.role !== 'admin' && (
           <div className="flex items-center justify-between gap-3">
             <button
               type="button"
@@ -780,7 +1017,45 @@ export default function App() {
           </div>
         )}
 
-        {portal === 'customer' && mobileTab === 'catalog' && (
+        {/* Maintenance screen for customers (Admins bypass) */}
+        {portal === 'customer' && state.config.maintenance_mode && session?.role !== 'admin' && (
+          <div
+            className="max-w-md mx-auto my-12 p-8 rounded-3xl text-center space-y-3"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <Wrench size={32} className="mx-auto" style={{ color: 'var(--kk-primary)' }} />
+            <h1 className="text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Briefly Paused
+            </h1>
+            <p className="text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
+              {state.config.maintenance_message || 'We are updating the store and will reopen shortly.'}
+            </p>
+          </div>
+        )}
+
+        {/* Dedicated Full-Page Checkout Screen */}
+        {portal === 'customer' && checkoutOpen && !state.config.maintenance_mode && (
+          <CheckoutPage
+            cart={cart}
+            products={state.products}
+            shops={state.shops}
+            selectedComplex={selectedComplex}
+            blockTower={blockTower}
+            flatNo={flatNo}
+            isInsideKolluru2Bhk={isInsideKolluru2Bhk}
+            lang={lang}
+            dict={dict}
+            config={state.config}
+            isSubmitting={isSubmitting}
+            errorMsg={checkoutError}
+            onBack={() => setCheckoutOpen(false)}
+            onEditAddress={() => setAddressOpen(true)}
+            onPlaceOrder={(payload) => void handlePlaceOrder(payload)}
+          />
+        )}
+
+        {portal === 'customer' && !checkoutOpen && !(state.config.maintenance_mode && session?.role !== 'admin') && mobileTab === 'catalog' && (
+          <PullToRefresh onRefresh={refreshState}>
           <div className="kk-page-enter">
             <CustomerFeed
               shops={state.shops}
@@ -822,9 +1097,10 @@ export default function App() {
               onInspect={handleInspectProduct}
             />
           </div>
+          </PullToRefresh>
         )}
 
-        {portal === 'customer' && mobileTab === 'search' && (
+        {portal === 'customer' && !checkoutOpen && mobileTab === 'search' && (
           <SearchPage
             products={state.products}
             shops={state.shops}
@@ -842,7 +1118,7 @@ export default function App() {
           />
         )}
 
-        {portal === 'customer' && mobileTab === 'map' && (
+        {portal === 'customer' && !checkoutOpen && mobileTab === 'map' && (
           <ComplexMapPage
             shops={state.shops}
             selectedComplex={selectedComplex}
@@ -857,15 +1133,24 @@ export default function App() {
           />
         )}
 
-        {portal === 'customer' && mobileTab === 'orders' && (
-          <OrderTracker
-            orders={customerVisibleOrders}
-            shops={state.shops}
-            lang={lang}
-            dict={dict}
-            onReorderOtherShop={handleReorderOtherShop}
-            onBrowseHome={() => handleNavigatePage('catalog')}
-          />
+        {portal === 'customer' && !checkoutOpen && mobileTab === 'orders' && (
+          <PullToRefresh onRefresh={refreshState}>
+            <OrderTracker
+              orders={customerVisibleOrders}
+              shops={state.shops}
+              milkSubscriptions={customerVisibleMilkSubs}
+              advancePctFallback={state.config.milk_sub_advance_pct}
+              lang={lang}
+              dict={dict}
+              onReorderOtherShop={handleReorderOtherShop}
+              onOpenReceipt={(order) => setReceiptOrderId(order.id)}
+              onToggleMilkSubscription={async (id, status) => {
+                await updateMilkSubscription(id, { status });
+                await refreshState();
+              }}
+              onBrowseHome={() => handleNavigatePage('catalog')}
+            />
+          </PullToRefresh>
         )}
 
         {portal === 'shop' && activeShopForPortal && (
@@ -874,6 +1159,8 @@ export default function App() {
             orders={state.orders}
             products={state.products}
             ledger={state.ledger}
+            milkSubscriptions={state.milk_subscriptions || []}
+            milkSubAdvancePct={state.config.milk_sub_advance_pct}
             lang={lang}
             dict={dict}
             onRefresh={refreshState}
@@ -898,6 +1185,11 @@ export default function App() {
             lang={lang}
             dict={dict}
             onRefresh={refreshState}
+            onPreviewPortal={(target) => {
+              setCheckoutOpen(false);
+              setPortal(target);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         )}
       </main>
@@ -930,7 +1222,7 @@ export default function App() {
       </footer>
 
       {/* Floating iPhone-Style Morphing Bottom Dock (Home / Search / Map / Orders) */}
-      {portal === 'customer' && (
+      {portal === 'customer' && !checkoutOpen && (
         <MobileBottomNav
           activeTab={mobileTab}
           dict={dict}
@@ -942,7 +1234,7 @@ export default function App() {
       )}
 
       {/* Floating Cart Card + Bottom Free-Delivery Bar (visible ONLY after adding items) */}
-      {portal === 'customer' && (
+      {portal === 'customer' && !checkoutOpen && (
         <CartDockAndSheet
           open={cartOpen}
           onToggle={handleToggleCart}
@@ -956,12 +1248,26 @@ export default function App() {
           lang={lang}
           dict={dict}
           config={state.config}
-          isSubmitting={isSubmitting}
           errorMsg={checkoutError}
           onAdd={handleAddToCart}
           onDecrement={handleDecrement}
           onClearCart={() => setCart([])}
-          onPlaceOrder={(mode, note) => void handlePlaceOrder(mode, note)}
+          onContinueToCheckout={() => {
+            setCartOpen(false);
+            setCheckoutOpen(true);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      )}
+
+      {/* Saved In-App Receipt Sheet */}
+      {receiptOrder && (
+        <ReceiptSheet
+          order={receiptOrder}
+          shop={state.shops.find((s) => s.id === receiptOrder.shop_id)}
+          lang={lang}
+          onClose={() => setReceiptOrderId(null)}
+          onRateOrder={handleRateOrder}
         />
       )}
 
@@ -977,6 +1283,7 @@ export default function App() {
           qty={cart.find((c) => c.product_id === inspectedProduct.id)?.qty ?? 0}
           onAdd={handleAddToCart}
           onDecrement={handleDecrement}
+          onSubscribeMilk={handleSubscribeMilk}
           onClose={() => setInspectedProduct(null)}
         />
       )}

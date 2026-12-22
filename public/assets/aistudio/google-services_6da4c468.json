@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "751535022683",
+    "project_id": "kollur-kart",
+    "storage_bucket": "kollur-kart.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:751535022683:android:0ddcb297d471c34769157e",
+        "android_client_info": {
+          "package_name": "Kollur.kart"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "751535022683-a03l7p5oln4sm3ock3snpejdhr1smg4i.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBkJYLjTTjetTkEISrXLjX-UrGn97zDWaw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "751535022683-a03l7p5oln4sm3ock3snpejdhr1smg4i.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
