@@ -114,12 +114,24 @@ export function ShopkeeperPortal({
 
   const shopOrders = orders.filter((o) => o.shop_id === shop.id);
   const pendingOrders = shopOrders.filter((o) => o.status === 'placed');
+  const activePrepOrders = shopOrders.filter((o) =>
+    ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
+  );
+  const deliveredSalesInr = shopOrders
+    .filter((o) => o.status === 'delivered')
+    .reduce((sum, o) => sum + o.total_inr, 0);
   const shopProducts = products.filter((p) => p.shop_id === shop.id);
   const visibleCatalog =
     catalogFilter === 'low_or_oos'
       ? shopProducts.filter((p) => !p.in_stock || p.low_stock)
       : shopProducts;
   const shopLedger = ledger.filter((l) => l.shop_id === shop.id);
+  const pendingLedger = shopLedger.filter((l) => l.settlement_status === 'pending');
+  const confirmedLedger = shopLedger.filter((l) => l.settlement_status === 'confirmed');
+  const codPendingInr = pendingLedger.reduce((sum, l) => sum + l.cash_collected_inr, 0);
+  const codCollectedInr = shopLedger.reduce((sum, l) => sum + l.cash_collected_inr, 0);
+  const codRiderFeeInr = shopLedger.reduce((sum, l) => sum + l.rider_earning_inr, 0);
+  const codShopPayableInr = shopLedger.reduce((sum, l) => sum + l.shop_payable_inr, 0);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -218,72 +230,101 @@ export function ShopkeeperPortal({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Calm Shop Header + Today's Summary */}
       <div
-        className="p-6 rounded-3xl flex flex-wrap items-center justify-between gap-4"
+        className="p-4 sm:p-5 rounded-2xl space-y-4"
         style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
       >
-        <div>
-          <p className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
-            {dict.portalShop} · Complex {shop.complex_id}
-          </p>
-          <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
-            {pickText(shop.name_i18n, lang)}
-          </h1>
-          <p className="text-xs mt-1 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-            <span>{pendingOrders.length} waiting · {shop.sla_miss_count} SLA misses · {shopProducts.length} products</span>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
+              {dict.portalShop} · Complex {shop.complex_id}
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold mt-0.5 truncate" style={{ color: 'var(--kk-ink)' }}>
+              {pickText(shop.name_i18n, lang)}
+            </h1>
             {hoursLabel && (
-              <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--kk-teal)' }}>
-                <Clock size={12} /> {hoursLabel}
-              </span>
+              <p className="text-xs mt-1 inline-flex items-center gap-1 font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                <Clock size={12} style={{ color: 'var(--kk-primary)' }} /> {hoursLabel}
+              </p>
             )}
-          </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void handleAction(
+                  () => updateShopAvailability(shop.id, { is_open: !shop.is_open, holiday_note: holidayNote }),
+                  shop.is_open ? 'Shop paused for holiday / break.' : 'Shop is now OPEN for orders.'
+                )
+              }
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-status-red-soft)',
+                color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-status-red)',
+              }}
+            >
+              <span>{shop.is_open ? 'Shop Open' : 'Paused'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playClickTick();
+                setChimeEnabled((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: chimeEnabled ? 'var(--kk-primary-soft)' : 'var(--kk-surface-muted)',
+                color: chimeEnabled ? 'var(--kk-primary)' : 'var(--kk-ink-muted)',
+              }}
+            >
+              {chimeEnabled ? <Bell size={14} /> : <BellOff size={14} />}
+              <span>{chimeEnabled ? 'Chime On' : 'Muted'}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              void handleAction(
-                () => updateShopAvailability(shop.id, { is_open: !shop.is_open, holiday_note: holidayNote }),
-                shop.is_open ? 'Shop paused for holiday / break.' : 'Shop is now OPEN for orders.'
-              )
-            }
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{
-              backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-status-red-soft)',
-              color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-status-red)',
-              border: '1px solid var(--kk-border)',
-            }}
-          >
-            <span>{shop.is_open ? 'Shop OPEN' : 'Paused / Holiday'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              playClickTick();
-              setChimeEnabled((prev) => !prev);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{
-              backgroundColor: chimeEnabled ? 'var(--kk-primary-soft)' : 'var(--kk-surface-muted)',
-              color: chimeEnabled ? 'var(--kk-primary)' : 'var(--kk-ink-muted)',
-              border: '1px solid var(--kk-border)',
-            }}
-          >
-            {chimeEnabled ? <Bell size={15} /> : <BellOff size={15} />}
-            <span>{chimeEnabled ? 'Soft chime on' : 'Chime muted'}</span>
-          </button>
+        {/* Today's Summary Metrics */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {[
+            {
+              label: 'Waiting Orders',
+              value: String(pendingOrders.length),
+              tone: pendingOrders.length > 0 ? 'var(--kk-status-amber)' : 'var(--kk-ink)',
+            },
+            { label: 'Active Prep', value: String(activePrepOrders.length), tone: 'var(--kk-primary)' },
+            { label: 'Delivered Sales', value: formatINR(deliveredSalesInr), tone: 'var(--kk-ink)' },
+            {
+              label: 'COD Pending',
+              value: formatINR(codPendingInr),
+              tone: pendingLedger.length > 0 ? 'var(--kk-status-amber)' : 'var(--kk-ink-muted)',
+            },
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              className="px-3.5 py-2.5 rounded-xl"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+            >
+              <p className="text-[11px] font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                {stat.label}
+              </p>
+              <p dir="ltr" className="text-lg font-bold tabular-nums mt-0.5" style={{ color: stat.tone }}>
+                {stat.value}
+              </p>
+            </div>
+          ))}
         </div>
 
-        <div className="w-full flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: '1px solid var(--kk-border)' }}>
+        <div className="flex flex-wrap items-center gap-2 pt-3" style={{ borderTop: '1px solid var(--kk-border)' }}>
           <input
             type="text"
             value={holidayNote}
             onChange={(e) => setHolidayNote(e.target.value)}
-            placeholder="Optional holiday / closing note (e.g. Back at 5 PM)"
-            className="flex-1 min-w-[200px] px-3 py-2 rounded-xl text-xs"
+            placeholder="Optional notice for customers (e.g. Back at 5 PM)"
+            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs"
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
           />
           <button
@@ -294,7 +335,7 @@ export function ShopkeeperPortal({
                 'Shop notice updated.'
               )
             }
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
             style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
           >
             Save Note
@@ -302,8 +343,8 @@ export function ShopkeeperPortal({
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Single-Row Scrollable Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
         {(['orders', 'catalog', 'milk', 'cash'] as const).map((t) => (
           <button
             key={t}
@@ -312,7 +353,7 @@ export function ShopkeeperPortal({
               playClickTick();
               setTab(t);
             }}
-            className="px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer morph-fast"
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer morph-fast"
             style={{
               backgroundColor: tab === t ? 'var(--kk-primary)' : 'var(--kk-surface)',
               color: tab === t ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
@@ -325,7 +366,7 @@ export function ShopkeeperPortal({
                 ? `Catalog (${shopProducts.length})`
                 : t === 'milk'
                   ? `Milk Plans (${shopMilkSubs.length})`
-                  : `Cash Settlement (${shopLedger.length})`}
+                  : `Cash (${pendingLedger.length} due)`}
           </button>
         ))}
       </div>
@@ -632,9 +673,19 @@ export function ShopkeeperPortal({
         <div className="space-y-5">
           <form
             onSubmit={handleCreateProduct}
-            className="p-5 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+            className="p-4 sm:p-5 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
             style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
           >
+            <div className="sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pb-2" style={{ borderBottom: '1px solid var(--kk-border)' }}>
+              <div>
+                <h2 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Add New Item
+                </h2>
+                <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Fill name, pack size, price, and snap or upload a product photo.
+                </p>
+              </div>
+            </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
                 Item name
@@ -724,75 +775,80 @@ export function ShopkeeperPortal({
               </div>
             )}
 
-            {/* Product Photo: Camera capture OR Gallery upload */}
+            {/* Product Photo: Camera capture OR Gallery upload with explicit size guidance */}
             <div
-              className="sm:col-span-6 pt-3 mt-1 flex flex-wrap items-center justify-between gap-3"
+              className="sm:col-span-6 pt-3 mt-1 space-y-2.5"
               style={{ borderTop: '1px solid var(--kk-border)' }}
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <label
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--kk-primary)',
-                    color: 'var(--kk-primary-contrast)',
-                  }}
-                >
-                  <Camera size={14} />
-                  <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    onChange={(e) => void handleNewImageSelect(e)}
-                    className="sr-only"
-                  />
-                </label>
-
-                <label
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--kk-primary-soft)',
-                    color: 'var(--kk-primary)',
-                    border: '1px solid var(--kk-primary)',
-                  }}
-                >
-                  <ImagePlus size={14} />
-                  <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => void handleNewImageSelect(e)}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
-
-              {newPhotoUrl ? (
-                <div className="flex items-center gap-2">
-                  <img
-                    src={newPhotoUrl}
-                    alt="Uploaded product preview"
-                    className="w-14 h-11 rounded-xl object-cover"
-                    style={{ border: '1px solid var(--kk-border)' }}
-                  />
-                  <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-                    Ready to publish
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setNewPhotoUrl(null)}
-                    className="p-1 rounded-lg cursor-pointer"
-                    style={{ color: 'var(--kk-ink-subtle)' }}
-                    aria-label="Remove uploaded preview"
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--kk-primary)',
+                      color: 'var(--kk-primary-contrast)',
+                    }}
                   >
-                    <X size={14} />
-                  </button>
+                    <Camera size={14} />
+                    <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => void handleNewImageSelect(e)}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  <label
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--kk-primary-soft)',
+                      color: 'var(--kk-primary)',
+                      border: '1px solid var(--kk-primary)',
+                    }}
+                  >
+                    <ImagePlus size={14} />
+                    <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleNewImageSelect(e)}
+                      className="sr-only"
+                    />
+                  </label>
                 </div>
-              ) : (
-                <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                  Uploaded photo shows directly to customers.
-                </span>
-              )}
+
+                {newPhotoUrl ? (
+                  <div className="flex items-center gap-2">
+                    <img
+                      src={newPhotoUrl}
+                      alt="Uploaded product preview"
+                      className="w-14 h-11 rounded-xl object-cover"
+                      style={{ border: '1px solid var(--kk-border)' }}
+                    />
+                    <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
+                      Ready to publish
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setNewPhotoUrl(null)}
+                      className="p-1 rounded-lg cursor-pointer"
+                      style={{ color: 'var(--kk-ink-subtle)' }}
+                      aria-label="Remove uploaded preview"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    Shows immediately to customers.
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Larger photos are auto-resized cleanly.
+              </p>
             </div>
           </form>
 
@@ -983,60 +1039,117 @@ export function ShopkeeperPortal({
       )}
 
       {tab === 'cash' && (
-        <div
-          className="rounded-2xl overflow-hidden divide-y"
-          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-        >
-          {shopLedger.length === 0 ? (
-            <p className="p-8 text-center text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
-              No COD settlement records yet.
-            </p>
-          ) : (
-            shopLedger.map((entry) => (
-              <div
-                key={entry.id}
-                className="p-4 flex flex-wrap items-center justify-between gap-3"
-                style={{ borderColor: 'var(--kk-border)' }}
-              >
-                <div>
-                  <p className="text-sm font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
-                    <span dir="ltr">{entry.order_code}</span> · Collected{' '}
-                    <span dir="ltr">{formatINR(entry.cash_collected_inr)}</span>
+        <div className="space-y-4">
+          {/* Daily COD Cash Reconciliation Summary */}
+          <div
+            className="p-4 rounded-2xl space-y-3"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <div>
+              <h2 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Daily COD Reconciliation
+              </h2>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                Verify cash handed over by the rider before confirming each entry.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {[
+                { label: 'Total Collected', value: formatINR(codCollectedInr), sub: `${shopLedger.length} COD orders` },
+                { label: 'Rider Fees', value: formatINR(codRiderFeeInr), sub: 'Deducted automatically' },
+                { label: 'Payable to Shop', value: formatINR(codShopPayableInr), sub: 'Net shop share' },
+                {
+                  label: 'Handover Status',
+                  value: `${confirmedLedger.length} / ${shopLedger.length}`,
+                  sub: `${pendingLedger.length} pending`,
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="p-3 rounded-xl"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <p className="text-[11px] font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {item.label}
                   </p>
-                  <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Rider fee {formatINR(entry.rider_earning_inr)} · Payable to shop{' '}
-                    <span className="font-semibold">{formatINR(entry.shop_payable_inr)}</span> ·{' '}
-                    {entry.settlement_status}
+                  <p dir="ltr" className="text-base font-bold tabular-nums mt-0.5" style={{ color: 'var(--kk-ink)' }}>
+                    {item.value}
+                  </p>
+                  <p className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    {item.sub}
                   </p>
                 </div>
-                {entry.settlement_status === 'pending' && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleAction(
-                          () => settleLedgerEntry(entry.id, 'confirmed'),
-                          `Settlement confirmed for ${entry.order_code}.`
-                        )
-                      }
-                      className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-                    >
-                      Confirm Handover
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleAction(() => settleLedgerEntry(entry.id, 'disputed'))}
-                      className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                      style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
-                    >
-                      Dispute
-                    </button>
+              ))}
+            </div>
+          </div>
+
+          <div
+            className="rounded-2xl overflow-hidden divide-y"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            {shopLedger.length === 0 ? (
+              <p className="p-8 text-center text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
+                No COD settlement records yet.
+              </p>
+            ) : (
+              shopLedger.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="p-4 flex flex-wrap items-center justify-between gap-3"
+                  style={{ borderColor: 'var(--kk-border)' }}
+                >
+                  <div>
+                    <p className="text-sm font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                      <span dir="ltr">{entry.order_code}</span> · Collected{' '}
+                      <span dir="ltr">{formatINR(entry.cash_collected_inr)}</span>
+                    </p>
+                    <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Rider fee {formatINR(entry.rider_earning_inr)} · Payable to shop{' '}
+                      <span className="font-semibold">{formatINR(entry.shop_payable_inr)}</span> ·{' '}
+                      <span
+                        className="font-semibold capitalize"
+                        style={{
+                          color:
+                            entry.settlement_status === 'confirmed'
+                              ? 'var(--kk-status-green)'
+                              : entry.settlement_status === 'disputed'
+                                ? 'var(--kk-status-red)'
+                                : 'var(--kk-status-amber)',
+                        }}
+                      >
+                        {entry.settlement_status}
+                      </span>
+                    </p>
                   </div>
-                )}
-              </div>
-            ))
-          )}
+                  {entry.settlement_status === 'pending' && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleAction(
+                            () => settleLedgerEntry(entry.id, 'confirmed'),
+                            `Settlement confirmed for ${entry.order_code}.`
+                          )
+                        }
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                      >
+                        Confirm Handover
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAction(() => settleLedgerEntry(entry.id, 'disputed'))}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                      >
+                        Dispute
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 
@@ -1413,6 +1526,9 @@ export function ShopkeeperPortal({
                     </label>
                   </div>
                 </div>
+                <p className="text-[11px] -mt-2" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Auto-resized cleanly.
+                </p>
 
                 {/* Price, MRP, Unit, Category */}
                 <div className="grid grid-cols-2 gap-3">

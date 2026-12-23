@@ -542,7 +542,6 @@ export function createSeedState(): AppStatePayload {
       label: 'Teja (Admin Owner)',
       approved_by: '+919030197951',
       is_active: true,
-      login_code: '9963',
     },
     {
       phone_e164: '+919848022334',
@@ -552,7 +551,6 @@ export function createSeedState(): AppStatePayload {
       label: 'Sri Sai Fresh Mart Owner',
       approved_by: '+919030197951',
       is_active: true,
-      login_code: 'shop1',
     },
     {
       phone_e164: '+919848022336',
@@ -562,7 +560,6 @@ export function createSeedState(): AppStatePayload {
       label: 'Annapurna Kirana Owner',
       approved_by: '+919030197951',
       is_active: true,
-      login_code: 'shop2',
     },
     {
       phone_e164: '+919848033445',
@@ -572,7 +569,6 @@ export function createSeedState(): AppStatePayload {
       label: 'Ramesh K. (C1–C2 Rider)',
       approved_by: '+919030197951',
       is_active: true,
-      login_code: 'rider1',
     },
     {
       phone_e164: '+919848033446',
@@ -582,7 +578,6 @@ export function createSeedState(): AppStatePayload {
       label: 'Imran S. (C2–C3 Rider)',
       approved_by: '+919030197951',
       is_active: true,
-      login_code: 'rider2',
     },
   ];
 

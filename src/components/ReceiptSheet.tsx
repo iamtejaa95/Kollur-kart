@@ -20,6 +20,7 @@ interface ReceiptSheetProps {
   onClose: () => void;
   onConfirmUpi?: (orderId: string, upiApp?: UpiAppId) => Promise<void>;
   onUploadPaymentProof?: (orderId: string, screenshotUrl: string, upiApp?: UpiAppId) => Promise<void>;
+  onCancelOrder?: (orderId: string) => Promise<void>;
   onRateOrder: (orderId: string, stars: number, note: string) => Promise<void>;
 }
 
@@ -30,13 +31,15 @@ export function ReceiptSheet({
   onClose,
   onConfirmUpi,
   onUploadPaymentProof,
+  onCancelOrder,
   onRateOrder,
 }: ReceiptSheetProps) {
   const [stars, setStars] = useState(5);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [selectedApp, setSelectedApp] = useState<UpiAppId>(order?.upi_app || 'gpay');
-  const [confirmingPaid, setConfirmingPaid] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [uploadingProof, setUploadingProof] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
   const [previewProof, setPreviewProof] = useState(false);
@@ -58,6 +61,10 @@ export function ReceiptSheet({
   };
 
   const isCancelledOrRejected = ['auto_rejected', 'rejected', 'cancelled'].includes(order.status);
+  const isUpiPaidForRefund =
+    isUpiDoorMode(order.door_pay_mode) &&
+    (order.payment_status === 'paid' || Boolean(order.payment_screenshot_url));
+  const canCancel = !isCancelledOrRejected && order.status !== 'delivered' && Boolean(onCancelOrder);
   const shopPhone = shop?.owner_phone?.trim() || '';
   const shopDialHref = shopPhone ? `tel:${shopPhone.replace(/[^\d+]/g, '')}` : '';
   const slotLabel =
@@ -181,8 +188,9 @@ export function ReceiptSheet({
               <div className="flex items-start gap-2">
                 <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
                 <p className="font-semibold leading-relaxed">
-                  Order cancelled. Money will be refunded within 24 hours
-                  {shopPhone ? `, or contact ${shopPhone}.` : '.'}
+                  {isUpiPaidForRefund
+                    ? `Order cancelled. Refund will be done in 24 hrs${shopPhone ? `, or contact ${shopPhone}.` : '.'}`
+                    : `Order cancelled. No online payment was charged${shopPhone ? `. Contact ${shopPhone} for help.` : '.'}`}
                 </p>
               </div>
               {shopDialHref && (
@@ -309,7 +317,7 @@ export function ReceiptSheet({
                         );
                       })}
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <a
                         href={primaryUrl}
                         className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl font-bold inline-flex items-center justify-center gap-1.5"
@@ -318,29 +326,9 @@ export function ReceiptSheet({
                         <span>Open {appMeta.label}</span>
                         <ExternalLink size={13} />
                       </a>
-                      {onConfirmUpi && (
-                        <button
-                          type="button"
-                          disabled={confirmingPaid}
-                          onClick={async () => {
-                            playClickTick();
-                            setConfirmingPaid(true);
-                            try {
-                              await onConfirmUpi(order.id, selectedApp);
-                            } finally {
-                              setConfirmingPaid(false);
-                            }
-                          }}
-                          className="min-h-[42px] px-3.5 py-2 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
-                          style={{
-                            backgroundColor: 'var(--kk-primary-soft)',
-                            color: 'var(--kk-primary)',
-                            border: '1px solid var(--kk-primary)',
-                          }}
-                        >
-                          {confirmingPaid ? 'Saving...' : 'I Have Paid'}
-                        </button>
-                      )}
+                      <span className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Verified by shop or webhook
+                      </span>
                     </div>
                     {onUploadPaymentProof && (
                       <div
@@ -566,6 +554,69 @@ export function ReceiptSheet({
                     {saving ? 'Saving...' : 'Submit rating'}
                   </button>
                 </div>
+              )}
+            </div>
+          )}
+          {/* Customer Cancel Order Button (available anytime before delivery) */}
+          {canCancel && onCancelOrder && (
+            <div className="pt-2">
+              {confirmCancel ? (
+                <div
+                  className="p-3 rounded-2xl flex flex-wrap items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: 'var(--kk-status-red-soft)',
+                    border: '1px solid rgba(185, 28, 28, 0.2)',
+                  }}
+                >
+                  <span className="text-xs font-semibold" style={{ color: 'var(--kk-status-red)' }}>
+                    Cancel this order?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={cancelling}
+                      onClick={async () => {
+                        playClickTick();
+                        setCancelling(true);
+                        try {
+                          await onCancelOrder(order.id);
+                          setConfirmCancel(false);
+                        } finally {
+                          setCancelling(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--kk-status-red)', color: '#FFFFFF' }}
+                    >
+                      {cancelling ? 'Cancelling...' : 'Yes, Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCancel(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-surface)', color: 'var(--kk-ink)' }}
+                    >
+                      Keep Order
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    setConfirmCancel(true);
+                  }}
+                  className="w-full py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--kk-status-red-soft)',
+                    color: 'var(--kk-status-red)',
+                    border: '1px solid rgba(185, 28, 28, 0.2)',
+                  }}
+                >
+                  <X size={14} aria-hidden="true" />
+                  <span>Cancel Order</span>
+                </button>
               )}
             </div>
           )}

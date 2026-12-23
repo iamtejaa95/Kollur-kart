@@ -385,131 +385,132 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Clean Owner Header */}
       <div
-        className="p-6 rounded-3xl flex flex-wrap items-center justify-between gap-4"
+        className="p-4 sm:p-5 rounded-2xl space-y-4"
         style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
       >
-        <div>
-          <p className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
-            {dict.portalAdmin} · Owner Operations
-          </p>
-          <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
-            Kollur Kart Control Center
-          </h1>
-          <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-            {state.shops.length} {state.shops.length === 1 ? 'shop' : 'shops'} · {state.orders.length}{' '}
-            {state.orders.length === 1 ? 'order' : 'orders'} · {totalAutoRejects}{' '}
-            {totalAutoRejects === 1 ? 'auto-reject' : 'auto-rejects'}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              void exec(
-                () =>
-                  adminUpdateConfig({
-                    post_trial_commission_enabled: !state.config.post_trial_commission_enabled,
-                  }),
-                'Commission toggle updated.'
-              )
-            }
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{
-              backgroundColor: state.config.post_trial_commission_enabled
-                ? 'var(--kk-accent-soft)'
-                : 'var(--kk-primary-soft)',
-              color: state.config.post_trial_commission_enabled ? 'var(--kk-accent-ink)' : 'var(--kk-primary)',
-              border: '1px solid var(--kk-border)',
-            }}
-          >
-            <ShieldCheck size={15} />
-            <span>
-              {state.config.post_trial_commission_enabled
-                ? `Post-trial fee: ON (${state.config.default_commission_pct}%)`
-                : '3-month free trial: ON (0% fee)'}
-            </span>
-          </button>
-
-          {!confirmClear ? (
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
+              {dict.portalAdmin} · Owner
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold mt-0.5" style={{ color: 'var(--kk-ink)' }}>
+              Kollur Kart Control Center
+            </h1>
+            <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+              {state.shops.length} {state.shops.length === 1 ? 'shop' : 'shops'} · {state.orders.length}{' '}
+              {state.orders.length === 1 ? 'order' : 'orders'} · {totalAutoRejects}{' '}
+              {totalAutoRejects === 1 ? 'auto-reject' : 'auto-rejects'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setConfirmClear(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              onClick={() =>
+                void exec(
+                  () =>
+                    adminUpdateConfig({
+                      post_trial_commission_enabled: !state.config.post_trial_commission_enabled,
+                    }),
+                  'Commission toggle updated.'
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
               style={{
-                backgroundColor: 'var(--kk-status-red-soft)',
-                color: 'var(--kk-status-red)',
-                border: '1px solid var(--kk-border)',
+                backgroundColor: state.config.post_trial_commission_enabled
+                  ? 'var(--kk-accent-soft)'
+                  : 'var(--kk-primary-soft)',
+                color: state.config.post_trial_commission_enabled ? 'var(--kk-accent-ink)' : 'var(--kk-primary)',
               }}
             >
-              <Trash2 size={14} />
-              <span>Clear All Orders</span>
+              <ShieldCheck size={14} />
+              <span>
+                {state.config.post_trial_commission_enabled
+                  ? `Fee ON (${state.config.default_commission_pct}%)`
+                  : 'Free Trial (0%)'}
+              </span>
             </button>
-          ) : (
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmClear(false);
-                  void exec(() => adminClearDemoData(), 'All orders and ledger entries cleared.');
-                }}
-                className="px-3 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-status-red)', color: 'var(--kk-primary-contrast)' }}
-              >
-                Confirm Clear
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClear(false)}
-                className="px-3 py-2.5 rounded-xl text-xs font-medium cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
 
-      {onPreviewPortal && (
-        <div
-          className="p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2"
-          style={{ backgroundColor: 'var(--kk-primary-soft)', border: '1px solid var(--kk-primary)' }}
-        >
-          <span className="text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
-            Inspect any portal without rebuilding:
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {(['customer', 'shop', 'delivery'] as PortalRole[]).map((role) => (
+            {!confirmClear ? (
               <button
-                key={role}
                 type="button"
-                onClick={() => {
-                  playClickTick();
-                  onPreviewPortal(role);
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--kk-status-red-soft)',
+                  color: 'var(--kk-status-red)',
                 }}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-surface)', color: 'var(--kk-primary)' }}
               >
-                Preview {role === 'customer' ? 'Customer' : role === 'shop' ? 'Shopkeeper' : 'Rider'}
+                <Trash2 size={13} />
+                <span>Clear Orders</span>
               </button>
-            ))}
+            ) : (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    void exec(() => adminClearDemoData(), 'All orders and ledger entries cleared.');
+                  }}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-status-red)', color: 'var(--kk-primary-contrast)' }}
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-3 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </div>
-      )}
 
-      {/* Admin Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5">
+        {onPreviewPortal && (
+          <div
+            className="pt-3 flex flex-wrap items-center justify-between gap-2"
+            style={{ borderTop: '1px solid var(--kk-border)' }}
+          >
+            <span className="text-xs font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+              Quick preview:
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {(['customer', 'shop', 'delivery'] as PortalRole[]).map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    onPreviewPortal(role);
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-canvas)', color: 'var(--kk-ink)', border: '1px solid var(--kk-border)' }}
+                >
+                  {role === 'customer' ? 'Customer' : role === 'shop' ? 'Shopkeeper' : 'Rider'}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Single-Row Scrollable Admin Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         {(
           [
-            { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
-            { id: 'pricing', label: 'Charges & Layout', icon: LayoutGrid },
-            { id: 'coupons', label: 'Coupons & Safety', icon: Tag },
-            { id: 'downloads', label: 'Downloads', icon: Download },
-            { id: 'app', label: 'App & Updates', icon: Wrench },
+            { id: 'dashboard', label: 'Overview', icon: BarChart3 },
             { id: 'shops', label: 'Shops & Staff', icon: ShieldCheck },
-            { id: 'milk', label: `Milk Subs (${activeMilkSubs})`, icon: Milk },
+            { id: 'pricing', label: 'Pricing & Layout', icon: LayoutGrid },
+            { id: 'coupons', label: 'Coupons & Safety', icon: Tag },
+            { id: 'milk', label: `Milk (${activeMilkSubs})`, icon: Milk },
+            { id: 'downloads', label: 'Exports', icon: Download },
+            { id: 'app', label: 'App & Security', icon: Wrench },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
           const active = adminTab === id;
@@ -521,7 +522,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                 playClickTick();
                 setAdminTab(id);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               style={{
                 backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
                 color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
@@ -1871,9 +1872,19 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-          Shops, Hours &amp; SLA Miss Monitoring
-        </h2>
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Shops, Hours &amp; UPI
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+              Add shops, set daily open/close times, and configure direct UPI payee IDs.
+            </p>
+          </div>
+          <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+            {state.shops.length} total
+          </span>
+        </div>
         <form
           onSubmit={handleAddShop}
           className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"

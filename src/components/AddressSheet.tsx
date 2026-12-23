@@ -183,7 +183,7 @@ export function AddressSheet({
                   className="block text-xs font-medium mb-1.5"
                   style={{ color: 'var(--kk-ink-muted)' }}
                 >
-                  Block (1–118)
+                  1. Block (1–118)
                 </label>
                 <SearchableNumberPicker
                   id="sheet-block"
@@ -206,7 +206,7 @@ export function AddressSheet({
                   className="block text-xs font-medium mb-1.5"
                   style={{ color: 'var(--kk-ink-muted)' }}
                 >
-                  Floor
+                  2. Floor
                 </label>
                 <SearchableNumberPicker
                   id="sheet-floor"
@@ -229,7 +229,7 @@ export function AddressSheet({
                   className="block text-xs font-medium mb-1.5"
                   style={{ color: 'var(--kk-ink-muted)' }}
                 >
-                  Door no.
+                  3. Door no.
                 </label>
                 <SearchableNumberPicker
                   id="sheet-door"
@@ -237,7 +237,7 @@ export function AddressSheet({
                   value={door}
                   options={doorOptions}
                   placeholder="Door"
-                  searchPlaceholder="e.g. 102"
+                  searchPlaceholder={floor === 'Ground' ? 'e.g. G02' : `e.g. ${floor}02`}
                   disabled={!inside}
                   allowCustomValue
                   customPrefix="Door "
@@ -247,6 +247,21 @@ export function AddressSheet({
                   }}
                 />
               </div>
+            </div>
+
+            <div
+              className="px-3.5 py-2.5 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2"
+              style={{
+                backgroundColor: 'var(--kk-canvas)',
+                border: '1px solid var(--kk-border)',
+                color: 'var(--kk-ink-muted)',
+              }}
+            >
+              <span>Delivery address:</span>
+              <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                C{complex} · {block} · {floor === 'Ground' ? 'Ground Floor' : `Floor ${floor}`}
+                {door.trim() ? ` · Door ${door.trim()}` : ' · Select door'}
+              </span>
             </div>
 
             <label

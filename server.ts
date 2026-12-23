@@ -33,6 +33,7 @@ import {
   clampSubscriptionMonths,
 } from './src/lib/subscriptions.ts';
 import {
+  isUpiDoorMode,
   isValidUpiId,
   matchUpiNotificationToOrder,
   normalizeDoorPayMode,
@@ -65,7 +66,9 @@ const DB_FILE = path.resolve(process.cwd(), '.kolluru-db.json');
 const ADMIN_SECRET_FILE = path.resolve(process.cwd(), '.kolluru-admin-secret.json');
 const SESSION_SECRET_FILE = path.resolve(process.cwd(), '.kolluru-session-secret.json');
 const PROFILES_FILE = path.resolve(process.cwd(), '.kolluru-profiles.json');
-const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+const REFRESH_TOKENS_FILE = path.resolve(process.cwd(), '.kolluru-refresh-tokens.json');
+const SESSION_TTL_MS = 24 * 3600 * 1000; // 24h access token
+const REFRESH_TTL_MS = 90 * 24 * 3600 * 1000; // 90-day rotating refresh token
 
 function loadOrCreateSessionSecret(): string {
   const fromEnv = (process.env.SESSION_SECRET || '').trim();
@@ -256,6 +259,100 @@ function extractVerifiedSession(req: Request): { phone_e164: string; role: Porta
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   return token ? verifySessionToken(token) : null;
+}
+
+interface RefreshTokenRecord {
+  phone_e164: string;
+  role: PortalRole;
+  expires_at: number;
+  created_at: string;
+}
+
+function hashRefreshToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function loadRefreshTokens(): Record<string, RefreshTokenRecord> {
+  try {
+    if (fs.existsSync(REFRESH_TOKENS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(REFRESH_TOKENS_FILE, 'utf-8')) as Record<
+        string,
+        RefreshTokenRecord
+      >;
+      if (parsed && typeof parsed === 'object') {
+        const now = Date.now();
+        const active: Record<string, RefreshTokenRecord> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v.expires_at === 'number' && v.expires_at > now) {
+            active[k] = v;
+          }
+        }
+        return active;
+      }
+    }
+  } catch {
+    // Ignore corrupt file
+  }
+  return {};
+}
+
+function saveRefreshTokens(tokens: Record<string, RefreshTokenRecord>): void {
+  try {
+    fs.writeFileSync(REFRESH_TOKENS_FILE, JSON.stringify(tokens, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+  } catch {
+    // Safe fallback if read-only fs
+  }
+}
+
+const refreshTokens: Record<string, RefreshTokenRecord> = loadRefreshTokens();
+
+function issueRefreshToken(phone_e164: string, role: PortalRole): { refresh_token: string; refresh_expires_at: number } {
+  const raw = crypto.randomBytes(32).toString('base64url');
+  const hash = hashRefreshToken(raw);
+  const expiresAt = Date.now() + REFRESH_TTL_MS;
+  refreshTokens[hash] = {
+    phone_e164: normalizePhone(phone_e164),
+    role,
+    expires_at: expiresAt,
+    created_at: new Date().toISOString(),
+  };
+  saveRefreshTokens(refreshTokens);
+  return { refresh_token: raw, refresh_expires_at: expiresAt };
+}
+
+function consumeAndRotateRefreshToken(
+  rawToken: string
+): { phone_e164: string; role: PortalRole; refresh_token: string; refresh_expires_at: number } | null {
+  if (!rawToken || rawToken.length < 24) return null;
+  const oldHash = hashRefreshToken(rawToken);
+  const record = refreshTokens[oldHash];
+  if (!record || Date.now() > record.expires_at) {
+    if (record) {
+      delete refreshTokens[oldHash];
+      saveRefreshTokens(refreshTokens);
+    }
+    return null;
+  }
+  delete refreshTokens[oldHash];
+  const next = issueRefreshToken(record.phone_e164, record.role);
+  return {
+    phone_e164: record.phone_e164,
+    role: record.role,
+    refresh_token: next.refresh_token,
+    refresh_expires_at: next.refresh_expires_at,
+  };
+}
+
+function revokeRefreshToken(rawToken: string): void {
+  if (!rawToken) return;
+  const hash = hashRefreshToken(rawToken);
+  if (refreshTokens[hash]) {
+    delete refreshTokens[hash];
+    saveRefreshTokens(refreshTokens);
+  }
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
@@ -512,10 +609,18 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '6mb' }));
 
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', (req, res) => {
     runAutoRejectSweep();
     db.server_time = new Date().toISOString();
-    res.json(db);
+    const isAdmin = extractVerifiedSession(req)?.role === 'admin';
+    if (isAdmin) {
+      res.json(db);
+      return;
+    }
+    res.json({
+      ...db,
+      staff_allowlist: db.staff_allowlist.map(({ login_code: _hidden, ...rest }) => rest),
+    });
   });
 
   // Dispatched OTP cache for strict verification (expires after 10 minutes)
@@ -620,6 +725,7 @@ async function startServer() {
       return;
     }
     const token = signSessionToken(resolved.phone, 'admin');
+    const refresh = issueRefreshToken(resolved.phone, 'admin');
     res.json({
       status: 'authenticated',
       phone_e164: resolved.phone,
@@ -628,6 +734,8 @@ async function startServer() {
       rider_id: null,
       label: resolved.allow.label,
       token,
+      refresh_token: refresh.refresh_token,
+      refresh_expires_at: refresh.refresh_expires_at,
       using_env_code: getEnvAdminCode().length > 0,
       profile: userProfiles[resolved.phone] ?? null,
     });
@@ -685,6 +793,7 @@ async function startServer() {
       }
       delete pendingOtps[phone];
       const token = signSessionToken(phone, 'admin');
+      const refresh = issueRefreshToken(phone, 'admin');
       res.json({
         status: 'authenticated',
         phone_e164: phone,
@@ -693,6 +802,8 @@ async function startServer() {
         rider_id: null,
         label: allow.label,
         token,
+        refresh_token: refresh.refresh_token,
+        refresh_expires_at: refresh.refresh_expires_at,
         using_env_code: getEnvAdminCode().length > 0,
         profile: userProfiles[phone] ?? null,
       });
@@ -702,6 +813,7 @@ async function startServer() {
     delete pendingOtps[phone];
     const role: PortalRole = allow ? allow.role : 'customer';
     const token = signSessionToken(phone, role);
+    const refresh = issueRefreshToken(phone, role);
     const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: allow?.label ?? 'Verified Resident' });
     res.json({
       status: 'authenticated',
@@ -711,8 +823,55 @@ async function startServer() {
       rider_id: allow?.rider_id ?? null,
       label: allow?.label ?? savedProfile?.full_name ?? 'Verified Resident',
       token,
+      refresh_token: refresh.refresh_token,
+      refresh_expires_at: refresh.refresh_expires_at,
       profile: savedProfile,
     });
+  });
+
+  // Rotate a 90-day refresh token silently so residents stay logged in for months
+  app.post('/api/auth/refresh', (req, res) => {
+    const rawRefresh = String(req.body?.refresh_token ?? '').trim();
+    const rotated = consumeAndRotateRefreshToken(rawRefresh);
+    if (!rotated) {
+      res.status(401).json({ error: 'Session expired. Please sign in again via WhatsApp.' });
+      return;
+    }
+    const phone = normalizePhone(rotated.phone_e164);
+    const allow = db.staff_allowlist.find(
+      (entry) => normalizePhone(entry.phone_e164) === phone && entry.is_active
+    );
+    const effectiveRole: PortalRole = allow
+      ? allow.role
+      : rotated.role === 'admin'
+        ? 'customer'
+        : rotated.role;
+    if (rotated.role === 'admin' && effectiveRole !== 'admin') {
+      revokeRefreshToken(rotated.refresh_token);
+      res.status(401).json({ error: 'Admin access revoked.' });
+      return;
+    }
+    const accessToken = signSessionToken(phone, effectiveRole);
+    const savedProfile = userProfiles[phone] ?? null;
+    res.json({
+      status: 'authenticated',
+      phone_e164: phone,
+      role: effectiveRole,
+      shop_id: allow?.shop_id ?? null,
+      rider_id: allow?.rider_id ?? null,
+      label: allow?.label ?? savedProfile?.full_name ?? 'Verified Resident',
+      token: accessToken,
+      refresh_token: rotated.refresh_token,
+      refresh_expires_at: rotated.refresh_expires_at,
+      profile: savedProfile,
+    });
+  });
+
+  // Revoke refresh token on explicit sign-out
+  app.post('/api/auth/logout', (req, res) => {
+    const rawRefresh = String(req.body?.refresh_token ?? '').trim();
+    if (rawRefresh) revokeRefreshToken(rawRefresh);
+    res.json({ ok: true });
   });
 
   // Restore saved signed-in session silently without prompting for OTP again
@@ -795,6 +954,7 @@ async function startServer() {
     delete pendingOtps[phone];
     saveAdminSecretCode(newCode);
     const token = signSessionToken(phone, 'admin');
+    const refresh = issueRefreshToken(phone, 'admin');
     res.status(201).json({
       status: 'authenticated',
       phone_e164: phone,
@@ -803,6 +963,8 @@ async function startServer() {
       rider_id: null,
       label: allow.label,
       token,
+      refresh_token: refresh.refresh_token,
+      refresh_expires_at: refresh.refresh_expires_at,
       using_env_code: false,
       profile: userProfiles[phone] ?? null,
     });
@@ -1021,7 +1183,63 @@ async function startServer() {
 
     const nextStatus = req.body?.status as OrderStatus;
     const suppliedPin = String(req.body?.delivery_pin ?? '').trim();
-    const isAdminBypass = extractVerifiedSession(req)?.role === 'admin' && req.body?.admin_override === true;
+    const verifiedSession = extractVerifiedSession(req);
+    const isAdmin = verifiedSession?.role === 'admin';
+    const isAdminBypass = isAdmin && req.body?.admin_override === true;
+
+    const allowedStatuses: OrderStatus[] = [
+      'placed',
+      'accepted',
+      'packing',
+      'ready_for_pickup',
+      'out_for_delivery',
+      'delivered',
+      'auto_rejected',
+      'rejected',
+      'cancelled',
+    ];
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid order status.' });
+      return;
+    }
+
+    const terminalStatuses: OrderStatus[] = ['delivered', 'cancelled', 'rejected', 'auto_rejected'];
+    if (terminalStatuses.includes(order.status) && !isAdminBypass) {
+      res.status(409).json({ error: `Order is already ${order.status.replace(/_/g, ' ')}.` });
+      return;
+    }
+
+    // Strict server-side transition & ownership check
+    const staffEntry = verifiedSession
+      ? db.staff_allowlist.find(
+          (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
+        )
+      : null;
+    const isOwningShop = verifiedSession?.role === 'shop' && staffEntry?.shop_id === order.shop_id;
+    const isAssignedOrActiveRider = verifiedSession?.role === 'delivery';
+    const isOwningCustomer =
+      verifiedSession?.role === 'customer' &&
+      normalizePhone(verifiedSession.phone_e164) === normalizePhone(order.customer_phone);
+
+    if (nextStatus === 'cancelled') {
+      if (!isAdmin && !isOwningCustomer && !isOwningShop) {
+        res.status(403).json({ error: 'Sign in as the order owner or shopkeeper to cancel this order.' });
+        return;
+      }
+    } else if (['accepted', 'packing', 'ready_for_pickup', 'rejected'].includes(nextStatus)) {
+      if (!isAdmin && !isOwningShop) {
+        res.status(403).json({ error: 'Only the shopkeeper or admin can update shop preparation status.' });
+        return;
+      }
+    } else if (['out_for_delivery', 'delivered'].includes(nextStatus)) {
+      if (!isAdmin && !isAssignedOrActiveRider && !isOwningShop) {
+        res.status(403).json({ error: 'Only the delivery rider, shopkeeper, or admin can update delivery status.' });
+        return;
+      }
+    } else if (!isAdminBypass) {
+      res.status(403).json({ error: 'Status transition not allowed.' });
+      return;
+    }
 
     if (nextStatus === 'delivered' && order.delivery_pin && !isAdminBypass) {
       if (!suppliedPin) {
@@ -1034,7 +1252,11 @@ async function startServer() {
       }
     }
 
-    const note = String(req.body?.note || `Status updated to ${nextStatus}.`);
+    const defaultNote =
+      nextStatus === 'cancelled' && isOwningCustomer
+        ? 'Cancelled by customer.'
+        : `Status updated to ${nextStatus}.`;
+    const note = String(req.body?.note || defaultNote).slice(0, 200);
     order.status = nextStatus;
     order.events.push({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1134,30 +1356,75 @@ async function startServer() {
     res.json({ order });
   });
 
-  // Ephemeral UPI Payment Notification Auto-Confirm Webhook
-  // Processes incoming GPay/PhonePe/Paytm/FamPay payment alerts strictly in memory ONLY for order confirmation.
-  // Raw notification text, sender names, and alert history are NEVER persisted anywhere.
+  // Server-verified Payment Webhook (HMAC/shared secret via UPI_WEBHOOK_SECRET or PAYMENT_WEBHOOK_SECRET,
+  // or authenticated Admin / owning Shopkeeper session). Customers cannot self-mark orders paid.
   app.post('/api/payments/upi-webhook', (req, res) => {
-    const webhookSecret = (process.env.UPI_WEBHOOK_SECRET || '').trim();
+    const webhookSecret = (process.env.UPI_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
     const headerSecret = String(req.headers['x-webhook-secret'] || '').trim();
     const verifiedSession = extractVerifiedSession(req);
 
     let authorized = false;
-    let isCustomerSelfAlert = false;
+    let viaSecret = false;
     if (webhookSecret && headerSecret) {
       const a = crypto.createHash('sha256').update(headerSecret).digest();
       const b = crypto.createHash('sha256').update(webhookSecret).digest();
       authorized = crypto.timingSafeEqual(a, b);
+      viaSecret = authorized;
     }
     if (!authorized && verifiedSession && (verifiedSession.role === 'admin' || verifiedSession.role === 'shop')) {
       authorized = true;
     }
-    if (!authorized && verifiedSession && verifiedSession.role === 'customer') {
-      authorized = true;
-      isCustomerSelfAlert = true;
-    }
     if (!authorized) {
-      res.status(403).json({ error: 'Unauthorized UPI confirmation webhook.' });
+      res.status(403).json({ error: 'Unauthorized payment verification webhook.' });
+      return;
+    }
+
+    // Structured payment gateway webhook support: { order_code, amount_inr, payment_ref, upi_app }
+    if (typeof req.body?.order_code === 'string' && typeof req.body?.amount_inr === 'number') {
+      const code = req.body.order_code.trim().toUpperCase();
+      const paidAmount = Math.round(req.body.amount_inr);
+      const targetOrder = db.orders.find(
+        (o) =>
+          o.order_code.toUpperCase() === code &&
+          isUpiDoorMode(o.door_pay_mode) &&
+          o.payment_status !== 'paid' &&
+          !['cancelled', 'rejected', 'auto_rejected'].includes(o.status)
+      );
+      if (!targetOrder) {
+        res.json({ matched: false, reason: 'order_not_found_or_closed' });
+        return;
+      }
+      if (paidAmount !== targetOrder.total_inr) {
+        res.status(400).json({ error: 'Webhook amount does not match server order total.' });
+        return;
+      }
+      const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
+      const appId: UpiAppId = validApps.includes(req.body?.upi_app)
+        ? req.body.upi_app
+        : targetOrder.upi_app || 'other';
+      const ref = typeof req.body?.payment_ref === 'string' ? req.body.payment_ref.trim().slice(0, 35) : '';
+      const paidAt = new Date().toISOString();
+      targetOrder.payment_status = 'paid';
+      targetOrder.payment_confirm_source = viaSecret ? 'shop_alert' : 'manual';
+      targetOrder.paid_at = paidAt;
+      targetOrder.upi_app = appId;
+      if (ref) targetOrder.payment_ref = ref;
+      targetOrder.events.push({
+        id: `ev-wh-${Date.now()}`,
+        order_id: targetOrder.id,
+        status: targetOrder.status,
+        note: `Server-verified payment webhook confirmed (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
+        created_at: paidAt,
+      });
+      saveDatabase(db);
+      res.json({
+        matched: true,
+        order_id: targetOrder.id,
+        order_code: targetOrder.order_code,
+        amount_inr: targetOrder.total_inr,
+        payment_status: 'paid',
+        payment_confirm_source: targetOrder.payment_confirm_source,
+      });
       return;
     }
 
@@ -1165,18 +1432,13 @@ async function startServer() {
     const rawTitle = String(req.body?.title ?? '');
     const pkg = String(req.body?.package_name ?? '');
     if (!rawText.trim() && !rawTitle.trim()) {
-      res.status(400).json({ error: 'Missing payment notification text.' });
+      res.status(400).json({ error: 'Missing payment webhook payload.' });
       return;
     }
 
-    const direction: 'credit' | 'debit' = isCustomerSelfAlert ? 'debit' : 'credit';
     const parsed = parseUpiPaymentNotification({ text: rawText, title: rawTitle, packageName: pkg });
-    if (direction === 'credit' && !parsed.isCreditAlert) {
+    if (!parsed.isCreditAlert) {
       res.json({ matched: false, reason: 'ignored_non_credit' });
-      return;
-    }
-    if (direction === 'debit' && !parsed.isDebitAlert) {
-      res.json({ matched: false, reason: 'ignored_non_debit' });
       return;
     }
 
@@ -1187,12 +1449,10 @@ async function startServer() {
       );
       if (allow?.shop_id) scopedShopId = allow.shop_id;
     }
-    const scopedCustomerId = isCustomerSelfAlert ? verifiedSession?.phone_e164 || null : null;
 
     const matched = matchUpiNotificationToOrder(db.orders, parsed, {
-      shopId: isCustomerSelfAlert ? null : scopedShopId,
-      customerId: scopedCustomerId,
-      direction,
+      shopId: scopedShopId,
+      direction: 'credit',
     });
     if (!matched) {
       res.json({
@@ -1205,7 +1465,7 @@ async function startServer() {
 
     const paidAt = new Date().toISOString();
     matched.payment_status = 'paid';
-    matched.payment_confirm_source = isCustomerSelfAlert ? 'customer_alert' : 'shop_alert';
+    matched.payment_confirm_source = 'shop_alert';
     matched.paid_at = paidAt;
     matched.upi_app = matched.upi_app || parsed.appDetected;
     if (parsed.paymentRef) {
@@ -1215,9 +1475,7 @@ async function startServer() {
       id: `ev-upi-${Date.now()}`,
       order_id: matched.id,
       status: matched.status,
-      note: isCustomerSelfAlert
-        ? `UPI payment auto-confirmed from customer phone alert (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}). Shopkeeper should double-check bank receipt.`
-        : `UPI payment confirmed via shop alert (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}).`,
+      note: `Server-verified UPI alert confirmed (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}).`,
       created_at: paidAt,
     });
     saveDatabase(db);
@@ -1263,11 +1521,31 @@ async function startServer() {
     res.json({ order });
   });
 
-  // Explicit UPI payment confirmation (Shopkeeper, Admin, or verified Customer on own pending UPI order)
+  // Explicit UPI payment confirmation (strictly Shopkeeper of that shop or Admin — never customer self-verify)
   app.post('/api/orders/:id/confirm-upi', (req, res) => {
+    const verifiedSession = extractVerifiedSession(req);
+    if (!verifiedSession || (verifiedSession.role !== 'admin' && verifiedSession.role !== 'shop')) {
+      res.status(403).json({
+        error: 'Only the shopkeeper or admin can mark UPI payment as received. Upload your payment screenshot instead.',
+      });
+      return;
+    }
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const staffEntry = verifiedSession
+      ? db.staff_allowlist.find(
+          (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
+        )
+      : null;
+    const isAdmin = verifiedSession?.role === 'admin';
+    const isOwningShop = verifiedSession?.role === 'shop' && staffEntry?.shop_id === order.shop_id;
+    if (!isAdmin && !isOwningShop) {
+      res.status(403).json({
+        error: 'Only the shopkeeper or admin can mark UPI payment as received. Upload your payment screenshot instead.',
+      });
       return;
     }
     const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
@@ -1284,7 +1562,7 @@ async function startServer() {
       id: `ev-paid-${Date.now()}`,
       order_id: order.id,
       status: order.status,
-      note: `UPI payment marked Paid (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
+      note: `UPI payment verified & marked Paid by ${isAdmin ? 'Admin' : 'Shopkeeper'} (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
       created_at: paidAt,
     });
     saveDatabase(db);

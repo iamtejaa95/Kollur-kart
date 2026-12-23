@@ -54,9 +54,14 @@ const OFFLINE_ADMIN_CODE_KEY = 'kk_offline_admin_code_v1';
 let inMemoryAuthToken: string | null = null;
 let inMemoryOfflineState: AppStatePayload | null = null;
 let inMemoryOfflineAdminCode: string | null = null;
+let onUnauthorizedRefresh: (() => Promise<string | null>) | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token;
+}
+
+export function setAuthRefreshHandler(handler: (() => Promise<string | null>) | null): void {
+  onUnauthorizedRefresh = handler;
 }
 
 function resolveApiUrl(url: string): string {
@@ -100,7 +105,7 @@ function loadOfflineState(): AppStatePayload {
               ? parsed.config.blocked_phones
               : [],
           };
-          // Ensure Teja admin entry with login_code 9963 always exists offline
+          // Keep admin allowlist entry without shipping hardcoded login codes in client bundle
           const hasAdmin = (parsed.staff_allowlist || []).some((e) => e.role === 'admin' && e.is_active);
           if (!hasAdmin) {
             parsed.staff_allowlist = [
@@ -112,7 +117,6 @@ function loadOfflineState(): AppStatePayload {
                 label: 'Teja (Admin Owner)',
                 approved_by: '+919030197951',
                 is_active: true,
-                login_code: '9963',
               },
               ...(parsed.staff_allowlist || []),
             ];
@@ -186,14 +190,6 @@ function resolveOfflineLogin(rawInput: string): {
     if (byCode) {
       return { phone: normalizePhone(byCode.phone_e164), allow: byCode, usedCode: true };
     }
-    if (lowered === '9963') {
-      const adminEntry = state.staff_allowlist.find((e) => e.is_active && e.role === 'admin') ?? null;
-      return {
-        phone: adminEntry ? normalizePhone(adminEntry.phone_e164) : '+919030197951',
-        allow: adminEntry,
-        usedCode: true,
-      };
-    }
   }
   const phone = normalizePhone(trimmed);
   const byPhone = state.staff_allowlist.find(
@@ -208,7 +204,7 @@ function isHttpBusinessError(err: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 500;
 }
 
-async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
@@ -220,6 +216,20 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     ...options,
     headers,
   });
+  if (
+    res.status === 401 &&
+    !retried &&
+    onUnauthorizedRefresh &&
+    !url.startsWith('/api/auth/refresh') &&
+    !url.startsWith('/api/auth/otp') &&
+    !url.startsWith('/api/auth/admin/')
+  ) {
+    const freshToken = await onUnauthorizedRefresh().catch(() => null);
+    if (freshToken) {
+      inMemoryAuthToken = freshToken;
+      return requestJson<T>(url, options, true);
+    }
+  }
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.toLowerCase().includes('application/json')) {
     const e = new Error(`Unexpected response from server (${res.status})`) as Error & { status?: number };
@@ -272,6 +282,8 @@ export type OtpLoginResponse =
       rider_id: string | null;
       label: string;
       token: string;
+      refresh_token?: string;
+      refresh_expires_at?: number;
       using_env_code?: boolean;
       profile?: SavedUserProfile | null;
     };
@@ -512,6 +524,30 @@ export function fetchCurrentSession(): Promise<CurrentSessionResponse> {
   return requestJson<CurrentSessionResponse>('/api/auth/me');
 }
 
+export function refreshSessionToken(
+  refreshToken: string
+): Promise<Extract<OtpLoginResponse, { status: 'authenticated' }>> {
+  return requestJson<Extract<OtpLoginResponse, { status: 'authenticated' }>>(
+    '/api/auth/refresh',
+    {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    },
+    true
+  );
+}
+
+export function logoutSession(refreshToken?: string | null): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    '/api/auth/logout',
+    {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken || '' }),
+    },
+    true
+  ).catch(() => ({ ok: true }));
+}
+
 export function saveMyProfile(payload: {
   full_name?: string;
   preferred_lang?: Language;
@@ -735,6 +771,10 @@ export function updateOrderStatus(
     saveOfflineState(state);
     return { order };
   });
+}
+
+export function cancelOrder(orderId: string, reason?: string): Promise<{ order: Order }> {
+  return updateOrderStatus(orderId, 'cancelled', reason || 'Cancelled by customer.');
 }
 
 export function rateOrder(orderId: string, stars: number, note?: string): Promise<{ order: Order }> {

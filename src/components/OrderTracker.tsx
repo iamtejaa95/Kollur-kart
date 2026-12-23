@@ -41,6 +41,7 @@ interface OrderTrackerProps {
   onOpenReceipt: (order: Order) => void;
   onConfirmUpi?: (orderId: string, upiApp?: UpiAppId) => Promise<void>;
   onUploadPaymentProof?: (orderId: string, screenshotUrl: string, upiApp?: UpiAppId) => Promise<void>;
+  onCancelOrder?: (orderId: string) => Promise<void>;
   onToggleMilkSubscription?: (id: string, status: 'active' | 'paused') => Promise<void>;
   onBrowseHome?: () => void;
 }
@@ -68,12 +69,14 @@ export function OrderTracker({
   onOpenReceipt,
   onConfirmUpi,
   onUploadPaymentProof,
+  onCancelOrder,
   onToggleMilkSubscription,
   onBrowseHome,
 }: OrderTrackerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedApps, setSelectedApps] = useState<Record<string, UpiAppId>>({});
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [uploadingProofId, setUploadingProofId] = useState<string | null>(null);
   const [proofError, setProofError] = useState<Record<string, string>>({});
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
@@ -168,6 +171,10 @@ export function OrderTracker({
             const remainingSec = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
             const isAutoRejected = ['auto_rejected', 'rejected', 'cancelled'].includes(order.status);
             const isDelivered = order.status === 'delivered';
+            const isUpiPaidForRefund =
+              isUpiDoorMode(order.door_pay_mode) &&
+              (order.payment_status === 'paid' || Boolean(order.payment_screenshot_url));
+            const canCancel = !isAutoRejected && !isDelivered && Boolean(onCancelOrder);
             const shopPhone = shop?.owner_phone?.trim() || '';
             const shopDialHref = shopPhone ? `tel:${shopPhone.replace(/[^\d+]/g, '')}` : '';
             const currentStepIdx = PROGRESS_STEPS.indexOf(
@@ -287,8 +294,9 @@ export function OrderTracker({
                   >
                     <p className="text-xs font-semibold leading-relaxed">
                       {order.status === 'auto_rejected' ? `${dict.autoRejectedNote} ` : ''}
-                      Money will be refunded within 24 hours
-                      {shopPhone ? `, or contact ${shopPhone}.` : '.'}
+                      {isUpiPaidForRefund
+                        ? `Refund will be done in 24 hrs${shopPhone ? `, or contact ${shopPhone}.` : '.'}`
+                        : `Order cancelled. No online payment was charged${shopPhone ? `. Contact ${shopPhone} for help.` : '.'}`}
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       {shopDialHref && (
@@ -432,29 +440,12 @@ export function OrderTracker({
                               <span>Pay via {appMeta.label}</span>
                               <ExternalLink size={13} />
                             </a>
-                            {onConfirmUpi && (
-                              <button
-                                type="button"
-                                disabled={confirmingId === order.id}
-                                onClick={async () => {
-                                  playClickTick();
-                                  setConfirmingId(order.id);
-                                  try {
-                                    await onConfirmUpi(order.id, activeApp);
-                                  } finally {
-                                    setConfirmingId(null);
-                                  }
-                                }}
-                                className="min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                style={{
-                                  backgroundColor: 'var(--kk-primary-soft)',
-                                  color: 'var(--kk-primary)',
-                                  border: '1px solid var(--kk-primary)',
-                                }}
-                              >
-                                {confirmingId === order.id ? 'Confirming...' : 'I Have Paid'}
-                              </button>
-                            )}
+                            <span
+                              className="text-[11px] font-medium px-2"
+                              style={{ color: 'var(--kk-ink-muted)' }}
+                            >
+                              Confirmed by shop or server webhook
+                            </span>
                           </div>
                           {onUploadPaymentProof && (
                             <div
@@ -617,6 +608,61 @@ export function OrderTracker({
                       </a>
                     )}
                   </div>
+
+                  {canCancel && onCancelOrder && (
+                    confirmCancelId === order.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={cancellingId === order.id}
+                          onClick={async () => {
+                            playClickTick();
+                            setCancellingId(order.id);
+                            try {
+                              await onCancelOrder(order.id);
+                              setConfirmCancelId(null);
+                            } finally {
+                              setCancellingId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--kk-status-red)',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          {cancellingId === order.id ? 'Cancelling...' : 'Yes, Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelId(null)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--kk-surface-muted)',
+                            color: 'var(--kk-ink)',
+                          }}
+                        >
+                          Keep
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setConfirmCancelId(order.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--kk-status-red-soft)',
+                          color: 'var(--kk-status-red)',
+                        }}
+                      >
+                        <X size={13} aria-hidden="true" />
+                        <span>Cancel Order</span>
+                      </button>
+                    )
+                  )}
 
                   {isDelivered && (
                     <button

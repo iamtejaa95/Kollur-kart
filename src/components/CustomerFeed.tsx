@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Heart,
   Map,
@@ -321,7 +321,18 @@ export function CustomerFeed({
   const focusedShopId = selectedShopId || cartShopId;
   const activeFocusedShop = focusedShopId ? shops.find((s) => s.id === focusedShopId) : undefined;
   const parsedFlat = parseFloorDoor(flatNo);
-  const doorOptions = useMemo(() => getDoorPickerOptions(parsedFlat.floor), [parsedFlat.floor]);
+  const [selectedFloor, setSelectedFloor] = useState<string>(() =>
+    KOLLURU_FLOORS.includes(parsedFlat.floor) ? parsedFlat.floor : 'Ground'
+  );
+  useEffect(() => {
+    if (flatNo.trim()) {
+      const next = parseFloorDoor(flatNo).floor;
+      if (KOLLURU_FLOORS.includes(next)) {
+        setSelectedFloor(next);
+      }
+    }
+  }, [flatNo]);
+  const doorOptions = useMemo(() => getDoorPickerOptions(selectedFloor), [selectedFloor]);
 
   const searchOutcome = smartSearchProducts(products, query, lang);
 
@@ -668,12 +679,17 @@ export function CustomerFeed({
               <SearchableNumberPicker
                 id="floor-select"
                 label="Floor"
-                value={KOLLURU_FLOORS.includes(parsedFlat.floor) ? parsedFlat.floor : 'Ground'}
+                value={selectedFloor}
                 options={FLOOR_PICKER_OPTIONS}
                 placeholder="Floor"
                 searchPlaceholder="Type 0–11..."
                 disabled={!isInsideKolluru2Bhk}
-                onChange={(val) => onAddressChange(blockTower, formatFloorDoor(val, parsedFlat.door))}
+                onChange={(val) => {
+                  setSelectedFloor(val);
+                  if (parsedFlat.door.trim()) {
+                    onAddressChange(blockTower, formatFloorDoor(val, parsedFlat.door));
+                  }
+                }}
               />
             </div>
 
@@ -687,11 +703,11 @@ export function CustomerFeed({
                 value={parsedFlat.door}
                 options={doorOptions}
                 placeholder="Door"
-                searchPlaceholder="e.g. 102"
+                searchPlaceholder={selectedFloor === 'Ground' ? 'e.g. G02' : `e.g. ${selectedFloor}02`}
                 disabled={!isInsideKolluru2Bhk}
                 allowCustomValue
                 customPrefix="Door "
-                onChange={(val) => onAddressChange(blockTower, formatFloorDoor(parsedFlat.floor, val))}
+                onChange={(val) => onAddressChange(blockTower, formatFloorDoor(selectedFloor, val))}
               />
             </div>
           </div>

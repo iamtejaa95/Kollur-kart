@@ -37,6 +37,8 @@ interface AuthSheetProps {
     rider_id: string | null;
     label: string;
     token: string;
+    refresh_token?: string;
+    refresh_expires_at?: number;
     profile?: SavedUserProfile | null;
   }) => void;
   onSignOut: () => void;
@@ -144,6 +146,8 @@ export function AuthSheet({
           rider_id: res.rider_id,
           label: res.label,
           token: res.token,
+          refresh_token: res.refresh_token,
+          refresh_expires_at: res.refresh_expires_at,
           profile: res.profile ?? null,
         });
         onClose();
@@ -176,6 +180,8 @@ export function AuthSheet({
         rider_id: res.rider_id,
         label: res.label,
         token: res.token,
+        refresh_token: res.refresh_token,
+        refresh_expires_at: res.refresh_expires_at,
         profile: res.profile ?? null,
       });
       onClose();
@@ -201,6 +207,8 @@ export function AuthSheet({
         rider_id: res.rider_id,
         label: res.label,
         token: res.token,
+        refresh_token: res.refresh_token,
+        refresh_expires_at: res.refresh_expires_at,
         profile: res.profile ?? null,
       });
       onClose();
@@ -320,6 +328,9 @@ export function AuthSheet({
                   <span>{savedAddressSummary}</span>
                 </p>
               )}
+              <p className="text-[11px] pt-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                Signed in for up to 90 days automatically — no repeat WhatsApp OTP needed.
+              </p>
             </div>
           ) : (
             <div className="space-y-3.5">

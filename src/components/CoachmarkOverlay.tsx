@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import { Globe } from 'lucide-react';
 import { IMAGES } from '../data/seed';
-import type { Dictionary } from '../lib/i18n';
+import { LANGUAGE_OPTIONS, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import type { Language } from '../types/schema';
 
 interface StepConfig {
   selector: string | null;
@@ -22,16 +24,23 @@ const STEP_CONFIGS: StepConfig[] = [
 
 interface CoachmarkOverlayProps {
   dict: Dictionary;
+  lang?: Language;
+  onSelectLanguage?: (lang: Language) => void;
   onFinish: () => void;
 }
 
 /**
- * Complete 9-step dimmed coachmark explaining the entire app:
- * homescreen, language, complex/block/door, search, categories, product cards,
- * map directory, cart & ₹299 free-delivery bar, transparent bill & door payment,
- * and live 3-minute order tracker. Every step asks for "OK" to continue.
+ * Language-first dimmed coachmark:
+ * 1) Asks the resident to choose their preferred language first (English / తెలుగు / हिन्दी / اردو).
+ * 2) Immediately explains the entire app step-by-step in that chosen language.
  */
-export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
+export function CoachmarkOverlay({
+  dict,
+  lang = 'en',
+  onSelectLanguage,
+  onFinish,
+}: CoachmarkOverlayProps) {
+  const [choosingLanguage, setChoosingLanguage] = useState(Boolean(onSelectLanguage));
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
@@ -40,6 +49,10 @@ export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
   const cfg = STEP_CONFIGS[step] || STEP_CONFIGS[0];
 
   useEffect(() => {
+    if (choosingLanguage) {
+      setRect(null);
+      return undefined;
+    }
     const selector = cfg.selector;
     const el = selector ? document.querySelector(selector) : null;
     if (el) {
@@ -64,7 +77,7 @@ export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
     }
     setRect(null);
     return undefined;
-  }, [cfg.selector, step]);
+  }, [cfg.selector, step, choosingLanguage]);
 
   const handleOk = () => {
     playClickTick();
@@ -74,6 +87,87 @@ export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
       setStep((s) => s + 1);
     }
   };
+
+  if (choosingLanguage && onSelectLanguage) {
+    return (
+      <div
+        className="fixed inset-0 z-[90] flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose your language"
+      >
+        <div
+          className="absolute inset-0 backdrop-blur-[2px]"
+          style={{ backgroundColor: 'rgba(17, 24, 22, 0.72)' }}
+        />
+        <div
+          className="relative z-10 w-full max-w-md p-6 kk-card-morph-in space-y-5"
+          style={{
+            borderRadius: 24,
+            backgroundColor: 'var(--kk-surface)',
+            border: '1px solid var(--kk-border)',
+            boxShadow: 'var(--kk-shadow)',
+          }}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--kk-primary)' }}>
+                <Globe size={14} aria-hidden="true" />
+                <span>Welcome · Kollur Kart</span>
+              </div>
+              <h3 className="text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Choose your language
+              </h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+                Pick your language and we&apos;ll guide you through the app in it.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onFinish}
+              className="text-xs font-medium underline underline-offset-4 cursor-pointer shrink-0"
+              style={{ color: 'var(--kk-ink-muted)' }}
+            >
+              {dict.coachSkip}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            {LANGUAGE_OPTIONS.map((opt) => {
+              const active = opt.code === lang;
+              return (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    onSelectLanguage(opt.code);
+                    setStep(0);
+                    setChoosingLanguage(false);
+                  }}
+                  className="p-3.5 rounded-2xl text-start cursor-pointer kk-morph-btn transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
+                    border: `1.5px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                  }}
+                >
+                  <span
+                    className="block text-base font-bold leading-tight"
+                    style={{ color: active ? 'var(--kk-primary)' : 'var(--kk-ink)' }}
+                  >
+                    {opt.nativeName}
+                  </span>
+                  <span className="block text-[11px] mt-1 font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {opt.code === 'en' ? 'English' : opt.code === 'te' ? 'Telugu' : opt.code === 'hi' ? 'Hindi' : 'Urdu'} · {opt.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -85,7 +179,7 @@ export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
       {/* Dimmed backdrop (keep spotlighted element crisp without blur) */}
       <div
         className={`absolute inset-0 transition-opacity duration-200 ${rect ? '' : 'backdrop-blur-[1px]'}`}
-        style={{ backgroundColor: rect ? 'transparent' : 'rgba(38, 25, 17, 0.78)' }}
+        style={{ backgroundColor: rect ? 'transparent' : 'rgba(17, 24, 22, 0.72)' }}
       />
 
       {rect && (
@@ -126,14 +220,30 @@ export function CoachmarkOverlay({ dict, onFinish }: CoachmarkOverlayProps) {
                 {step + 1} / {steps.length}
               </span>
             </span>
-            <button
-              type="button"
-              onClick={onFinish}
-              className="text-xs font-medium underline underline-offset-4 cursor-pointer"
-              style={{ color: 'var(--kk-ink-muted)' }}
-            >
-              {dict.coachSkip}
-            </button>
+            <div className="flex items-center gap-3">
+              {onSelectLanguage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    setChoosingLanguage(true);
+                  }}
+                  className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  style={{ color: 'var(--kk-primary)' }}
+                >
+                  <Globe size={12} aria-hidden="true" />
+                  <span>Language</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onFinish}
+                className="text-xs font-medium underline underline-offset-4 cursor-pointer"
+                style={{ color: 'var(--kk-ink-muted)' }}
+              >
+                {dict.coachSkip}
+              </button>
+            </div>
           </div>
 
           <div className="flex justify-center mb-3 kk-sticker-pop">

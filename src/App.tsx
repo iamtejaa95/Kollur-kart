@@ -7,13 +7,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
+  cancelOrder,
   confirmOrderUpiPayment,
   createMilkSubscription,
   fetchAppState,
   fetchCurrentSession,
+  logoutSession,
   placeOrderAtomic,
   rateOrder,
+  refreshSessionToken,
   saveMyProfile,
+  setAuthRefreshHandler,
   setAuthToken,
   updateMilkSubscription,
   uploadOrderPaymentProof,
@@ -81,7 +85,9 @@ interface SessionUser {
   shop_id: string | null;
   rider_id: string | null;
   label: string;
-  token?: string;
+  token?: string; // Held in memory only — never written to localStorage
+  refresh_token?: string;
+  refresh_expires_at?: number;
 }
 
 function readSeenTips(): Record<ContextTipKey, boolean> {
@@ -107,12 +113,12 @@ function readSavedSession(): SessionUser | null {
     const raw = localStorage.getItem(STORAGE_KEYS.session);
     if (raw) {
       const parsed = JSON.parse(raw) as SessionUser;
-      // Admin access is only auto-restored on the signed-in device that holds a verified token
-      if (parsed?.role === 'admin' && !parsed.token) return null;
+      if (parsed?.refresh_expires_at && Date.now() > parsed.refresh_expires_at) {
+        return null;
+      }
+      // Admin access requires a server-issued refresh token or verified in-memory token
+      if (parsed?.role === 'admin' && !parsed.refresh_token && !parsed.token) return null;
       if (parsed && typeof parsed.phone_e164 === 'string' && parsed.phone_e164.length >= 10) {
-        if (parsed.token) {
-          setAuthToken(parsed.token);
-        }
         return parsed;
       }
     }
@@ -267,7 +273,9 @@ export default function App() {
       localStorage.setItem(STORAGE_KEYS.myOrderIds, JSON.stringify(myOrderIds));
       localStorage.setItem(STORAGE_KEYS.seenTips, JSON.stringify(seenTips));
       if (session) {
-        localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(session));
+        // Persist only non-access refresh metadata; keep short-lived access token in memory
+        const { token: _memOnly, ...persisted } = session;
+        localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(persisted));
       } else {
         localStorage.removeItem(STORAGE_KEYS.session);
       }
@@ -302,38 +310,94 @@ export default function App() {
     }
   }, []);
 
-  // Verify saved session token once on boot and sync saved server profile
+  // Register automatic 90-day refresh token rotation handler for silent session renewal
+  const refreshTokenRef = useRef<string | null>(session?.refresh_token ?? null);
+  useEffect(() => {
+    refreshTokenRef.current = session?.refresh_token ?? null;
+  }, [session?.refresh_token]);
+
+  useEffect(() => {
+    const doSilentRefresh = async (): Promise<string | null> => {
+      const rt = refreshTokenRef.current;
+      if (!rt) return null;
+      const res = await refreshSessionToken(rt);
+      if (res.status !== 'authenticated') return null;
+      setAuthToken(res.token);
+      refreshTokenRef.current = res.refresh_token || null;
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              phone_e164: res.phone_e164,
+              role: res.role,
+              shop_id: res.shop_id,
+              rider_id: res.rider_id,
+              label: res.label,
+              token: res.token,
+              refresh_token: res.refresh_token,
+              refresh_expires_at: res.refresh_expires_at,
+            }
+          : null
+      );
+      setPortal(res.role);
+      applySavedProfile(res.profile);
+      return res.token;
+    };
+    setAuthRefreshHandler(doSilentRefresh);
+    return () => setAuthRefreshHandler(null);
+  }, [applySavedProfile]);
+
+  // Verify saved session token once on boot (rotates 90-day refresh token silently if needed)
   useEffect(() => {
     const saved = readSavedSession();
-    if (!saved?.token) return;
+    if (!saved) return;
     let active = true;
-    fetchCurrentSession()
-      .then((res) => {
-        if (!active) return;
-        setSession((prev) =>
-          prev
-            ? {
-                ...prev,
-                phone_e164: res.phone_e164,
-                role: res.role,
-                shop_id: res.shop_id,
-                rider_id: res.rider_id,
-                label: res.label,
-              }
-            : null
-        );
-        setPortal(res.role);
-        applySavedProfile(res.profile);
-      })
-      .catch((err) => {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('revoked')) {
-          setAuthToken(null);
-          setSession(null);
-          setPortal('customer');
-        }
-      });
+    const bootRestore = saved.refresh_token
+      ? refreshSessionToken(saved.refresh_token).then((res) => {
+          if (!active || res.status !== 'authenticated') return;
+          setAuthToken(res.token);
+          setSession({
+            phone_e164: res.phone_e164,
+            role: res.role,
+            shop_id: res.shop_id,
+            rider_id: res.rider_id,
+            label: res.label,
+            token: res.token,
+            refresh_token: res.refresh_token,
+            refresh_expires_at: res.refresh_expires_at,
+          });
+          setPortal(res.role);
+          applySavedProfile(res.profile);
+        })
+      : saved.token
+        ? fetchCurrentSession().then((res) => {
+            if (!active) return;
+            setSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phone_e164: res.phone_e164,
+                    role: res.role,
+                    shop_id: res.shop_id,
+                    rider_id: res.rider_id,
+                    label: res.label,
+                  }
+                : null
+            );
+            setPortal(res.role);
+            applySavedProfile(res.profile);
+          })
+        : Promise.resolve();
+
+    bootRestore.catch((err) => {
+      if (!active) return;
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('revoked')) {
+        setAuthToken(null);
+        setSession(null);
+        setPortal('customer');
+      }
+    });
     return () => {
       active = false;
     };
@@ -579,6 +643,11 @@ export default function App() {
     await refreshState();
   };
 
+  const handleCancelOrder = async (orderId: string) => {
+    await cancelOrder(orderId, 'Cancelled by customer.');
+    await refreshState();
+  };
+
   const handleSubscribeMilk = async (
     product: ShopProduct,
     qty: number,
@@ -761,6 +830,9 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    if (session?.refresh_token) {
+      void logoutSession(session.refresh_token);
+    }
     setAuthToken(null);
     setSession(null);
     setPortal('customer');
@@ -1162,6 +1234,7 @@ export default function App() {
               onOpenReceipt={(order) => setReceiptOrderId(order.id)}
               onConfirmUpi={handleConfirmUpiOrder}
               onUploadPaymentProof={handleUploadPaymentProof}
+              onCancelOrder={handleCancelOrder}
               onToggleMilkSubscription={async (id, status) => {
                 await updateMilkSubscription(id, { status });
                 await refreshState();
@@ -1288,6 +1361,7 @@ export default function App() {
           onClose={() => setReceiptOrderId(null)}
           onConfirmUpi={handleConfirmUpiOrder}
           onUploadPaymentProof={handleUploadPaymentProof}
+          onCancelOrder={handleCancelOrder}
           onRateOrder={handleRateOrder}
         />
       )}
@@ -1408,7 +1482,17 @@ export default function App() {
         showCoachmark &&
         portal === 'customer' &&
         mobileTab === 'catalog' && (
-          <CoachmarkOverlay dict={dict} onFinish={handleFinishCoachmark} />
+          <CoachmarkOverlay
+            dict={dict}
+            lang={lang}
+            onSelectLanguage={(nextLang) => {
+              setLang(nextLang);
+              if (session?.token) {
+                void saveMyProfile({ preferred_lang: nextLang }).catch(() => {});
+              }
+            }}
+            onFinish={handleFinishCoachmark}
+          />
         )}
 
       {/* Contextual First-Time Spotlight for Map, Product, Cart, and Orders */}
