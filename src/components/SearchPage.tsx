@@ -673,7 +673,7 @@ export function SearchPage({
                       className="absolute inset-0"
                       style={{
                         background:
-                          'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 30%, rgba(17, 24, 22, 0.78) 100%)',
+                          'linear-gradient(180deg, rgba(36, 23, 16, 0.04) 30%, rgba(28, 17, 11, 0.80) 100%)',
                       }}
                     />
                     <div className="absolute inset-x-2 bottom-2 text-start">
@@ -863,7 +863,7 @@ export function SearchPage({
                       className="absolute inset-0"
                       style={{
                         background:
-                          'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 30%, rgba(17, 24, 22, 0.78) 100%)',
+                          'linear-gradient(180deg, rgba(36, 23, 16, 0.04) 30%, rgba(28, 17, 11, 0.80) 100%)',
                       }}
                     />
                     <div className="absolute inset-x-2 bottom-2 text-start">

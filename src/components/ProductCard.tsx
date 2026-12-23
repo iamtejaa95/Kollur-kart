@@ -91,14 +91,15 @@ export function ProductCard({
             }}
             aria-label={isFavorite ? `Remove ${title} from saved list` : `Save ${title} to grocery list`}
             aria-pressed={isFavorite}
-            className="absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-90"
+            className="absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-90 backdrop-blur-md"
             style={{
-              backgroundColor: 'rgba(255,255,255,0.92)',
-              color: isFavorite ? '#B91C1C' : '#4A5550',
-              boxShadow: '0 2px 8px rgba(17,24,22,0.16)',
+              backgroundColor: 'var(--kk-glass-dock)',
+              color: isFavorite ? 'var(--kk-status-red)' : 'var(--kk-ink-muted)',
+              border: '1px solid var(--kk-border)',
+              boxShadow: '0 2px 8px rgba(46, 29, 17, 0.14)',
             }}
           >
-            <Heart size={14} fill={isFavorite ? '#B91C1C' : 'none'} aria-hidden="true" />
+            <Heart size={14} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
           </button>
         )}
       </div>

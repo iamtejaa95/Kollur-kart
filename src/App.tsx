@@ -8,6 +8,7 @@ import { Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
   cancelOrder,
+  checkServerHealth,
   confirmOrderUpiPayment,
   createMilkSubscription,
   fetchAppState,
@@ -39,9 +40,11 @@ import { CoachmarkOverlay, ContextualSpotlight } from './components/CoachmarkOve
 import { ColdStartLoader } from './components/ColdStartLoader';
 import { ComplexMapPage } from './components/ComplexMapPage';
 import { CustomerFeed } from './components/CustomerFeed';
+import { FeedSkeleton } from './components/FeedSkeleton';
 import { KolluruLogo } from './components/KolluruLogo';
 import { LanguageMorph } from './components/LanguageMorph';
 import { MobileBottomNav, type MobileNavTab } from './components/MobileBottomNav';
+import { NoInternetGate } from './components/NoInternetGate';
 import { OrderTracker } from './components/OrderTracker';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { PullToRefresh } from './components/PullToRefresh';
@@ -50,6 +53,12 @@ import { RiderPortal } from './components/RiderPortal';
 import { SearchPage } from './components/SearchPage';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
 import { UpdateBanner } from './components/UpdateBanner';
+import { useFirebase } from './components/FirebaseProvider';
+import {
+  savePrivateProfileToFirestore,
+  syncOrderCreatedToFirestore,
+  syncOrderStatusToFirestore,
+} from './lib/firebase';
 import type {
   AppStatePayload,
   CartEntry,
@@ -63,32 +72,16 @@ import type {
   UpiAppId,
 } from './types/schema';
 
-const STORAGE_KEYS = {
-  lang: 'kk_lang_v1',
-  complex: 'kk_complex_v1',
-  block: 'kk_block_v1',
-  flat: 'kk_flat_v1',
-  inside2bhk: 'kk_inside_2bhk_v1',
-  addressSaved: 'kk_address_saved_v1',
-  cart: 'kk_cart_v1',
-  myOrderIds: 'kk_my_orders_v1',
-  session: 'kk_session_v1',
-  onboarding: 'kk_has_seen_onboarding_v1',
-  seenTips: 'kk_seen_tips_v1',
-};
+import {
+  STORAGE_KEYS,
+  hydrateSessionFromNativeStore,
+  readSavedSessionSync,
+  writePersistentValue,
+  type PersistedSession,
+} from './lib/sessionStorage';
 
 type ContextTipKey = 'map' | 'product' | 'cart' | 'orders';
-
-interface SessionUser {
-  phone_e164: string;
-  role: PortalRole;
-  shop_id: string | null;
-  rider_id: string | null;
-  label: string;
-  token?: string; // Held in memory only — never written to localStorage
-  refresh_token?: string;
-  refresh_expires_at?: number;
-}
+type SessionUser = PersistedSession;
 
 function readSeenTips(): Record<ContextTipKey, boolean> {
   try {
@@ -109,37 +102,40 @@ function readSeenTips(): Record<ContextTipKey, boolean> {
 }
 
 function readSavedSession(): SessionUser | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.session);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SessionUser;
-      if (parsed?.refresh_expires_at && Date.now() > parsed.refresh_expires_at) {
-        return null;
-      }
-      // Admin access requires a server-issued refresh token or verified in-memory token
-      if (parsed?.role === 'admin' && !parsed.refresh_token && !parsed.token) return null;
-      if (parsed && typeof parsed.phone_e164 === 'string' && parsed.phone_e164.length >= 10) {
-        return parsed;
-      }
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
+  return readSavedSessionSync();
 }
 
 export default function App() {
   const autostart =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
+  const forceSkeleton =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('skeleton') === '1';
 
-  const [showLoader, setShowLoader] = useState(!autostart);
-  const [initialLoadDone, setInitialLoadDone] = useState(autostart);
+  const [showLoader, setShowLoader] = useState(!autostart && !forceSkeleton);
+  const [initialLoadDone, setInitialLoadDone] = useState(false);
+  const [skeletonHold, setSkeletonHold] = useState(!autostart);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [serverOffline, setServerOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [retryingNet, setRetryingNet] = useState(false);
+  const consecutiveNetErrRef = useRef(0);
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
+  const [nativeHydrated, setNativeHydrated] = useState<boolean>(() => readSavedSession() !== null);
 
+  const {
+    firebaseUser,
+    isFirebaseAdmin,
+    cloudProfile,
+    cloudOrdersOverlay,
+    signOutFirebase,
+    seedInitialCloudCatalogIfAdmin,
+  } = useFirebase();
   const [session, setSession] = useState<SessionUser | null>(() => readSavedSession());
   const [portal, setPortal] = useState<PortalRole>(() => readSavedSession()?.role ?? 'customer');
 
@@ -273,11 +269,11 @@ export default function App() {
       localStorage.setItem(STORAGE_KEYS.myOrderIds, JSON.stringify(myOrderIds));
       localStorage.setItem(STORAGE_KEYS.seenTips, JSON.stringify(seenTips));
       if (session) {
-        // Persist only non-access refresh metadata; keep short-lived access token in memory
+        // Persist session + 90-day refresh metadata (excluding ephemeral access token) in both localStorage and Capacitor Preferences
         const { token: _memOnly, ...persisted } = session;
-        localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(persisted));
-      } else {
-        localStorage.removeItem(STORAGE_KEYS.session);
+        void writePersistentValue(STORAGE_KEYS.session, JSON.stringify(persisted));
+      } else if (nativeHydrated) {
+        void writePersistentValue(STORAGE_KEYS.session, null);
       }
     } catch {
       // Ignore
@@ -292,6 +288,7 @@ export default function App() {
     myOrderIds,
     seenTips,
     session,
+    nativeHydrated,
   ]);
 
   const applySavedProfile = useCallback((profile?: SavedUserProfile | null) => {
@@ -347,13 +344,59 @@ export default function App() {
     return () => setAuthRefreshHandler(null);
   }, [applySavedProfile]);
 
-  // Verify saved session token once on boot (rotates 90-day refresh token silently if needed)
+  // Configure Capacitor StatusBar / Android WebView safe-area fallback on mobile APK
   useEffect(() => {
-    const saved = readSavedSession();
-    if (!saved) return;
+    try {
+      const cap = (window as unknown as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          getPlatform?: () => string;
+          Plugins?: {
+            StatusBar?: {
+              setOverlaysWebView?: (opts: { overlay: boolean }) => Promise<void>;
+              setStyle?: (opts: { style: 'DARK' | 'LIGHT' }) => Promise<void>;
+              setBackgroundColor?: (opts: { color: string }) => Promise<void>;
+            };
+          };
+        };
+      }).Capacitor;
+      const isAndroidNative = Boolean(cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'android');
+      if (isAndroidNative) {
+        const sb = cap?.Plugins?.StatusBar;
+        if (sb?.setOverlaysWebView) {
+          void sb.setOverlaysWebView({ overlay: false }).catch(() => {});
+        }
+        const darkMode = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (sb?.setStyle) {
+          void sb.setStyle({ style: darkMode ? 'DARK' : 'LIGHT' }).catch(() => {});
+        }
+        if (sb?.setBackgroundColor) {
+          void sb.setBackgroundColor({ color: darkMode ? '#211914' : '#FCF9F2' }).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore on web browsers
+    }
+  }, []);
+
+  // Hydrate durable native session & silently rotate 90-day refresh token on cold start
+  useEffect(() => {
     let active = true;
-    const bootRestore = saved.refresh_token
-      ? refreshSessionToken(saved.refresh_token).then((res) => {
+    const initRestore = async () => {
+      let saved = readSavedSession();
+      if (!saved) {
+        saved = await hydrateSessionFromNativeStore();
+        if (active && saved) {
+          setSession(saved);
+          setPortal(saved.role);
+        }
+      }
+      if (active) setNativeHydrated(true);
+      if (!saved) return;
+
+      try {
+        if (saved.refresh_token) {
+          const res = await refreshSessionToken(saved.refresh_token);
           if (!active || res.status !== 'authenticated') return;
           setAuthToken(res.token);
           setSession({
@@ -368,36 +411,37 @@ export default function App() {
           });
           setPortal(res.role);
           applySavedProfile(res.profile);
-        })
-      : saved.token
-        ? fetchCurrentSession().then((res) => {
-            if (!active) return;
-            setSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    phone_e164: res.phone_e164,
-                    role: res.role,
-                    shop_id: res.shop_id,
-                    rider_id: res.rider_id,
-                    label: res.label,
-                  }
-                : null
-            );
-            setPortal(res.role);
-            applySavedProfile(res.profile);
-          })
-        : Promise.resolve();
-
-    bootRestore.catch((err) => {
-      if (!active) return;
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('revoked')) {
-        setAuthToken(null);
-        setSession(null);
-        setPortal('customer');
+        } else if (saved.token) {
+          const res = await fetchCurrentSession();
+          if (!active) return;
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phone_e164: res.phone_e164,
+                  role: res.role,
+                  shop_id: res.shop_id,
+                  rider_id: res.rider_id,
+                  label: res.label,
+                }
+              : null
+          );
+          setPortal(res.role);
+          applySavedProfile(res.profile);
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        // Only clear session on explicit Admin revocation; preserve customer/staff local session across restarts/offline
+        if (saved.role === 'admin' && (msg.includes('revoked') || msg.includes('401') || msg.includes('403'))) {
+          setAuthToken(null);
+          setSession(null);
+          setPortal('customer');
+        }
       }
-    });
+    };
+
+    void initRestore();
     return () => {
       active = false;
     };
@@ -416,6 +460,8 @@ export default function App() {
         Array.isArray(latest.products) &&
         Array.isArray(latest.orders)
       ) {
+        consecutiveNetErrRef.current = 0;
+        setServerOffline(false);
         if (prevOrdersRef.current !== null && session) {
           const alerts = diffOrderPushAlerts(prevOrdersRef.current, latest.orders, portal, {
             myOrderIds,
@@ -429,21 +475,54 @@ export default function App() {
         }
         prevOrdersRef.current = latest.orders;
         setState(latest);
+        if (isFirebaseAdmin && latest.shops.length > 0) {
+          void seedInitialCloudCatalogIfAdmin(latest);
+        }
       }
     } catch {
-      // Keep local snapshot smoothly on transient error or offline standalone bundle
+      consecutiveNetErrRef.current += 1;
+      const browserDown = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (browserDown) {
+        setIsOnline(false);
+        setServerOffline(true);
+      } else if (consecutiveNetErrRef.current >= 2) {
+        setServerOffline(true);
+      }
     } finally {
       setInitialLoadDone(true);
     }
-  }, [session, portal, myOrderIds]);
+  }, [session, portal, myOrderIds, isFirebaseAdmin, seedInitialCloudCatalogIfAdmin]);
+
+  const handleRetryConnection = useCallback(async () => {
+    const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    setIsOnline(navOnline);
+    if (!navOnline) {
+      setServerOffline(true);
+      return;
+    }
+    setRetryingNet(true);
+    try {
+      const healthy = await checkServerHealth();
+      if (healthy) {
+        consecutiveNetErrRef.current = 0;
+        setServerOffline(false);
+        await refreshState();
+      } else {
+        setServerOffline(true);
+      }
+    } finally {
+      setRetryingNet(false);
+    }
+  }, [refreshState]);
 
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
-      void refreshState();
+      void handleRetryConnection();
     };
     const handleOffline = () => {
       setIsOnline(false);
+      setServerOffline(true);
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -451,6 +530,29 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
+  }, [handleRetryConnection]);
+
+  useEffect(() => {
+    if (isOnline && !serverOffline) return;
+    const id = window.setInterval(() => {
+      void handleRetryConnection();
+    }, 3500);
+    return () => window.clearInterval(id);
+  }, [isOnline, serverOffline, handleRetryConnection]);
+
+  useEffect(() => {
+    if (showLoader || !initialLoadDone || !skeletonHold || forceSkeleton) return;
+    const id = window.setTimeout(() => setSkeletonHold(false), 420);
+    return () => window.clearTimeout(id);
+  }, [showLoader, initialLoadDone, skeletonHold, forceSkeleton]);
+
+  const handlePullRefresh = useCallback(async () => {
+    setIsManualRefreshing(true);
+    try {
+      await refreshState();
+    } finally {
+      setIsManualRefreshing(false);
+    }
   }, [refreshState]);
 
   useEffect(() => {
@@ -490,11 +592,12 @@ export default function App() {
   };
 
   // Cold open:
+  // - Wait for durable native/local session hydration before prompting sign-in.
   // - If not signed in -> open half-screen Sign In bottom sheet first.
   // - If already signed in as customer and NO saved address yet -> ask once to save address.
   // - If address is already saved -> never re-prompt automatically!
   useEffect(() => {
-    if (showLoader || coldOpenPromptHandled) return;
+    if (showLoader || !nativeHydrated || coldOpenPromptHandled) return;
     setColdOpenPromptHandled(true);
     if (autostart) return;
     if (!session) {
@@ -504,7 +607,7 @@ export default function App() {
     } else if (session.role === 'customer') {
       triggerHomeTourIfUnseen();
     }
-  }, [showLoader, coldOpenPromptHandled, autostart, session, hasSavedAddress, triggerHomeTourIfUnseen]);
+  }, [showLoader, nativeHydrated, coldOpenPromptHandled, autostart, session, hasSavedAddress, triggerHomeTourIfUnseen]);
 
   const handleFinishCoachmark = () => {
     setShowCoachmark(false);
@@ -608,6 +711,9 @@ export default function App() {
         delivery_note: payload.deliveryNote,
       });
       setMyOrderIds((prev) => (prev.includes(res.order.id) ? prev : [res.order.id, ...prev]));
+      if (firebaseUser?.uid && firebaseUser.emailVerified) {
+        void syncOrderCreatedToFirestore(res.order, firebaseUser.uid).catch(() => {});
+      }
       setCart([]);
       setCartOpen(false);
       setCheckoutOpen(false);
@@ -633,6 +739,12 @@ export default function App() {
 
   const handleConfirmUpiOrder = async (orderId: string, upiApp?: UpiAppId) => {
     await confirmOrderUpiPayment(orderId, { upi_app: upiApp });
+    if (firebaseUser?.uid && firebaseUser.emailVerified) {
+      const target = state.orders.find((o) => o.id === orderId);
+      if (target) {
+        void syncOrderStatusToFirestore(orderId, target.status, 'paid').catch(() => {});
+      }
+    }
     playSuccessChime();
     await refreshState();
   };
@@ -645,6 +757,9 @@ export default function App() {
 
   const handleCancelOrder = async (orderId: string) => {
     await cancelOrder(orderId, 'Cancelled by customer.');
+    if (firebaseUser?.uid && firebaseUser.emailVerified) {
+      void syncOrderStatusToFirestore(orderId, 'cancelled').catch(() => {});
+    }
     await refreshState();
   };
 
@@ -723,12 +838,29 @@ export default function App() {
     ? state.orders.find((o) => o.id === receiptOrderId) || null
     : null;
 
+  // Hydrate saved cloud address & language when Firebase Google profile loads
+  useEffect(() => {
+    if (cloudProfile) {
+      applySavedProfile(cloudProfile);
+    }
+  }, [cloudProfile, applySavedProfile]);
+
   // Privacy: Customer storefront only displays THIS customer's own placed orders (never neighbors' or staff data)
-  const customerVisibleOrders = state.orders.filter(
-    (order) =>
-      myOrderIds.includes(order.id) ||
-      (session && session.phone_e164 && order.customer_phone === session.phone_e164)
-  );
+  const customerVisibleOrders = state.orders
+    .filter(
+      (order) =>
+        myOrderIds.includes(order.id) ||
+        (session && session.phone_e164 && order.customer_phone === session.phone_e164)
+    )
+    .map((order) => {
+      const overlay = cloudOrdersOverlay[order.id];
+      if (!overlay) return order;
+      return {
+        ...order,
+        ...(overlay.status ? { status: overlay.status as Order['status'] } : {}),
+        ...(overlay.payment_status ? { payment_status: overlay.payment_status as Order['payment_status'] } : {}),
+      };
+    });
   const customerVisibleMilkSubs = (state.milk_subscriptions || []).filter((sub) =>
     Boolean(session?.phone_e164 && sub.customer_phone === session.phone_e164)
   );
@@ -821,6 +953,17 @@ export default function App() {
         is_inside_kolluru_2bhk: inside,
       }).catch(() => {});
     }
+    if (firebaseUser?.uid && firebaseUser.emailVerified) {
+      void savePrivateProfileToFirestore(firebaseUser.uid, {
+        phone_e164: session?.phone_e164 || '',
+        full_name: session?.label || firebaseUser.displayName || 'Verified Resident',
+        preferred_lang: lang,
+        complex_id: complex,
+        block_tower: block,
+        flat_no: flat,
+        is_inside_kolluru_2bhk: inside,
+      }).catch(() => {});
+    }
     triggerHomeTourIfUnseen();
   };
 
@@ -832,6 +975,9 @@ export default function App() {
   const handleSignOut = () => {
     if (session?.refresh_token) {
       void logoutSession(session.refresh_token);
+    }
+    if (firebaseUser) {
+      void signOutFirebase().catch(() => {});
     }
     setAuthToken(null);
     setSession(null);
@@ -894,23 +1040,27 @@ export default function App() {
       {showLoader && (
         <ColdStartLoader
           isDataReady={initialLoadDone}
-          isOnline={isOnline}
-          onRetryConnection={() => {
-            setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-            void refreshState();
-          }}
+          isOnline={isOnline && !serverOffline}
+          onRetryConnection={() => void handleRetryConnection()}
           onDone={() => setShowLoader(false)}
         />
       )}
 
-      {/* Clean Top Bar (strictly zero Admin/Staff portal links, zero manual theme toggle) */}
+      {!showLoader && (!isOnline || serverOffline) && (
+        <NoInternetGate
+          onRetry={() => void handleRetryConnection()}
+          checking={retryingNet}
+        />
+      )}
+
+      {/* Clean Top Bar with full status-bar safe-area padding */}
       <header
-        className="sticky top-0 z-40 h-[68px] kk-glass-bar"
+        className="sticky top-0 z-40 pt-safe kk-glass-bar"
         style={{
           borderBottom: '1px solid var(--kk-border)',
         }}
       >
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
+        <div className="max-w-7xl mx-auto min-h-[64px] py-2 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
           <button
             type="button"
             onClick={() => {
@@ -1039,7 +1189,8 @@ export default function App() {
       {/* Small Home-Screen Pop Toast ONLY when unlocking Free Delivery */}
       {freeDeliveryToast && (
         <div
-          className="fixed top-[78px] inset-x-4 flex justify-center z-50 pointer-events-none kk-toast-pop"
+          className="fixed inset-x-4 flex justify-center z-50 pointer-events-none kk-toast-pop"
+          style={{ top: 'calc(var(--kk-safe-top, 0px) + 74px)' }}
           role="status"
           aria-live="polite"
         >
@@ -1137,7 +1288,10 @@ export default function App() {
         )}
 
         {portal === 'customer' && !checkoutOpen && !(state.config.maintenance_mode && session?.role !== 'admin') && mobileTab === 'catalog' && (
-          <PullToRefresh onRefresh={refreshState}>
+          <PullToRefresh onRefresh={handlePullRefresh}>
+          {forceSkeleton || !initialLoadDone || skeletonHold || isManualRefreshing ? (
+            <FeedSkeleton />
+          ) : (
           <div className="kk-page-enter">
             <CustomerFeed
               shops={state.shops}
@@ -1184,6 +1338,7 @@ export default function App() {
               onToggleFavorite={hasOrderedBefore ? handleToggleFavorite : undefined}
             />
           </div>
+          )}
           </PullToRefresh>
         )}
 
@@ -1210,7 +1365,15 @@ export default function App() {
           <ComplexMapPage
             shops={state.shops}
             selectedComplex={selectedComplex}
+            blockTower={blockTower}
+            flatNo={flatNo}
             selectedShopId={selectedShopId}
+            riders={state.riders}
+            activeDeliveryOrder={
+              customerVisibleOrders.find((o) =>
+                ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
+              ) || null
+            }
             lang={lang}
             dict={dict}
             layout={state.config.layout}
@@ -1226,6 +1389,7 @@ export default function App() {
             <OrderTracker
               orders={customerVisibleOrders}
               shops={state.shops}
+              riders={state.riders}
               milkSubscriptions={customerVisibleMilkSubs}
               advancePctFallback={state.config.milk_sub_advance_pct}
               lang={lang}
@@ -1474,6 +1638,8 @@ export default function App() {
 
       {/* First-Time Storefront Spotlight Tour (asks OK to continue; pauses while modals are open) */}
       {!showLoader &&
+        isOnline &&
+        !serverOffline &&
         !authOpen &&
         !addressOpen &&
         !cartOpen &&
@@ -1497,6 +1663,8 @@ export default function App() {
 
       {/* Contextual First-Time Spotlight for Map, Product, Cart, and Orders */}
       {!showLoader &&
+        isOnline &&
+        !serverOffline &&
         !authOpen &&
         !addressOpen &&
         (!showCoachmark || mobileTab === 'map' || mobileTab === 'orders' || cartOpen || Boolean(inspectedProduct)) &&

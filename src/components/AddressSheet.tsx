@@ -275,7 +275,8 @@ export function AddressSheet({
                   setInside(e.target.checked);
                   if (error) setError(null);
                 }}
-                className="w-4 h-4 rounded shrink-0 accent-[#0F6240] cursor-pointer"
+                className="w-4 h-4 rounded shrink-0 cursor-pointer"
+                style={{ accentColor: 'var(--kk-primary)' }}
               />
               <span>Confirm this is inside Kollur Double Bedroom (2BHK)</span>
             </label>

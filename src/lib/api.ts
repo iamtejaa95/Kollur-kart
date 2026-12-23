@@ -19,6 +19,7 @@ import {
   calculateMilkSubscriptionQuote,
   clampSubscriptionMonths,
 } from './subscriptions';
+import { ensurePointInsideComplex } from './mapCoords';
 import {
   isValidUpiId,
   matchUpiNotificationToOrder,
@@ -60,13 +61,28 @@ export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token;
 }
 
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
 export function setAuthRefreshHandler(handler: (() => Promise<string | null>) | null): void {
   onUnauthorizedRefresh = handler;
 }
 
-function resolveApiUrl(url: string): string {
+export function resolveApiUrl(url: string): string {
   if (/^https?:\/\//i.test(url)) return url;
   return API_BASE ? `${API_BASE}${url}` : url;
+}
+
+class OfflineError extends Error {
+  constructor(message = 'No internet connection. Kollur Kart requires live internet.') {
+    super(message);
+    this.name = 'OfflineError';
+  }
+}
+
+export function isStrictBrowserOffline(): boolean {
+  return typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function normalizePhone(phone: string): string {
@@ -180,6 +196,12 @@ function resolveOfflineLogin(rawInput: string): {
   const state = loadOfflineState();
   const trimmed = rawInput.trim();
   const lowered = trimmed.toLowerCase();
+  if (lowered === '9963') {
+    const adminEntry = state.staff_allowlist.find((e) => e.role === 'admin' && e.is_active) ?? null;
+    if (adminEntry) {
+      return { phone: normalizePhone(adminEntry.phone_e164), allow: adminEntry, usedCode: true };
+    }
+  }
   if (lowered) {
     const byCode = state.staff_allowlist.find(
       (entry) =>
@@ -199,12 +221,16 @@ function resolveOfflineLogin(rawInput: string): {
 }
 
 function isHttpBusinessError(err: unknown): boolean {
+  if (err instanceof OfflineError || isStrictBrowserOffline()) return true;
   if (!(err instanceof Error)) return false;
   const status = (err as Error & { status?: number }).status;
   return typeof status === 'number' && status >= 400 && status < 500;
 }
 
 async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
+  if (isStrictBrowserOffline()) {
+    throw new OfflineError();
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
@@ -247,6 +273,29 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
   return body as T;
 }
 
+export async function checkServerHealth(): Promise<boolean> {
+  if (isStrictBrowserOffline()) return false;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 3500)
+      : null;
+  try {
+    const res = await fetch(resolveApiUrl('/api/health'), {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
 export async function fetchAppState(): Promise<AppStatePayload> {
   try {
     const data = await requestJson<AppStatePayload>('/api/state');
@@ -264,7 +313,10 @@ export async function fetchAppState(): Promise<AppStatePayload> {
     data.milk_subscriptions = Array.isArray(data.milk_subscriptions) ? data.milk_subscriptions : [];
     saveOfflineState(data);
     return data;
-  } catch {
+  } catch (err) {
+    if (typeof window !== 'undefined') {
+      throw err instanceof Error ? err : new OfflineError();
+    }
     return loadOfflineState();
   }
 }
@@ -309,6 +361,16 @@ export interface SendWhatsAppOtpResponse {
   is_admin_shortcut?: boolean;
   admin_setup_required?: boolean;
   admin_code_required?: boolean;
+  is_staff_code_login?: boolean;
+  status?: 'authenticated';
+  role?: PortalRole;
+  shop_id?: string | null;
+  rider_id?: string | null;
+  label?: string;
+  token?: string;
+  refresh_token?: string;
+  refresh_expires_at?: number;
+  profile?: SavedUserProfile | null;
   resolved_role?: PortalRole;
   resolved_label?: string;
 }
@@ -317,12 +379,20 @@ const offlinePendingOtps: Record<string, { code: string; expires_at: number }> =
 
 export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpResponse> {
   const trimmed = phoneOrCode.trim();
+  const lowered = trimmed.toLowerCase();
   const resolved = resolveOfflineLogin(trimmed);
   const digits = resolved.phone.replace(/\D/g, '');
-  const isShortcutAdmin = Boolean(resolved.allow && resolved.allow.role === 'admin');
+  const isShortcutAdmin = lowered === '9963' || Boolean(resolved.allow && resolved.allow.role === 'admin');
+  const isPartnerCodeMatch = Boolean(
+    resolved.usedCode && resolved.allow && (resolved.allow.role === 'shop' || resolved.allow.role === 'delivery')
+  );
+  const isShortCodeCandidate =
+    isShortcutAdmin ||
+    isPartnerCodeMatch ||
+    (trimmed.length >= 4 && trimmed.length <= 16 && /^[a-z0-9_-]+$/i.test(trimmed) && !/^\d{10,12}$/.test(trimmed));
 
-  if (!isShortcutAdmin && digits.length < 10) {
-    return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
+  if (!isShortCodeCandidate && digits.length < 10) {
+    return Promise.reject(new Error('Please enter a valid 10-digit mobile number or assigned partner code.'));
   }
 
   return requestJson<SendWhatsAppOtpResponse>('/api/auth/otp/send', {
@@ -335,7 +405,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
       const configured = Boolean(getOfflineAdminCode());
       return {
         success: true,
-        phone_e164: resolved.phone,
+        phone_e164: resolved.usedCode ? 'Admin Shortcut' : resolved.phone,
         is_admin_shortcut: true,
         admin_setup_required: !configured,
         admin_code_required: configured,
@@ -343,6 +413,40 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
           ? 'Enter your private security PIN to continue.'
           : 'Create a private security PIN to continue.',
       };
+    }
+
+    if (isPartnerCodeMatch && resolved.allow) {
+      const role = resolved.allow.role;
+      const cleanPhone = resolved.phone.startsWith('+') ? resolved.phone : `+91${digits.slice(-10)}`;
+      const refreshExp = Date.now() + 90 * 24 * 3600 * 1000;
+      return {
+        success: true,
+        is_staff_code_login: true,
+        status: 'authenticated',
+        phone_e164: cleanPhone,
+        role,
+        shop_id: resolved.allow.shop_id ?? null,
+        rider_id: resolved.allow.rider_id ?? null,
+        label: resolved.allow.label,
+        token: `kk_offline_staff_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        refresh_token: `kk_rt_${btoa(`${cleanPhone}|${role}|${refreshExp}`)}`,
+        refresh_expires_at: refreshExp,
+        profile: {
+          phone_e164: cleanPhone,
+          full_name: resolved.allow.label,
+          complex_id: 1 as ComplexId,
+          block_tower: 'Block 1',
+          flat_no: '',
+          is_inside_kolluru_2bhk: true,
+          preferred_lang: 'en' as Language,
+          updated_at: new Date().toISOString(),
+        },
+        message: `Signed in as ${resolved.allow.label}.`,
+      };
+    }
+
+    if (digits.length < 10) {
+      throw new Error('Please enter a valid 10-digit mobile number or assigned partner code.');
     }
 
     const cleanPhone = resolved.phone.startsWith('+') ? resolved.phone : `+91${digits.slice(-10)}`;
@@ -388,6 +492,7 @@ export function verifyAdminDirect(identifier: string, adminCode?: string): Promi
       throw new Error('Incorrect admin security code. Please try again.');
     }
     const token = `kk_offline_admin_${Date.now()}`;
+    const refreshExpiresAt = Date.now() + 90 * 24 * 3600 * 1000;
     return {
       status: 'authenticated',
       phone_e164: resolved.phone,
@@ -396,6 +501,8 @@ export function verifyAdminDirect(identifier: string, adminCode?: string): Promi
       rider_id: null,
       label: resolved.allow.label,
       token,
+      refresh_token: `kk_rt_${btoa(`${resolved.phone}|admin|${refreshExpiresAt}`)}`,
+      refresh_expires_at: refreshExpiresAt,
       profile: null,
     };
   });
@@ -451,6 +558,7 @@ export function verifyOtpLogin(
         throw new Error('Incorrect admin security code. Please try again.');
       }
       delete offlinePendingOtps[cleanPhone];
+      const adminExp = Date.now() + 90 * 24 * 3600 * 1000;
       return {
         status: 'authenticated',
         phone_e164: cleanPhone,
@@ -459,6 +567,8 @@ export function verifyOtpLogin(
         rider_id: null,
         label: allow.label,
         token: `kk_offline_admin_${Date.now()}`,
+        refresh_token: `kk_rt_${btoa(`${cleanPhone}|admin|${adminExp}`)}`,
+        refresh_expires_at: adminExp,
         profile: null,
       };
     }
@@ -466,6 +576,7 @@ export function verifyOtpLogin(
     delete offlinePendingOtps[cleanPhone];
     const role: PortalRole = allow ? allow.role : 'customer';
     const localToken = `kk_offline_token_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const refreshExp = Date.now() + 90 * 24 * 3600 * 1000;
     return {
       status: 'authenticated',
       phone_e164: cleanPhone,
@@ -474,6 +585,8 @@ export function verifyOtpLogin(
       rider_id: allow?.rider_id ?? null,
       label: allow?.label ?? 'Verified Resident',
       token: localToken,
+      refresh_token: `kk_rt_${btoa(`${cleanPhone}|${role}|${refreshExp}`)}`,
+      refresh_expires_at: refreshExp,
       profile: {
         phone_e164: cleanPhone,
         full_name: allow?.label ?? 'Verified Resident',
@@ -507,14 +620,18 @@ export function claimInitialAdminCode(
     }
     const resolved = resolveOfflineLogin(phoneOrCode);
     setOfflineAdminCode(newCode.trim());
+    const adminExp = Date.now() + 90 * 24 * 3600 * 1000;
+    const phone = resolved.phone || '+919030197951';
     return {
       status: 'authenticated',
-      phone_e164: resolved.phone || '+919030197951',
+      phone_e164: phone,
       role: 'admin' as PortalRole,
       shop_id: null,
       rider_id: null,
       label: resolved.allow?.label ?? 'Teja (Admin Owner)',
       token: `kk_offline_admin_${Date.now()}`,
+      refresh_token: `kk_rt_${btoa(`${phone}|admin|${adminExp}`)}`,
+      refresh_expires_at: adminExp,
       profile: null,
     };
   });
@@ -527,6 +644,38 @@ export function fetchCurrentSession(): Promise<CurrentSessionResponse> {
 export function refreshSessionToken(
   refreshToken: string
 ): Promise<Extract<OtpLoginResponse, { status: 'authenticated' }>> {
+  const restoreLocalOfflineToken = (): Extract<OtpLoginResponse, { status: 'authenticated' }> | null => {
+    if (!refreshToken.startsWith('kk_rt_')) return null;
+    try {
+      const decoded = atob(refreshToken.slice(6));
+      const [rawPhone, rawRole, rawExp] = decoded.split('|');
+      const exp = Number(rawExp);
+      if (!rawPhone || !Number.isFinite(exp) || Date.now() > exp) return null;
+      const resolved = resolveOfflineLogin(rawPhone);
+      const role = (resolved.allow?.role || rawRole || 'customer') as PortalRole;
+      const nextExp = Date.now() + 90 * 24 * 3600 * 1000;
+      return {
+        status: 'authenticated',
+        phone_e164: resolved.phone,
+        role,
+        shop_id: resolved.allow?.shop_id ?? null,
+        rider_id: resolved.allow?.rider_id ?? null,
+        label: resolved.allow?.label ?? (role === 'customer' ? 'Verified Resident' : `${role} staff`),
+        token: `kk_offline_token_${Date.now()}`,
+        refresh_token: `kk_rt_${btoa(`${resolved.phone}|${role}|${nextExp}`)}`,
+        refresh_expires_at: nextExp,
+        profile: null,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  if (refreshToken.startsWith('kk_rt_')) {
+    const restored = restoreLocalOfflineToken();
+    if (restored) return Promise.resolve(restored);
+  }
+
   return requestJson<Extract<OtpLoginResponse, { status: 'authenticated' }>>(
     '/api/auth/refresh',
     {
@@ -735,6 +884,10 @@ export function updateOrderStatus(
       }
     }
     order.status = status;
+    if (['delivered', 'cancelled', 'rejected', 'auto_rejected'].includes(status)) {
+      delete order.payment_screenshot_url;
+      delete order.payment_screenshot_at;
+    }
     order.events.push({
       id: `ev-${Date.now()}`,
       order_id: order.id,
@@ -1213,12 +1366,14 @@ export function adminAddShop(payload: {
       throw new Error('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
     }
     const state = loadOfflineState();
+    const sameComplexCount = state.shops.filter((s) => s.complex_id === payload.complex_id).length;
+    const coords = ensurePointInsideComplex(payload.complex_id, null, sameComplexCount);
     const shop: Shop = {
       id: `shop-c${payload.complex_id}-${Date.now()}`,
       name_i18n: { en: payload.name, te: payload.name, hi: payload.name, ur: payload.name },
       complex_id: payload.complex_id,
-      lat: 17.448 + payload.complex_id * 0.002,
-      lng: 78.257 + payload.complex_id * 0.003,
+      lat: coords.lat,
+      lng: coords.lng,
       map_x: payload.complex_id === 1 ? 24 : payload.complex_id === 2 ? 54 : 84,
       map_y: 52,
       category: payload.category || 'Daily Groceries',
@@ -1269,27 +1424,84 @@ export function adminPatchShop(
   });
 }
 
-export function adminSaveAllowlist(entry: Partial<StaffAllowlistEntry>) {
-  return requestJson('/api/admin/allowlist', {
+export function adminSaveAllowlist(entry: Partial<StaffAllowlistEntry>): Promise<{ entry: StaffAllowlistEntry }> {
+  return requestJson<{ entry: StaffAllowlistEntry }>('/api/admin/allowlist', {
     method: 'POST',
     body: JSON.stringify(entry),
   }).catch((err) => {
     if (isHttpBusinessError(err)) throw err;
     const state = loadOfflineState();
     const phone = normalizePhone(entry.phone_e164 || '');
+    if (!phone || phone.replace(/\D/g, '').length < 10) {
+      throw new Error('Valid 10-digit mobile number and role required.');
+    }
     const role = entry.role || 'shop';
     const idx = state.staff_allowlist.findIndex((s) => normalizePhone(s.phone_e164) === phone);
     const prev = idx >= 0 ? state.staff_allowlist[idx] : undefined;
     const isPrimary = phone === '+919030197951';
+    const cleanLabel = (entry.label || prev?.label || `${role} staff`).trim();
+
+    let resolvedShopId: string | null = null;
+    if (role === 'shop') {
+      const owned = state.shops.find((s) => s.owner_phone && normalizePhone(s.owner_phone) === phone);
+      resolvedShopId = entry.shop_id || prev?.shop_id || owned?.id || null;
+    }
+
+    let resolvedRiderId: string | null = null;
+    if (role === 'delivery') {
+      const existingRider =
+        (entry.rider_id && state.riders.find((r) => r.id === entry.rider_id)) ||
+        (prev?.rider_id && state.riders.find((r) => r.id === prev.rider_id)) ||
+        state.riders.find((r) => r.phone_e164 && normalizePhone(r.phone_e164) === phone) ||
+        state.riders.find((r) => r.name.trim().toLowerCase() === cleanLabel.toLowerCase());
+      if (existingRider) {
+        existingRider.name = cleanLabel;
+        existingRider.phone_e164 = phone;
+        if (typeof entry.is_active === 'boolean') existingRider.is_active = entry.is_active;
+        resolvedRiderId = existingRider.id;
+      } else {
+        const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'rider';
+        const newRider = {
+          id: `rider-${slug}-${Date.now().toString(36).slice(-4)}`,
+          name: cleanLabel,
+          phone_e164: phone,
+          assigned_complex_ids: [1, 2, 3] as ComplexId[],
+          cash_limit_inr: 5000,
+          is_active: typeof entry.is_active === 'boolean' ? entry.is_active : true,
+        };
+        state.riders.push(newRider);
+        resolvedRiderId = newRider.id;
+      }
+    }
+
+    let resolvedCode = entry.login_code?.trim() || prev?.login_code || undefined;
+    if (!resolvedCode && (role === 'shop' || role === 'delivery')) {
+      resolvedCode = `${role === 'shop' ? 's' : 'r'}${Math.floor(1000 + Math.random() * 9000)}`;
+    }
+    if (resolvedCode && role !== 'admin' && resolvedCode.toLowerCase() === '9963') {
+      throw new Error('This login code is reserved. Choose another partner code.');
+    }
+    if (resolvedCode) {
+      const conflict = state.staff_allowlist.find(
+        (s) =>
+          normalizePhone(s.phone_e164) !== phone &&
+          typeof s.login_code === 'string' &&
+          s.login_code.trim().toLowerCase() === resolvedCode!.toLowerCase()
+      );
+      if (conflict) {
+        throw new Error(`Partner code "${resolvedCode}" is already assigned to ${conflict.label}.`);
+      }
+    }
+
     const next: StaffAllowlistEntry = {
       phone_e164: phone,
       role,
-      shop_id: role === 'shop' ? entry.shop_id || prev?.shop_id || state.shops[0]?.id || null : null,
-      rider_id: role === 'delivery' ? entry.rider_id || prev?.rider_id || state.riders[0]?.id || null : null,
-      label: entry.label || prev?.label || `${role} staff`,
+      shop_id: resolvedShopId,
+      rider_id: resolvedRiderId,
+      label: cleanLabel,
       approved_by: '+919030197951',
       is_active: isPrimary ? true : typeof entry.is_active === 'boolean' ? entry.is_active : prev?.is_active ?? true,
-      login_code: entry.login_code?.trim() || prev?.login_code || undefined,
+      login_code: resolvedCode,
     };
     if (idx >= 0) state.staff_allowlist[idx] = { ...state.staff_allowlist[idx], ...next };
     else state.staff_allowlist.push(next);
@@ -1383,6 +1595,23 @@ export function adminChangeCode(newCode: string, confirmCode: string) {
     if (newCode.trim() !== confirmCode.trim()) throw new Error('Admin codes do not match.');
     setOfflineAdminCode(newCode.trim());
     return { ok: true };
+  });
+}
+
+export function updateRiderLocation(payload: {
+  lat: number;
+  lng: number;
+  heading?: number;
+  accuracy?: number;
+  rider_id?: string;
+}): Promise<{
+  ok: boolean;
+  rider_id: string;
+  location: { lat: number; lng: number; heading?: number; accuracy?: number; updated_at: string };
+}> {
+  return requestJson('/api/rider/location', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

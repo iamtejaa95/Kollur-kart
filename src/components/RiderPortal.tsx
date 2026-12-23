@@ -1,12 +1,13 @@
-import { useState } from 'react';
-import { AlertTriangle, MapPin, Phone, QrCode, ShieldCheck, Star } from 'lucide-react';
-import { toggleRiderNoChangeQr, updateOrderStatus } from '../lib/api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, MapPin, Navigation, Phone, QrCode, ShieldCheck, Star } from 'lucide-react';
+import { toggleRiderNoChangeQr, updateOrderStatus, updateRiderLocation } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import { DELIVERY_SLOT_OPTIONS, maskPhoneNumber } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { isUpiDoorMode } from '../lib/upi';
+import { LiveKollurMap } from './LiveKollurMap';
 import { SlideToConfirm } from './SlideToConfirm';
-import type { CashLedgerEntry, Language, Order, RiderProfile, Shop } from '../types/schema';
+import type { CashLedgerEntry, Language, Order, RiderLocation, RiderProfile, Shop } from '../types/schema';
 
 interface RiderPortalProps {
   rider: RiderProfile;
@@ -34,11 +35,113 @@ export function RiderPortal({
 }: RiderPortalProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
+  const [gpsSharing, setGpsSharing] = useState(true);
+  const [gpsStatus, setGpsStatus] = useState<string>(
+    rider.last_location_at ? 'Live GPS ready' : 'Waiting for active accepted delivery'
+  );
+  const [liveCoords, setLiveCoords] = useState<RiderLocation | null>(
+    typeof rider.last_lat === 'number' && typeof rider.last_lng === 'number'
+      ? {
+          lat: rider.last_lat,
+          lng: rider.last_lng,
+          updated_at: rider.last_location_at || new Date().toISOString(),
+        }
+      : null
+  );
+  const [selectedMapOrderId, setSelectedMapOrderId] = useState<string | null>(null);
+  const lastSentAtRef = useRef<number>(0);
+
   const assignedOrders = orders.filter(
     (o) =>
       o.rider_id === rider.id &&
       !['placed', 'rejected', 'auto_rejected', 'cancelled'].includes(o.status)
   );
+  const activeDeliveryOrders = useMemo(
+    () =>
+      assignedOrders.filter((o) =>
+        ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
+      ),
+    [assignedOrders]
+  );
+  const hasActiveRun = activeDeliveryOrders.length > 0;
+  const activeMapOrder = useMemo(() => {
+    if (activeDeliveryOrders.length === 0) return null;
+    if (selectedMapOrderId) {
+      const explicit = activeDeliveryOrders.find((o) => o.id === selectedMapOrderId);
+      if (explicit) return explicit;
+    }
+    return (
+      activeDeliveryOrders.find((o) => o.status === 'out_for_delivery') ||
+      activeDeliveryOrders.find((o) => o.status === 'ready_for_pickup') ||
+      activeDeliveryOrders[0]
+    );
+  }, [activeDeliveryOrders, selectedMapOrderId]);
+
+  const pushCoords = useCallback(
+    async (coords: GeolocationCoordinates, force = false) => {
+      const now = Date.now();
+      setLiveCoords({
+        lat: coords.latitude,
+        lng: coords.longitude,
+        heading: Number.isFinite(coords.heading ?? NaN) ? (coords.heading as number) : undefined,
+        accuracy: Number.isFinite(coords.accuracy) ? Math.round(coords.accuracy) : undefined,
+        updated_at: new Date(now).toISOString(),
+      });
+      if (!force && now - lastSentAtRef.current < 6000) return;
+      lastSentAtRef.current = now;
+      try {
+        await updateRiderLocation({
+          lat: coords.latitude,
+          lng: coords.longitude,
+          heading: Number.isFinite(coords.heading ?? NaN) ? (coords.heading as number) : undefined,
+          accuracy: Number.isFinite(coords.accuracy) ? Math.round(coords.accuracy) : undefined,
+          rider_id: rider.id,
+        });
+        setGpsStatus(`Live GPS shared · ±${Math.round(coords.accuracy || 12)}m`);
+      } catch (err) {
+        setGpsStatus(err instanceof Error ? err.message : 'GPS update paused');
+      }
+    },
+    [rider.id]
+  );
+
+  useEffect(() => {
+    if (!gpsSharing || !hasActiveRun) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('Device geolocation unavailable');
+      return;
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        void pushCoords(pos.coords, false);
+      },
+      (err) => {
+        setGpsStatus(err.message || 'Enable location permission for live map tracking');
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+    );
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [gpsSharing, hasActiveRun, pushCoords]);
+
+  const handleManualGpsPing = () => {
+    playClickTick();
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setNotice('Geolocation is not supported on this device.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void pushCoords(pos.coords, true).then(() => onRefresh());
+      },
+      (err) => {
+        setNotice(err.message || 'Enable location permission to share GPS.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
   const ratedOrders = assignedOrders.filter((o) => o.rating && o.rating.stars > 0);
   const avgRating =
     ratedOrders.length > 0
@@ -112,6 +215,132 @@ export function RiderPortal({
         >
           <AlertTriangle size={18} aria-hidden="true" />
           <span>Cash-in-hand limit reached. Settle pending COD cash with shopkeepers to unlock new COD orders.</span>
+        </div>
+      )}
+
+      {/* Live Delivery Route Map + GPS Sharing: ONLY visible after accepting & during delivery */}
+      {hasActiveRun && activeMapOrder ? (
+        <div
+          className="p-4 sm:p-5 rounded-3xl space-y-3.5"
+          style={{
+            backgroundColor: 'var(--kk-surface)',
+            border: '1px solid var(--kk-border)',
+            boxShadow: 'var(--kk-shadow-card-rest)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: gpsSharing ? 'var(--kk-status-green-soft)' : 'var(--kk-primary-soft)',
+                  color: gpsSharing ? 'var(--kk-status-green)' : 'var(--kk-primary)',
+                }}
+              >
+                <Navigation size={16} aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Active Delivery Map &amp; Live GPS · {gpsSharing ? 'Streaming' : 'Paused'}
+                </p>
+                <p className="text-[11px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {activeMapOrder.order_code} · C{activeMapOrder.complex_id} {activeMapOrder.block_tower} · {gpsStatus}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleManualGpsPing}
+                className="kk-morph-btn px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--kk-primary-soft)',
+                  color: 'var(--kk-primary)',
+                }}
+              >
+                Update GPS Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  setGpsSharing((prev) => !prev);
+                }}
+                className="kk-morph-btn px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: gpsSharing ? 'var(--kk-primary)' : 'var(--kk-surface-muted)',
+                  color: gpsSharing ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                }}
+              >
+                {gpsSharing ? 'GPS On' : 'GPS Off'}
+              </button>
+            </div>
+          </div>
+
+          {activeDeliveryOrders.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto kk-no-scrollbar pb-0.5">
+              {activeDeliveryOrders.map((ord) => {
+                const active = ord.id === activeMapOrder.id;
+                return (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={() => {
+                      playClickTick();
+                      setSelectedMapOrderId(ord.id);
+                    }}
+                    className="px-3 py-1.5 rounded-full text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    style={{
+                      backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-canvas)',
+                      color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                      border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                    }}
+                  >
+                    {ord.order_code} · C{ord.complex_id} {ord.block_tower}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <LiveKollurMap
+            shops={shops}
+            selectedComplex={activeMapOrder.complex_id}
+            blockTower={activeMapOrder.block_tower}
+            flatNo={activeMapOrder.flat_no}
+            selectedShopId={activeMapOrder.shop_id}
+            activeOrder={activeMapOrder}
+            riderLocation={liveCoords || activeMapOrder.rider_location || null}
+            lang={lang}
+          />
+        </div>
+      ) : (
+        <div
+          data-testid="rider-map-locked"
+          className="p-4 rounded-2xl flex items-center gap-3"
+          style={{
+            backgroundColor: 'var(--kk-surface)',
+            border: '1px solid var(--kk-border)',
+          }}
+        >
+          <div
+            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: 'var(--kk-primary-soft)',
+              color: 'var(--kk-primary)',
+            }}
+          >
+            <Navigation size={16} aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Delivery Map &amp; Live GPS Standby
+            </p>
+            <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+              Kollur 2BHK live map &amp; GPS tracking appear automatically once an order is accepted for delivery.
+            </p>
+          </div>
         </div>
       )}
 

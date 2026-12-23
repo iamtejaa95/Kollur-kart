@@ -1,0 +1,451 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'lharshini69@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity Validators (synchronized verbatim with firebase-blueprint.json)
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role in ['customer', 'shop', 'delivery', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'full_name', 'preferred_lang', 'complex_id', 'block_tower', 'flat_no', 'is_inside_kolluru_2bhk', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'phone_e164', 'full_name', 'preferred_lang', 'complex_id', 'block_tower', 'flat_no', 'is_inside_kolluru_2bhk', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('phone_e164' in data) || (data.phone_e164 is string && data.phone_e164.size() <= 20))
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 60
+        && data.preferred_lang in ['en', 'te', 'hi', 'ur']
+        && data.complex_id in [1, 2, 3]
+        && data.block_tower is string && data.block_tower.size() >= 1 && data.block_tower.size() <= 40
+        && data.flat_no is string && data.flat_no.size() <= 20
+        && data.is_inside_kolluru_2bhk is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 128
+        && data.addedAt is timestamp;
+    }
+
+    function isValidShopRecord(data) {
+      return data.keys().hasAll(['id', 'name', 'complex_id', 'category', 'is_open', 'is_approved', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'complex_id', 'category', 'is_open', 'is_approved', 'ownerUid', 'upi_id', 'open_time', 'close_time', 'holiday_note', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.complex_id in [1, 2, 3]
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.is_open is bool
+        && data.is_approved is bool
+        && isValidId(data.ownerUid)
+        && (!('upi_id' in data) || (data.upi_id is string && data.upi_id.size() <= 80))
+        && (!('open_time' in data) || (data.open_time is string && data.open_time.size() <= 10))
+        && (!('close_time' in data) || (data.close_time is string && data.close_time.size() <= 10))
+        && (!('holiday_note' in data) || (data.holiday_note is string && data.holiday_note.size() <= 120))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductRecord(data) {
+      return data.keys().hasAll(['id', 'shop_id', 'ownerUid', 'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'in_stock', 'thumb_url', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'shop_id', 'ownerUid', 'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'in_stock', 'low_stock', 'is_milk', 'thumb_url', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.shop_id)
+        && isValidId(data.ownerUid)
+        && data.name_en is string && data.name_en.size() >= 1 && data.name_en.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.unit_label is string && data.unit_label.size() >= 1 && data.unit_label.size() <= 40
+        && data.price_inr is number && data.price_inr >= 1 && data.price_inr <= 100000
+        && data.mrp_inr is number && data.mrp_inr >= data.price_inr && data.mrp_inr <= 100000
+        && data.in_stock is bool
+        && (!('low_stock' in data) || data.low_stock is bool)
+        && (!('is_milk' in data) || data.is_milk is bool)
+        && data.thumb_url is string && data.thumb_url.size() <= 512
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderRecord(data) {
+      return data.keys().hasAll([
+          'id', 'order_code', 'idempotency_key', 'ownerUid', 'shop_id', 'shopOwnerUid',
+          'customer_name', 'customer_phone', 'complex_id', 'block_tower', 'flat_no',
+          'status', 'subtotal_inr', 'delivery_fee_inr', 'total_inr', 'door_pay_mode',
+          'payment_status', 'itemCount', 'itemsSummary', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'order_code', 'idempotency_key', 'ownerUid', 'shop_id', 'shopOwnerUid',
+          'riderUid', 'customer_name', 'customer_phone', 'complex_id', 'block_tower',
+          'flat_no', 'status', 'subtotal_inr', 'delivery_fee_inr', 'total_inr',
+          'door_pay_mode', 'payment_status', 'delivery_pin', 'itemCount', 'itemsSummary',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.order_code is string && data.order_code.size() >= 2 && data.order_code.size() <= 24
+        && data.idempotency_key is string && data.idempotency_key.size() >= 4 && data.idempotency_key.size() <= 64
+        && isValidId(data.ownerUid)
+        && isValidId(data.shop_id)
+        && isValidId(data.shopOwnerUid)
+        && (!('riderUid' in data) || (data.riderUid is string && data.riderUid.size() <= 128))
+        && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 60
+        && data.customer_phone is string && data.customer_phone.size() <= 20
+        && data.complex_id in [1, 2, 3]
+        && data.block_tower is string && data.block_tower.size() >= 1 && data.block_tower.size() <= 40
+        && data.flat_no is string && data.flat_no.size() >= 1 && data.flat_no.size() <= 20
+        && data.status in ['placed', 'accepted', 'packing', 'ready_for_pickup', 'out_for_delivery', 'delivered', 'auto_rejected', 'rejected', 'cancelled']
+        && data.subtotal_inr is number && data.subtotal_inr >= 0 && data.subtotal_inr <= 500000
+        && data.delivery_fee_inr is number && data.delivery_fee_inr >= 0 && data.delivery_fee_inr <= 5000
+        && data.total_inr is number && data.total_inr >= 0 && data.total_inr <= 500000
+        && data.door_pay_mode in ['cash', 'upi', 'rider_qr']
+        && data.payment_status in ['pending', 'paid']
+        && (!('delivery_pin' in data) || (data.delivery_pin is string && data.delivery_pin.size() <= 8))
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 200
+        && data.itemsSummary is string && data.itemsSummary.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItemRecord(data) {
+      return data.keys().hasAll(['id', 'order_id', 'product_id', 'title_snapshot', 'unit_label', 'unit_price_inr', 'qty', 'status'])
+        && data.keys().hasOnly(['id', 'order_id', 'product_id', 'title_snapshot', 'unit_label', 'unit_price_inr', 'qty', 'status'])
+        && isValidId(data.id)
+        && isValidId(data.order_id)
+        && isValidId(data.product_id)
+        && data.title_snapshot is string && data.title_snapshot.size() >= 1 && data.title_snapshot.size() <= 120
+        && data.unit_label is string && data.unit_label.size() >= 1 && data.unit_label.size() <= 40
+        && data.unit_price_inr is number && data.unit_price_inr >= 0 && data.unit_price_inr <= 100000
+        && data.qty is number && data.qty >= 1 && data.qty <= 50
+        && data.status in ['active', 'auto_dropped_oos'];
+    }
+
+    function isValidMilkSubscriptionRecord(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'shop_id', 'shopOwnerUid', 'product_id', 'product_title',
+          'qty', 'months', 'slot', 'total_amount_inr', 'upfront_amount_inr', 'status',
+          'complex_id', 'block_tower', 'flat_no', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'shop_id', 'shopOwnerUid', 'product_id', 'product_title',
+          'qty', 'months', 'slot', 'total_amount_inr', 'upfront_amount_inr', 'status',
+          'complex_id', 'block_tower', 'flat_no', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && isValidId(data.shop_id)
+        && isValidId(data.shopOwnerUid)
+        && isValidId(data.product_id)
+        && data.product_title is string && data.product_title.size() >= 1 && data.product_title.size() <= 100
+        && data.qty is number && data.qty >= 1 && data.qty <= 10
+        && data.months is number && data.months >= 1 && data.months <= 12
+        && data.slot in ['morning_6_8', 'evening_5_7']
+        && data.total_amount_inr is number && data.total_amount_inr >= 0 && data.total_amount_inr <= 500000
+        && data.upfront_amount_inr is number && data.upfront_amount_inr >= 0 && data.upfront_amount_inr <= 500000
+        && data.status in ['active', 'paused']
+        && data.complex_id in [1, 2, 3]
+        && data.block_tower is string && data.block_tower.size() >= 1 && data.block_tower.size() <= 40
+        && data.flat_no is string && data.flat_no.size() >= 1 && data.flat_no.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformConfigRecord(data) {
+      return data.keys().hasAll([
+          'free_delivery_threshold_inr', 'fee_slab_small_inr', 'fee_slab_medium_inr',
+          'fee_slab_large_inr', 'max_cod_order_inr', 'maintenance_mode',
+          'maintenance_message', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'free_delivery_threshold_inr', 'fee_slab_small_inr', 'fee_slab_medium_inr',
+          'fee_slab_large_inr', 'max_cod_order_inr', 'maintenance_mode',
+          'maintenance_message', 'updatedAt'
+        ])
+        && data.free_delivery_threshold_inr is number && data.free_delivery_threshold_inr >= 0 && data.free_delivery_threshold_inr <= 10000
+        && data.fee_slab_small_inr is number && data.fee_slab_small_inr >= 0 && data.fee_slab_small_inr <= 500
+        && data.fee_slab_medium_inr is number && data.fee_slab_medium_inr >= 0 && data.fee_slab_medium_inr <= 500
+        && data.fee_slab_large_inr is number && data.fee_slab_large_inr >= 0 && data.fee_slab_large_inr <= 500
+        && data.max_cod_order_inr is number && data.max_cod_order_inr >= 0 && data.max_cod_order_inr <= 50000
+        && data.maintenance_mode is bool
+        && data.maintenance_message is string && data.maintenance_message.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function canAccessOrderDoc(orderData) {
+      return isAdmin() ||
+        orderData.ownerUid == request.auth.uid ||
+        orderData.shopOwnerUid == request.auth.uid ||
+        (('riderUid' in orderData) && orderData.riderUid == request.auth.uid);
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Admin grant list
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminRecord(incoming())
+        && incoming().uid == userId
+        && incoming().addedAt == request.time;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // Minimal User Accounts (PII isolated to private subcollection)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'customer' || isAdmin());
+      allow update: if isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      match /private/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId)
+          && profileId == 'profile'
+          && isOwner(userId)
+          && isValidUserPrivateProfile(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && profileId == 'profile'
+          && (isOwner(userId) || isAdmin())
+          && isValidUserPrivateProfile(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'phone_e164', 'full_name', 'preferred_lang', 'complex_id',
+            'block_tower', 'flat_no', 'is_inside_kolluru_2bhk', 'updatedAt'
+          ]);
+      }
+    }
+
+    // Storefront Shops (no owner PII stored here)
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && isSignedIn() && (existing().is_approved == true || existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.is_approved == true || resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(shopId)
+        && isAdmin()
+        && isValidShopRecord(incoming())
+        && incoming().id == shopId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(shopId)
+        && isValidShopRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'complex_id', 'category', 'is_open', 'is_approved',
+            'upi_id', 'open_time', 'close_time', 'holiday_note', 'updatedAt'
+          ])) ||
+          (isSignedIn() && existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'is_open', 'holiday_note', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(shopId) && isAdmin();
+    }
+
+    // Catalog Products
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isSignedIn() && (existing().in_stock == true || existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.in_stock == true || resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(productId)
+        && isSignedIn()
+        && isValidProductRecord(incoming())
+        && incoming().id == productId
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/shops/$(incoming().shop_id))
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/shops/$(incoming().shop_id)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(productId)
+        && isSignedIn()
+        && isValidProductRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().shop_id == existing().shop_id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr',
+            'in_stock', 'low_stock', 'is_milk', 'thumb_url', 'updatedAt'
+          ])) ||
+          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'price_inr', 'mrp_inr', 'in_stock', 'low_stock', 'is_milk', 'unit_label', 'category', 'thumb_url', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(productId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Orders (PII restricted strictly to Owner, ShopOwner, Assigned Rider, or Admin)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && canAccessOrderDoc(existing());
+      allow list: if isSignedIn() && canAccessOrderDoc(resource.data);
+      allow create: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrderRecord(incoming())
+        && incoming().id == orderId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'placed'
+        && incoming().payment_status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/shops/$(incoming().shop_id))
+        && get(/databases/$(database)/documents/shops/$(incoming().shop_id)).data.ownerUid == incoming().shopOwnerUid;
+
+      allow update: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrderRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().order_code == existing().order_code
+        && incoming().idempotency_key == existing().idempotency_key
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().shop_id == existing().shop_id
+        && incoming().shopOwnerUid == existing().shopOwnerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          !(existing().status in ['delivered', 'cancelled', 'rejected', 'auto_rejected']) || isAdmin()
+        )
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'payment_status', 'riderUid', 'subtotal_inr', 'delivery_fee_inr', 'total_inr', 'updatedAt'
+          ])) ||
+          (existing().ownerUid == request.auth.uid
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().shopOwnerUid == request.auth.uid
+            && incoming().status in ['accepted', 'packing', 'ready_for_pickup', 'rejected']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'payment_status', 'updatedAt'])) ||
+          (('riderUid' in existing()) && existing().riderUid == request.auth.uid
+            && incoming().status in ['out_for_delivery', 'delivered']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      // Master Gate on Order Line Items Subcollection
+      match /items/{itemId} {
+        allow get: if isValidId(orderId) && isValidId(itemId) && isSignedIn()
+          && canAccessOrderDoc(get(/databases/$(database)/documents/orders/$(orderId)).data);
+        allow list: if isValidId(orderId) && isSignedIn()
+          && canAccessOrderDoc(get(/databases/$(database)/documents/orders/$(orderId)).data);
+        allow create: if isValidId(orderId)
+          && isValidId(itemId)
+          && isSignedIn()
+          && isValidOrderItemRecord(incoming())
+          && incoming().id == itemId
+          && incoming().order_id == orderId
+          && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+          && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(orderId)
+          && isValidId(itemId)
+          && isSignedIn()
+          && isValidOrderItemRecord(incoming())
+          && incoming().id == existing().id
+          && incoming().order_id == existing().order_id
+          && (isAdmin() || get(/databases/$(database)/documents/orders/$(orderId)).data.shopOwnerUid == request.auth.uid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      }
+    }
+
+    // Milk Subscriptions
+    match /milk_subscriptions/{subId} {
+      allow get: if isValidId(subId) && isSignedIn() && (
+        isAdmin() || existing().ownerUid == request.auth.uid || existing().shopOwnerUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.ownerUid == request.auth.uid || resource.data.shopOwnerUid == request.auth.uid
+      );
+      allow create: if isValidId(subId)
+        && isSignedIn()
+        && isValidMilkSubscriptionRecord(incoming())
+        && incoming().id == subId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/shops/$(incoming().shop_id))
+        && get(/databases/$(database)/documents/shops/$(incoming().shop_id)).data.ownerUid == incoming().shopOwnerUid;
+      allow update: if isValidId(subId)
+        && isSignedIn()
+        && isValidMilkSubscriptionRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().shop_id == existing().shop_id
+        && incoming().shopOwnerUid == existing().shopOwnerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'qty', 'months', 'slot', 'total_amount_inr', 'upfront_amount_inr', 'updatedAt'])) ||
+          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'slot', 'updatedAt']))
+        );
+      allow delete: if isValidId(subId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Platform Configuration
+    match /platform_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'main' && isSignedIn();
+      allow list: if false;
+      allow create, update: if isValidId(configId)
+        && configId == 'main'
+        && isAdmin()
+        && isValidPlatformConfigRecord(incoming())
+        && incoming().updatedAt == request.time;
+    }
+  }
+}

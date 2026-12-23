@@ -53,7 +53,7 @@ jobs:
         if: steps.detect.outputs.stack == 'react-vite'
         shell: bash
         env:
-          VITE_API_BASE_URL: ${{ secrets.API_BASE_URL || secrets.CAPACITOR_SERVER_URL }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.API_BASE_URL || secrets.CAPACITOR_SERVER_URL || 'https://ais-pre-gfrih4kcnzflsi4oav5bbk-22991854552.asia-southeast1.run.app' }}
         run: |
           if [ -f "package-lock.json" ]; then
             npm ci --legacy-peer-deps --no-audit --no-fund
@@ -61,7 +61,7 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
           npm run lint
-          ./node_modules/.bin/tsx --test src/lib/economics.test.ts src/lib/auth.test.ts src/lib/export.test.ts src/lib/subscriptions.test.ts src/lib/upi.test.ts
+          ./node_modules/.bin/tsx --test src/lib/economics.test.ts src/lib/auth.test.ts src/lib/export.test.ts src/lib/subscriptions.test.ts src/lib/upi.test.ts src/lib/mapCoords.test.ts
           npm run build
 
       - name: Upload built web bundle artifact
@@ -115,7 +115,7 @@ jobs:
           }
           EOF
 
-          npm install --legacy-peer-deps --no-audit --no-fund @capacitor/core@6.2.4 @capacitor/cli@6.2.4 @capacitor/android@6.2.4
+          npm install --legacy-peer-deps --no-audit --no-fund @capacitor/core@6.2.4 @capacitor/cli@6.2.4 @capacitor/android@6.2.4 @capacitor/preferences@6.0.3 @capacitor/status-bar@6.0.3
 
           node -e '
             const fs = require("fs");
@@ -156,7 +156,7 @@ jobs:
             cat <<'BGXML' > "$RES_DIR/values/ic_launcher_background.xml"
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="ic_launcher_background">#F3F5F4</color>
+              <color name="ic_launcher_background">#F5EFE4</color>
           </resources>
           BGXML
             if [ -f "$MONO_SRC" ]; then
@@ -171,6 +171,9 @@ jobs:
             let xml = fs.readFileSync(manifestPath, "utf8");
             if (!xml.includes("android:usesCleartextTraffic")) {
               xml = xml.replace(/<application\b/, "<application\n        android:usesCleartextTraffic=\"true\"");
+            }
+            if (!xml.includes("android:windowSoftInputMode")) {
+              xml = xml.replace(/<activity\b/, "<activity\n            android:windowSoftInputMode=\"adjustResize\"");
             }
             const perms = [
               "android.permission.INTERNET",
@@ -236,11 +239,17 @@ jobs:
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.webkit.GeolocationPermissions;
           import android.webkit.PermissionRequest;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
+          import android.view.View;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
           import java.util.ArrayList;
@@ -253,6 +262,17 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+                  View rootView = findViewById(android.R.id.content);
+                  if (rootView != null) {
+                      ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
+                          Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                          Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                          int bottomPad = Math.max(bars.bottom, ime.bottom);
+                          v.setPadding(bars.left, bars.top, bars.right, bottomPad);
+                          return WindowInsetsCompat.CONSUMED;
+                      });
+                  }
                   createNotificationChannel();
                   requestEssentialStartupPermissions();
               }
@@ -265,6 +285,12 @@ jobs:
                   }
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                       missing.add(Manifest.permission.RECORD_AUDIO);
+                  }
+                  if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                      missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                  }
+                  if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                      missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
                   }
                   if (Build.VERSION.SDK_INT >= 33
                           && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -354,6 +380,14 @@ jobs:
                                   }
                               });
                           }
+
+                          @Override
+                          public void onGeolocationPermissionsShowPrompt(
+                                  String origin,
+                                  GeolocationPermissions.Callback callback
+                          ) {
+                              callback.invoke(origin, true, false);
+                          }
                       });
                       getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                           @Override
@@ -370,6 +404,8 @@ jobs:
           JAVA
 
           # Target Android 15 (API 35) while supporting Android 7.0 (API 24) through latest Android
+          # Plus auto-increment versionCode so Obtainium/in-place updates never conflict
+          BUILD_NUM="${GITHUB_RUN_NUMBER:-1}"
           node -e '
             const fs = require("fs");
             const varsPath = "android/variables.gradle";
@@ -380,7 +416,15 @@ jobs:
               g = g.replace(/targetSdkVersion\s*=\s*\d+/g, "targetSdkVersion = 35");
               fs.writeFileSync(varsPath, g);
             }
-          '
+            const appGradle = "android/app/build.gradle";
+            if (fs.existsSync(appGradle)) {
+              let b = fs.readFileSync(appGradle, "utf8");
+              const vc = Number(process.env.BUILD_NUM || 1);
+              b = b.replace(/versionCode\s+\d+/, `versionCode ${vc}`);
+              b = b.replace(/versionName\s+"[^"]+"/, `versionName "2.0.${vc}"`);
+              fs.writeFileSync(appGradle, b);
+            }
+          ' BUILD_NUM="$BUILD_NUM"
 
           cd android
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -406,6 +450,7 @@ jobs:
             KS_ALIAS="$KEY_ALIAS"
             K_PASS="$KEY_PASSWORD"
           else
+            echo "::warning::KEYSTORE_BASE64 secret not set — generating temporary signing key. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Secrets so Play Protect trusts every release consistently and updates install without uninstalling."
             KS_PASS="kollurkartrelease"
             KS_ALIAS="kollurkart"
             K_PASS="kollurkartrelease"
@@ -439,7 +484,8 @@ jobs:
             --out "$GITHUB_WORKSPACE/kollur-kart.apk" \
             app-aligned.apk
           rm -f release-keystore.jks app-aligned.apk
-          "$APKSIGNER" verify --verbose "$GITHUB_WORKSPACE/kollur-kart.apk"
+          "$APKSIGNER" verify --verbose --print-certs "$GITHUB_WORKSPACE/kollur-kart.apk"
+          sha256sum "$GITHUB_WORKSPACE/kollur-kart.apk"
           ls -lh "$GITHUB_WORKSPACE/kollur-kart.apk"
 
       # --- Optional Flutter Android path (if pubspec.yaml + android/ are added later) ---
@@ -594,7 +640,7 @@ jobs:
                 tag_name: tag,
                 target_commitish: sha,
                 name: `Kollur Kart ${tag}`,
-                body: `Kollur Kart Android APK (${tag}).\n\nDownload **${assetName}** below and tap it on your Android phone to install.`,
+                body: `Kollur Kart Release APK (${tag}).\n\nDownload **${assetName}** below and tap to install.\n\n- Signed with APK Signature v1/v2/v3.\n- Compatible with **Obtainium** for automatic GitHub release updates.`,
                 draft: true,
                 prerelease: false,
               }),

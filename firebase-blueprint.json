@@ -1,0 +1,595 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Public minimal user account record without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "shop", "delivery", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private PII profile storing resident mobile number and apartment address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phone_e164": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "full_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "preferred_lang": {
+          "type": "string",
+          "enum": ["en", "te", "hi", "ur"]
+        },
+        "complex_id": {
+          "type": "number"
+        },
+        "block_tower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "flat_no": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "is_inside_kolluru_2bhk": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "full_name", "preferred_lang", "complex_id", "block_tower", "flat_no", "is_inside_kolluru_2bhk", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Verified platform administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "addedAt"]
+    },
+    "ShopRecord": {
+      "title": "ShopRecord",
+      "description": "Approved neighborhood grocery shop storefront metadata without owner PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "complex_id": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "is_open": {
+          "type": "boolean"
+        },
+        "is_approved": {
+          "type": "boolean"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "upi_id": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "open_time": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "close_time": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "holiday_note": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "complex_id", "category", "is_open", "is_approved", "ownerUid", "updatedAt"]
+    },
+    "ProductRecord": {
+      "title": "ProductRecord",
+      "description": "Shop catalog product listing with clean URL thumbnail.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shop_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name_en": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "unit_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "price_inr": {
+          "type": "number"
+        },
+        "mrp_inr": {
+          "type": "number"
+        },
+        "in_stock": {
+          "type": "boolean"
+        },
+        "low_stock": {
+          "type": "boolean"
+        },
+        "is_milk": {
+          "type": "boolean"
+        },
+        "thumb_url": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "shop_id", "ownerUid", "name_en", "category", "unit_label", "price_inr", "mrp_inr", "in_stock", "thumb_url", "updatedAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Placed grocery order with role-scoped PII isolation and line items in subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order_code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shop_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopOwnerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "riderUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customer_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "customer_phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "complex_id": {
+          "type": "number"
+        },
+        "block_tower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "flat_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "placed",
+            "accepted",
+            "packing",
+            "ready_for_pickup",
+            "out_for_delivery",
+            "delivered",
+            "auto_rejected",
+            "rejected",
+            "cancelled"
+          ]
+        },
+        "subtotal_inr": {
+          "type": "number"
+        },
+        "delivery_fee_inr": {
+          "type": "number"
+        },
+        "total_inr": {
+          "type": "number"
+        },
+        "door_pay_mode": {
+          "type": "string",
+          "enum": ["cash", "upi", "rider_qr"]
+        },
+        "payment_status": {
+          "type": "string",
+          "enum": ["pending", "paid"]
+        },
+        "delivery_pin": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "itemsSummary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "order_code",
+        "idempotency_key",
+        "ownerUid",
+        "shop_id",
+        "shopOwnerUid",
+        "customer_name",
+        "customer_phone",
+        "complex_id",
+        "block_tower",
+        "flat_no",
+        "status",
+        "subtotal_inr",
+        "delivery_fee_inr",
+        "total_inr",
+        "door_pay_mode",
+        "payment_status",
+        "itemCount",
+        "itemsSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItemRecord": {
+      "title": "OrderItemRecord",
+      "description": "Line item snapshot belonging to a parent OrderRecord.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "product_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title_snapshot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "unit_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "unit_price_inr": {
+          "type": "number"
+        },
+        "qty": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "auto_dropped_oos"]
+        }
+      },
+      "required": ["id", "order_id", "product_id", "title_snapshot", "unit_label", "unit_price_inr", "qty", "status"]
+    },
+    "MilkSubscriptionRecord": {
+      "title": "MilkSubscriptionRecord",
+      "description": "Recurring daily milk subscription for a verified resident.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shop_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopOwnerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "product_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "product_title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "qty": {
+          "type": "number"
+        },
+        "months": {
+          "type": "number"
+        },
+        "slot": {
+          "type": "string",
+          "enum": ["morning_6_8", "evening_5_7"]
+        },
+        "total_amount_inr": {
+          "type": "number"
+        },
+        "upfront_amount_inr": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused"]
+        },
+        "complex_id": {
+          "type": "number"
+        },
+        "block_tower": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "flat_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "shop_id",
+        "shopOwnerUid",
+        "product_id",
+        "product_title",
+        "qty",
+        "months",
+        "slot",
+        "total_amount_inr",
+        "upfront_amount_inr",
+        "status",
+        "complex_id",
+        "block_tower",
+        "flat_no",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformConfigRecord": {
+      "title": "PlatformConfigRecord",
+      "description": "Platform delivery pricing and maintenance settings managed by Admin.",
+      "type": "object",
+      "properties": {
+        "free_delivery_threshold_inr": {
+          "type": "number"
+        },
+        "fee_slab_small_inr": {
+          "type": "number"
+        },
+        "fee_slab_medium_inr": {
+          "type": "number"
+        },
+        "fee_slab_large_inr": {
+          "type": "number"
+        },
+        "max_cod_order_inr": {
+          "type": "number"
+        },
+        "maintenance_mode": {
+          "type": "boolean"
+        },
+        "maintenance_message": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "free_delivery_threshold_inr",
+        "fee_slab_small_inr",
+        "fee_slab_medium_inr",
+        "fee_slab_large_inr",
+        "max_cod_order_inr",
+        "maintenance_mode",
+        "maintenance_message",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Minimal user account document without PII."
+    },
+    "/users/{userId}/private/{profileId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private resident profile holding phone and apartment address."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role grant records."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/ShopRecord" },
+      "description": "Approved shops serving Kollur complexes."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductRecord" },
+      "description": "Shop catalog items with clean URL thumbnails."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Customer grocery orders with strict owner/shop/rider access."
+    },
+    "/orders/{orderId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItemRecord" },
+      "description": "Line item snapshots protected by Master Gate on parent order."
+    },
+    "/milk_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/MilkSubscriptionRecord" },
+      "description": "Monthly milk delivery subscriptions."
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfigRecord" },
+      "description": "Admin-managed delivery pricing and maintenance config."
+    }
+  }
+}

@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { createSeedState } from './src/data/seed.ts';
+import { ensurePointInsideComplex } from './src/lib/mapCoords.ts';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_CONFIG,
@@ -67,6 +69,8 @@ const ADMIN_SECRET_FILE = path.resolve(process.cwd(), '.kolluru-admin-secret.jso
 const SESSION_SECRET_FILE = path.resolve(process.cwd(), '.kolluru-session-secret.json');
 const PROFILES_FILE = path.resolve(process.cwd(), '.kolluru-profiles.json');
 const REFRESH_TOKENS_FILE = path.resolve(process.cwd(), '.kolluru-refresh-tokens.json');
+const REVOKED_TOKENS_FILE = path.resolve(process.cwd(), '.kolluru-revoked-tokens.json');
+const UPLOADS_DIR = path.resolve(process.cwd(), '.kolluru-uploads');
 const SESSION_TTL_MS = 24 * 3600 * 1000; // 24h access token
 const REFRESH_TTL_MS = 90 * 24 * 3600 * 1000; // 90-day rotating refresh token
 
@@ -112,7 +116,7 @@ function loadUserProfiles(): Record<string, SavedUserProfile> {
 
 function saveUserProfiles(profiles: Record<string, SavedUserProfile>): void {
   try {
-    fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles, null, 2), {
+    fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles), {
       encoding: 'utf-8',
       mode: 0o600,
     });
@@ -189,7 +193,7 @@ function saveAdminSecretCode(code: string): void {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(code, salt, 64).toString('hex');
   const record: AdminSecretRecord = { salt, hash, updated_at: new Date().toISOString() };
-  fs.writeFileSync(ADMIN_SECRET_FILE, JSON.stringify(record, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.writeFileSync(ADMIN_SECRET_FILE, JSON.stringify(record), { encoding: 'utf-8', mode: 0o600 });
 }
 
 function getEnvAdminCode(): string {
@@ -298,7 +302,7 @@ function loadRefreshTokens(): Record<string, RefreshTokenRecord> {
 
 function saveRefreshTokens(tokens: Record<string, RefreshTokenRecord>): void {
   try {
-    fs.writeFileSync(REFRESH_TOKENS_FILE, JSON.stringify(tokens, null, 2), {
+    fs.writeFileSync(REFRESH_TOKENS_FILE, JSON.stringify(tokens), {
       encoding: 'utf-8',
       mode: 0o600,
     });
@@ -307,20 +311,93 @@ function saveRefreshTokens(tokens: Record<string, RefreshTokenRecord>): void {
   }
 }
 
+function loadRevokedTokens(): Record<string, number> {
+  try {
+    if (fs.existsSync(REVOKED_TOKENS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(REVOKED_TOKENS_FILE, 'utf-8')) as Record<string, number>;
+      if (parsed && typeof parsed === 'object') {
+        const now = Date.now();
+        const active: Record<string, number> = {};
+        for (const [k, exp] of Object.entries(parsed)) {
+          if (typeof exp === 'number' && exp > now) active[k] = exp;
+        }
+        return active;
+      }
+    }
+  } catch {
+    // Ignore corrupt file
+  }
+  return {};
+}
+
+function saveRevokedTokens(revoked: Record<string, number>): void {
+  try {
+    fs.writeFileSync(REVOKED_TOKENS_FILE, JSON.stringify(revoked), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+  } catch {
+    // Safe fallback
+  }
+}
+
 const refreshTokens: Record<string, RefreshTokenRecord> = loadRefreshTokens();
+const revokedTokenHashes: Record<string, number> = loadRevokedTokens();
 
 function issueRefreshToken(phone_e164: string, role: PortalRole): { refresh_token: string; refresh_expires_at: number } {
-  const raw = crypto.randomBytes(32).toString('base64url');
-  const hash = hashRefreshToken(raw);
+  const normPhone = normalizePhone(phone_e164);
   const expiresAt = Date.now() + REFRESH_TTL_MS;
+  const payloadObj = {
+    v: 2,
+    phone_e164: normPhone,
+    role,
+    exp: expiresAt,
+    jti: crypto.randomBytes(12).toString('base64url'),
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`rt:${payloadB64}`).digest('base64url');
+  const signedToken = `v2.${payloadB64}.${sig}`;
+  const hash = hashRefreshToken(signedToken);
   refreshTokens[hash] = {
-    phone_e164: normalizePhone(phone_e164),
+    phone_e164: normPhone,
     role,
     expires_at: expiresAt,
     created_at: new Date().toISOString(),
   };
   saveRefreshTokens(refreshTokens);
-  return { refresh_token: raw, refresh_expires_at: expiresAt };
+  return { refresh_token: signedToken, refresh_expires_at: expiresAt };
+}
+
+function verifySignedRefreshToken(
+  rawToken: string
+): { phone_e164: string; role: PortalRole; expires_at: number } | null {
+  if (!rawToken.startsWith('v2.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(`rt:${payloadB64}`).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+      phone_e164?: string;
+      role?: PortalRole;
+      exp?: number;
+    };
+    if (!decoded.phone_e164 || !decoded.role || typeof decoded.exp !== 'number' || Date.now() > decoded.exp) {
+      return null;
+    }
+    return {
+      phone_e164: normalizePhone(decoded.phone_e164),
+      role: decoded.role,
+      expires_at: decoded.exp,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function consumeAndRotateRefreshToken(
@@ -328,27 +405,44 @@ function consumeAndRotateRefreshToken(
 ): { phone_e164: string; role: PortalRole; refresh_token: string; refresh_expires_at: number } | null {
   if (!rawToken || rawToken.length < 24) return null;
   const oldHash = hashRefreshToken(rawToken);
+  if (revokedTokenHashes[oldHash]) return null;
+
   const record = refreshTokens[oldHash];
-  if (!record || Date.now() > record.expires_at) {
-    if (record) {
-      delete refreshTokens[oldHash];
-      saveRefreshTokens(refreshTokens);
-    }
-    return null;
+  if (record && Date.now() <= record.expires_at) {
+    delete refreshTokens[oldHash];
+    const next = issueRefreshToken(record.phone_e164, record.role);
+    return {
+      phone_e164: record.phone_e164,
+      role: record.role,
+      refresh_token: next.refresh_token,
+      refresh_expires_at: next.refresh_expires_at,
+    };
   }
-  delete refreshTokens[oldHash];
-  const next = issueRefreshToken(record.phone_e164, record.role);
-  return {
-    phone_e164: record.phone_e164,
-    role: record.role,
-    refresh_token: next.refresh_token,
-    refresh_expires_at: next.refresh_expires_at,
-  };
+
+  // Fallback for stateless v2 HMAC tokens across container restarts
+  const verified = verifySignedRefreshToken(rawToken);
+  if (verified) {
+    const next = issueRefreshToken(verified.phone_e164, verified.role);
+    return {
+      phone_e164: verified.phone_e164,
+      role: verified.role,
+      refresh_token: next.refresh_token,
+      refresh_expires_at: next.refresh_expires_at,
+    };
+  }
+
+  if (record) {
+    delete refreshTokens[oldHash];
+    saveRefreshTokens(refreshTokens);
+  }
+  return null;
 }
 
 function revokeRefreshToken(rawToken: string): void {
   if (!rawToken) return;
   const hash = hashRefreshToken(rawToken);
+  revokedTokenHashes[hash] = Date.now() + REFRESH_TTL_MS;
+  saveRevokedTokens(revokedTokenHashes);
   if (refreshTokens[hash]) {
     delete refreshTokens[hash];
     saveRefreshTokens(refreshTokens);
@@ -362,6 +456,58 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   next();
+}
+
+const TERMINAL_ORDER_STATUSES: OrderStatus[] = ['delivered', 'cancelled', 'rejected', 'auto_rejected'];
+
+function deleteProofFileIfLocal(url?: string): void {
+  const val = (url || '').trim();
+  const match = val.match(/^\/uploads\/proofs\/([a-zA-Z0-9._-]+)$/);
+  if (!match) return;
+  const proofsDir = path.resolve(UPLOADS_DIR, 'proofs');
+  const target = path.resolve(proofsDir, match[1]);
+  if (!target.startsWith(proofsDir + path.sep)) return;
+  try {
+    if (fs.existsSync(target)) {
+      fs.unlinkSync(target);
+    }
+  } catch {
+    // Safe ignore if already removed
+  }
+}
+
+/**
+ * Removes customer UPI payment screenshot from order record & deletes local proof image
+ * once an order completes (delivered, cancelled, rejected, auto_rejected) so the DB stays data-only.
+ */
+function cleanupOrderPaymentProof(order: Order): boolean {
+  if (!order.payment_screenshot_url && !order.payment_screenshot_at) {
+    return false;
+  }
+  deleteProofFileIfLocal(order.payment_screenshot_url);
+  delete order.payment_screenshot_url;
+  delete order.payment_screenshot_at;
+  return true;
+}
+
+function sweepOrphanedProofFiles(orders: Order[]): void {
+  const proofsDir = path.resolve(UPLOADS_DIR, 'proofs');
+  try {
+    if (!fs.existsSync(proofsDir)) return;
+    const activeFiles = new Set(
+      orders
+        .filter((o) => !TERMINAL_ORDER_STATUSES.includes(o.status) && typeof o.payment_screenshot_url === 'string')
+        .map((o) => o.payment_screenshot_url!.trim())
+    );
+    for (const file of fs.readdirSync(proofsDir)) {
+      const publicUrl = `/uploads/proofs/${file}`;
+      if (!activeFiles.has(publicUrl)) {
+        deleteProofFileIfLocal(publicUrl);
+      }
+    }
+  } catch {
+    // Ignore cleanup sweep errors
+  }
 }
 
 let db: AppStatePayload = loadDatabase();
@@ -421,12 +567,18 @@ function loadDatabase(): AppStatePayload {
           }
           return entry;
         });
-        // Migrate legacy Kolluru branding -> Kollur and backfill shop UPI IDs
+        // Ensure every shop sits strictly INSIDE its Complex 1-3 real Kollur 2BHK boundary
         const seedShops = createSeedState().shops;
-        parsed.shops = parsed.shops.map((shop) => {
+        parsed.shops = parsed.shops.map((shop, idx) => {
           const seeded = seedShops.find((s) => s.id === shop.id);
+          const candidateCoords = seeded
+            ? { lat: seeded.lat, lng: seeded.lng }
+            : { lat: shop.lat, lng: shop.lng };
+          const inside = ensurePointInsideComplex(shop.complex_id, candidateCoords, idx);
           return {
             ...shop,
+            lat: inside.lat,
+            lng: inside.lng,
             upi_id: isValidUpiId(shop.upi_id) ? shop.upi_id : seeded?.upi_id || `${shop.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}@okicici`,
             upi_name: shop.upi_name || shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
             name_i18n: {
@@ -437,10 +589,17 @@ function loadDatabase(): AppStatePayload {
             },
           };
         });
-        parsed.orders = parsed.orders.map((order) => ({
-          ...order,
-          door_pay_mode: normalizeDoorPayMode(order.door_pay_mode),
-        }));
+        parsed.orders = parsed.orders.map((order) => {
+          const nextOrder: Order = {
+            ...order,
+            door_pay_mode: normalizeDoorPayMode(order.door_pay_mode),
+          };
+          if (TERMINAL_ORDER_STATUSES.includes(nextOrder.status)) {
+            cleanupOrderPaymentProof(nextOrder);
+          }
+          return nextOrder;
+        });
+        sweepOrphanedProofFiles(parsed.orders);
         return parsed;
       }
     }
@@ -454,7 +613,7 @@ function loadDatabase(): AppStatePayload {
 
 function saveDatabase(state: AppStatePayload): void {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(state, null, 2), 'utf-8');
+    fs.writeFileSync(DB_FILE, JSON.stringify(state), 'utf-8');
   } catch {
     // Safe fallback if read-only fs
   }
@@ -530,6 +689,7 @@ function runAutoRejectSweep(): boolean {
       const deadlineMs = new Date(order.accept_deadline_at).getTime();
       if (Number.isFinite(deadlineMs) && now >= deadlineMs) {
         order.status = 'auto_rejected';
+        cleanupOrderPaymentProof(order);
         order.events.push({
           id: `ev-ar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           order_id: order.id,
@@ -559,6 +719,7 @@ function sanitizeProductThumbUrl(raw?: string): string | null {
   const val = (raw || '').trim();
   if (!val) return null;
   if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
+  if (/^\/uploads\/(products|proofs)\/[a-zA-Z0-9._-]+$/.test(val) && val.length <= 256) return val;
   if (/^https:\/\//i.test(val) && val.length <= 512) return val;
   // Allow clean WebP/JPEG/PNG data URLs for product photos & payment screenshots; strictly disallow SVG/HTML scripts
   if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 3_000_000) {
@@ -567,16 +728,48 @@ function sanitizeProductThumbUrl(raw?: string): string | null {
   return null;
 }
 
-function normalizeOpenWaBaseUrl(rawUrl: string): string {
+function normalizeGatewayBaseUrl(rawUrl: string): string {
   return rawUrl
     .trim()
     .replace(/\/+$/, '')
     .replace(/\/api$/i, '');
 }
 
+async function dispatchWahaCoreMessage(waPhoneDigits: string, message: string): Promise<boolean> {
+  const rawBaseUrl = process.env.WAHA_BASE_URL || '';
+  const baseUrl = normalizeGatewayBaseUrl(rawBaseUrl);
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
+
+  const session = (process.env.WAHA_SESSION || 'default').trim() || 'default';
+  const apiKey = (process.env.WAHA_API_KEY || '').trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    // Matches devlikeapro/waha Core REST API: POST /api/sendText
+    const endpoint = `${baseUrl}/api/sendText`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['X-Api-Key'] = apiKey;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        session,
+        chatId: `${waPhoneDigits}@c.us`,
+        text: message,
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Promise<boolean> {
   const rawBaseUrl = process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL || '';
-  const baseUrl = normalizeOpenWaBaseUrl(rawBaseUrl);
+  const baseUrl = normalizeGatewayBaseUrl(rawBaseUrl);
   if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
 
   const sessionId = (process.env.OPENWA_SESSION_ID || 'default').trim() || 'default';
@@ -605,9 +798,107 @@ async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Pr
   }
 }
 
+function resolveAllowedOrigin(originHeader?: string): string | null {
+  if (!originHeader) return null;
+  const origin = originHeader.trim();
+  const fixedAllowed = new Set<string>([
+    'capacitor://localhost',
+    'http://localhost',
+    'https://localhost',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const extraOrigin = (process.env.ALLOWED_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (appUrl) fixedAllowed.add(appUrl);
+  if (extraOrigin) fixedAllowed.add(extraOrigin);
+  if (fixedAllowed.has(origin)) return origin;
+  if (/^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin)) return origin;
+  return null;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '6mb' }));
+  app.use(express.json({ limit: '4mb' }));
+
+  // Compress API JSON responses automatically via gzip to save bandwidth on mobile/APK
+  app.use('/api', (req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEnc)) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const jsonStr = JSON.stringify(body);
+      if (Buffer.byteLength(jsonStr, 'utf-8') < 1024) {
+        return origJson(body);
+      }
+      const gz = zlib.gzipSync(jsonStr, { level: 6 });
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Length', String(gz.length));
+      return res.send(gz);
+    }) as Response['json'];
+    next();
+  });
+
+  // Simple in-memory rate limit on auth code/OTP routes to block brute force
+  const authAttemptLog = new Map<string, { count: number; resetAt: number }>();
+  const checkAuthRateLimit = (req: Request, res: Response): boolean => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    const now = Date.now();
+    const cur = authAttemptLog.get(ip);
+    if (!cur || now > cur.resetAt) {
+      authAttemptLog.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+      return true;
+    }
+    if (cur.count >= 30) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
+      return false;
+    }
+    cur.count += 1;
+    return true;
+  };
+
+  // Origin-checked CORS for Capacitor Android/iOS apps and hosted Cloud Run previews
+  app.use((req, res, next) => {
+    const allowedOrigin = resolveAllowedOrigin(req.headers.origin);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Webhook-Secret');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Serve compressed user/shop uploads safely from confined directory
+  fs.mkdirSync(path.join(UPLOADS_DIR, 'products'), { recursive: true });
+  fs.mkdirSync(path.join(UPLOADS_DIR, 'proofs'), { recursive: true });
+  app.use(
+    '/uploads',
+    (_req, res, next) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      next();
+    },
+    express.static(UPLOADS_DIR)
+  );
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      server_time: new Date().toISOString(),
+      waha_configured: Boolean(process.env.WAHA_BASE_URL),
+      openwa_configured: Boolean(process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL),
+    });
+  });
 
   app.get('/api/state', (req, res) => {
     runAutoRejectSweep();
@@ -626,8 +917,10 @@ async function startServer() {
   // Dispatched OTP cache for strict verification (expires after 10 minutes)
   const pendingOtps: Record<string, { code: string; expires_at: number; created_at: string }> = {};
 
-  // Dispatches 4-digit verification code via OpenWA / WhatsGateway or WhatsApp URL (routes 9963 / admin phone straight to PIN)
+  // Dispatches 4-digit verification code via WAHA/OpenWA or WhatsApp URL,
+  // routes 9963 directly to Admin PIN, and logs in shopkeepers/riders directly via their assigned partner code
   app.post('/api/auth/otp/send', async (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
     const raw = String(req.body?.phone ?? '');
     const resolved = resolveLoginIdentifier(raw);
     const phone = resolved.phone;
@@ -637,7 +930,7 @@ async function startServer() {
     if (resolved.allow && resolved.allow.role === 'admin') {
       res.json({
         success: true,
-        phone_e164: phone,
+        phone_e164: resolved.usedCode ? 'Admin Shortcut' : phone,
         is_admin_shortcut: true,
         admin_setup_required: !isAdminCodeConfigured(),
         admin_code_required: isAdminCodeConfigured(),
@@ -648,8 +941,32 @@ async function startServer() {
       return;
     }
 
+    // Shopkeeper or Delivery Rider signing in with their Admin-assigned login code
+    if (resolved.usedCode && resolved.allow && (resolved.allow.role === 'shop' || resolved.allow.role === 'delivery')) {
+      const role = resolved.allow.role;
+      const token = signSessionToken(phone, role);
+      const refresh = issueRefreshToken(phone, role);
+      const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: resolved.allow.label });
+      res.json({
+        success: true,
+        is_staff_code_login: true,
+        status: 'authenticated',
+        phone_e164: phone,
+        role,
+        shop_id: resolved.allow.shop_id ?? null,
+        rider_id: resolved.allow.rider_id ?? null,
+        label: resolved.allow.label,
+        token,
+        refresh_token: refresh.refresh_token,
+        refresh_expires_at: refresh.refresh_expires_at,
+        profile: savedProfile,
+        message: `Signed in as ${resolved.allow.label}.`,
+      });
+      return;
+    }
+
     if (cleanDigits.length < 10) {
-      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+      res.status(400).json({ error: 'Enter a valid 10-digit WhatsApp number or assigned partner code.' });
       return;
     }
 
@@ -664,10 +981,12 @@ async function startServer() {
     const waMsg = `*${code}* is your Kollur Kart login code.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
-    const openwaSent = await dispatchOpenWaMessage(waPhone, waMsg);
+    const wahaSent = await dispatchWahaCoreMessage(waPhone, waMsg);
+    const openwaSent = wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
+    const gatewaySent = wahaSent || openwaSent;
 
     const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
-    if (!openwaSent && n8nWebhook) {
+    if (!gatewaySent && n8nWebhook) {
       fetch(n8nWebhook, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -685,12 +1004,16 @@ async function startServer() {
     res.json({
       success: true,
       phone_e164: phone,
-      openwa_sent: openwaSent,
+      openwa_sent: gatewaySent,
+      waha_sent: wahaSent,
+      gateway_provider: wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
       resolved_role: resolved.allow?.role ?? 'customer',
       resolved_label: resolved.allow?.label ?? undefined,
-      message: openwaSent
-        ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
-        : `Verification code ready for WhatsApp (+${waPhone}). Enter 4-digit code to sign in.`,
+      message: wahaSent
+        ? `Verification code sent via WAHA to WhatsApp (+${waPhone}).`
+        : openwaSent
+          ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
+          : `Verification code ready for WhatsApp (+${waPhone}). Enter 4-digit code to sign in.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
     });
@@ -698,6 +1021,7 @@ async function startServer() {
 
   // Direct Admin Login via shortcut (9963) + private Admin Security Code (still cryptographically verified!)
   app.post('/api/auth/admin/direct', (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
     const raw = String(req.body?.identifier ?? '');
     const adminCode = String(req.body?.admin_code ?? '').trim();
     const resolved = resolveLoginIdentifier(raw);
@@ -1258,11 +1582,14 @@ async function startServer() {
         : `Status updated to ${nextStatus}.`;
     const note = String(req.body?.note || defaultNote).slice(0, 200);
     order.status = nextStatus;
+    const cleanedProof = TERMINAL_ORDER_STATUSES.includes(nextStatus)
+      ? cleanupOrderPaymentProof(order)
+      : false;
     order.events.push({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       order_id: order.id,
       status: nextStatus,
-      note,
+      note: cleanedProof ? `${note} Payment proof deleted after completion.` : note,
       created_at: new Date().toISOString(),
     });
 
@@ -1497,10 +1824,17 @@ async function startServer() {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    if (TERMINAL_ORDER_STATUSES.includes(order.status)) {
+      res.status(409).json({ error: 'Completed or cancelled orders cannot accept new payment screenshots.' });
+      return;
+    }
     const safeProof = sanitizeProductThumbUrl(req.body?.screenshot_url);
     if (!safeProof) {
       res.status(400).json({ error: 'Invalid screenshot image. Please upload a JPG, PNG, or WebP photo.' });
       return;
+    }
+    if (order.payment_screenshot_url && order.payment_screenshot_url !== safeProof) {
+      deleteProofFileIfLocal(order.payment_screenshot_url);
     }
     const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
     const uploadedAt = new Date().toISOString();
@@ -1593,6 +1927,141 @@ async function startServer() {
     };
     saveDatabase(db);
     res.json({ order });
+  });
+
+  // Compressed photo uploader: Cloudinary -> ImgBB -> confined local /uploads storage
+  app.post('/api/upload-image', async (req, res) => {
+    const rawDataUrl = String(req.body?.data_url ?? '').trim();
+    const match = rawDataUrl.match(/^data:image\/(webp|jpeg|jpg|png);base64,([a-zA-Z0-9+/=]+)$/);
+    if (!match || rawDataUrl.length > 3_000_000) {
+      res.status(400).json({ error: 'Invalid image payload. Supported: compressed WebP, JPEG, or PNG.' });
+      return;
+    }
+    const mimeSubtype = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
+    const ext = mimeSubtype === 'jpeg' ? 'jpg' : mimeSubtype;
+    const base64Body = match[2];
+    const folder = req.body?.folder === 'proofs' ? 'proofs' : 'products';
+
+    // 1) Optional free Cloudinary CDN upload (unsigned preset configured in server env)
+    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+    const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || '').trim();
+    if (cloudName && uploadPreset) {
+      try {
+        const form = new URLSearchParams();
+        form.set('file', rawDataUrl);
+        form.set('upload_preset', uploadPreset);
+        form.set('folder', `kollur-kart/${folder}`);
+        const cloudResp = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        if (cloudResp.ok) {
+          const cloudData = (await cloudResp.json()) as { secure_url?: string };
+          if (cloudData.secure_url && /^https:\/\//i.test(cloudData.secure_url)) {
+            res.json({ url: cloudData.secure_url, provider: 'cloudinary' });
+            return;
+          }
+        }
+      } catch {
+        // Fall through cleanly to next free host / local storage
+      }
+    }
+
+    // 2) Optional free ImgBB hosting
+    const imgbbKey = (process.env.IMGBB_API_KEY || '').trim();
+    if (imgbbKey) {
+      try {
+        const form = new URLSearchParams();
+        form.set('key', imgbbKey);
+        form.set('image', base64Body);
+        const bbResp = await fetch('https://api.imgbb.com/1/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString(),
+        });
+        if (bbResp.ok) {
+          const bbData = (await bbResp.json()) as { data?: { url?: string } };
+          if (bbData.data?.url && /^https:\/\//i.test(bbData.data.url)) {
+            res.json({ url: bbData.data.url, provider: 'imgbb' });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to local confined uploads storage
+      }
+    }
+
+    // 3) Confined local uploads directory (/uploads/...)
+    const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const targetDir = path.resolve(UPLOADS_DIR, folder);
+    const resolvedFile = path.resolve(targetDir, fileName);
+    if (!resolvedFile.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(resolvedFile, Buffer.from(base64Body, 'base64'));
+      res.json({ url: `/uploads/${folder}/${fileName}`, provider: 'local' });
+    } catch {
+      // Safe fallback to compact WebP/JPEG data URL on read-only serverless fs
+      res.json({ url: rawDataUrl, provider: 'inline' });
+    }
+  });
+
+  // Live Rider GPS heartbeat (updates rider location & active delivery orders)
+  app.post('/api/rider/location', (req, res) => {
+    const verifiedSession = extractVerifiedSession(req);
+    if (!verifiedSession || (verifiedSession.role !== 'delivery' && verifiedSession.role !== 'admin')) {
+      res.status(403).json({ error: 'Only an authenticated delivery rider or admin can broadcast GPS location.' });
+      return;
+    }
+    const lat = Number(req.body?.lat);
+    const lng = Number(req.body?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      res.status(400).json({ error: 'Valid GPS latitude and longitude are required.' });
+      return;
+    }
+    const heading = typeof req.body?.heading === 'number' && Number.isFinite(req.body.heading) ? Math.round(req.body.heading) : undefined;
+    const accuracy = typeof req.body?.accuracy === 'number' && Number.isFinite(req.body.accuracy) ? Math.round(req.body.accuracy) : undefined;
+    const staffEntry = db.staff_allowlist.find(
+      (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
+    );
+    const requestedRiderId = typeof req.body?.rider_id === 'string' ? req.body.rider_id.trim() : '';
+    const riderId =
+      verifiedSession.role === 'admin' && requestedRiderId
+        ? requestedRiderId
+        : staffEntry?.rider_id || requestedRiderId || db.riders[0]?.id || 'rider-1';
+
+    const nowIso = new Date().toISOString();
+    const riderProfile = db.riders.find((r) => r.id === riderId);
+    if (riderProfile) {
+      riderProfile.last_lat = Number(lat.toFixed(6));
+      riderProfile.last_lng = Number(lng.toFixed(6));
+      riderProfile.last_location_at = nowIso;
+    }
+
+    const riderLocation = {
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      ...(heading !== undefined ? { heading } : {}),
+      ...(accuracy !== undefined ? { accuracy } : {}),
+      updated_at: nowIso,
+    };
+
+    const updatedOrderIds: string[] = [];
+    for (const order of db.orders) {
+      if (
+        order.rider_id === riderId &&
+        ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(order.status)
+      ) {
+        order.rider_location = riderLocation;
+        updatedOrderIds.push(order.id);
+      }
+    }
+    saveDatabase(db);
+    res.json({ ok: true, rider_id: riderId, rider_location: riderLocation, updated_order_ids: updatedOrderIds });
   });
 
   // Shopkeeper self-service Open / Holiday Pause toggle
@@ -1888,12 +2357,14 @@ async function startServer() {
       return;
     }
     const shopId = `shop-c${complexId}-${Date.now()}`;
+    const complexSlot = db.shops.filter((s) => s.complex_id === complexId).length;
+    const insidePoint = ensurePointInsideComplex(complexId, null, complexSlot);
     const shop: Shop = {
       id: shopId,
       name_i18n: { en: name, te: name, hi: name, ur: name },
       complex_id: complexId,
-      lat: 17.448 + complexId * 0.002,
-      lng: 78.257 + complexId * 0.003,
+      lat: insidePoint.lat,
+      lng: insidePoint.lng,
       map_x: complexId === 1 ? 24 : complexId === 2 ? 54 : 84,
       map_y: 52,
       category: String(req.body?.category || 'Daily Groceries'),
@@ -1960,27 +2431,87 @@ async function startServer() {
   app.post('/api/admin/allowlist', (req, res) => {
     const phone = normalizePhone(String(req.body?.phone_e164 || ''));
     const role = req.body?.role as StaffAllowlistEntry['role'];
-    if (!phone || !['shop', 'delivery', 'admin'].includes(role)) {
-      res.status(400).json({ error: 'Valid phone number and role required.' });
+    if (!phone || phone.replace(/\D/g, '').length < 10 || !['shop', 'delivery', 'admin'].includes(role)) {
+      res.status(400).json({ error: 'Valid 10-digit mobile number and role required.' });
       return;
     }
     const existingIdx = db.staff_allowlist.findIndex((s) => normalizePhone(s.phone_e164) === phone);
     const prev = existingIdx >= 0 ? db.staff_allowlist[existingIdx] : undefined;
     const isPrimary = phone === '+919030197951';
+    const cleanLabel = String(req.body?.label || prev?.label || `${role} staff`).trim();
+
+    let resolvedShopId: string | null = null;
+    if (role === 'shop') {
+      const requestedShopId = typeof req.body?.shop_id === 'string' && req.body.shop_id.trim() ? req.body.shop_id.trim() : null;
+      const ownedShop = db.shops.find((s) => s.owner_phone && normalizePhone(s.owner_phone) === phone);
+      resolvedShopId = requestedShopId || prev?.shop_id || ownedShop?.id || null;
+    }
+
+    let resolvedRiderId: string | null = null;
+    if (role === 'delivery') {
+      const requestedRiderId = typeof req.body?.rider_id === 'string' && req.body.rider_id.trim() ? req.body.rider_id.trim() : null;
+      const existingRider =
+        (requestedRiderId && db.riders.find((r) => r.id === requestedRiderId)) ||
+        (prev?.rider_id && db.riders.find((r) => r.id === prev.rider_id)) ||
+        db.riders.find((r) => r.phone_e164 && normalizePhone(r.phone_e164) === phone) ||
+        db.riders.find((r) => r.name.trim().toLowerCase() === cleanLabel.toLowerCase());
+
+      if (existingRider) {
+        existingRider.name = cleanLabel;
+        existingRider.phone_e164 = phone;
+        if (typeof req.body?.is_active === 'boolean') {
+          existingRider.is_active = req.body.is_active;
+        }
+        resolvedRiderId = existingRider.id;
+      } else {
+        const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'rider';
+        const newRider = {
+          id: `rider-${slug}-${Date.now().toString(36).slice(-4)}`,
+          name: cleanLabel,
+          phone_e164: phone,
+          assigned_complex_ids: [1, 2, 3] as ComplexId[],
+          cash_limit_inr: 5000,
+          is_active: typeof req.body?.is_active === 'boolean' ? req.body.is_active : true,
+        };
+        db.riders.push(newRider);
+        resolvedRiderId = newRider.id;
+      }
+    }
+
+    const requestedCode =
+      typeof req.body?.login_code === 'string' ? req.body.login_code.trim().slice(0, 16) : '';
+    let resolvedLoginCode = requestedCode || prev?.login_code;
+    if (!resolvedLoginCode && (role === 'shop' || role === 'delivery')) {
+      const prefix = role === 'shop' ? 's' : 'r';
+      resolvedLoginCode = `${prefix}${Math.floor(1000 + Math.random() * 9000)}`;
+    }
+    if (resolvedLoginCode) {
+      const loweredCode = resolvedLoginCode.toLowerCase();
+      if (loweredCode === '9963' && role !== 'admin') {
+        res.status(400).json({ error: 'Code 9963 is reserved. Choose another partner code.' });
+        return;
+      }
+      const duplicateCode = db.staff_allowlist.find(
+        (s) =>
+          normalizePhone(s.phone_e164) !== phone &&
+          typeof s.login_code === 'string' &&
+          s.login_code.trim().toLowerCase() === loweredCode
+      );
+      if (duplicateCode) {
+        res.status(409).json({ error: `Login code "${resolvedLoginCode}" is already used by ${duplicateCode.label}.` });
+        return;
+      }
+    }
+
     const entry: StaffAllowlistEntry = {
       phone_e164: phone,
       role,
-      shop_id: role === 'shop' ? req.body?.shop_id || prev?.shop_id || db.shops[0]?.id || null : null,
-      rider_id: role === 'delivery' ? req.body?.rider_id || prev?.rider_id || db.riders[0]?.id || null : null,
-      label: String(req.body?.label || prev?.label || `${role} staff`).trim(),
+      shop_id: resolvedShopId,
+      rider_id: resolvedRiderId,
+      label: cleanLabel,
       approved_by: '+919030197951',
       is_active: isPrimary ? true : typeof req.body?.is_active === 'boolean' ? req.body.is_active : prev?.is_active ?? true,
-      login_code:
-        typeof req.body?.login_code === 'string'
-          ? req.body.login_code.trim()
-            ? req.body.login_code.trim().slice(0, 16)
-            : prev?.login_code
-          : prev?.login_code,
+      login_code: resolvedLoginCode,
     };
     if (existingIdx >= 0) {
       db.staff_allowlist[existingIdx] = { ...db.staff_allowlist[existingIdx], ...entry };

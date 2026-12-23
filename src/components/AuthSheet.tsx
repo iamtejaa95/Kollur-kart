@@ -20,6 +20,7 @@ import {
   verifyOtpLogin,
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
+import { useFirebase } from './FirebaseProvider';
 import type { Dictionary } from '../lib/i18n';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
 
@@ -63,6 +64,7 @@ export function AuthSheet({
   onSignOut,
   onClose,
 }: AuthSheetProps) {
+  const { firebaseUser, isFirebaseAdmin, signInWithGoogle, signOutFirebase } = useFirebase();
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [step, setStep] = useState<AuthStep>('phone');
   const [phone, setPhone] = useState(currentPhone || '');
@@ -77,14 +79,46 @@ export function AuthSheet({
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
 
-  const handleSendOtp = async (e?: FormEvent) => {
-    if (e) e.preventDefault();
+  const handleGoogleSignIn = async () => {
     playClickTick();
-    const cleaned = phone.trim();
+    setLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await signInWithGoogle();
+      if (currentPhone && currentRole) {
+        setInfoMessage(`Cloud backup linked (${res.user.email || 'Google'}).`);
+        return;
+      }
+      onAuthenticated({
+        phone_e164: res.profile?.phone_e164 || `uid:${res.user.uid.slice(0, 12)}`,
+        role: res.role,
+        shop_id: null,
+        rider_id: null,
+        label: res.user.displayName || res.profile?.full_name || 'Verified Resident',
+        token: await res.user.getIdToken(),
+        refresh_expires_at: Date.now() + 90 * 24 * 3600 * 1000,
+        profile: res.profile,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to complete Google sign in.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendOtp = async (e?: FormEvent, overrideInput?: string) => {
+    if (e) e.preventDefault();
+    if (loading) return;
+    playClickTick();
+    const cleaned = (overrideInput ?? phone).trim();
     const digits = cleaned.replace(/\D/g, '');
-    const isShortStaffOrAdminCode = /^[a-z0-9]{4,16}$/i.test(cleaned) && !/^\d{5,9}$/.test(cleaned);
+    const isShortStaffOrAdminCode =
+      cleaned.toLowerCase() === '9963' ||
+      (cleaned.length >= 4 && cleaned.length <= 16 && /^[a-z0-9_-]+$/i.test(cleaned) && !/^\d{10,12}$/.test(cleaned));
     if (!isShortStaffOrAdminCode && digits.length < 10) {
-      setError('Please enter a valid 10-digit mobile number.');
+      setError('Please enter a valid 10-digit mobile number or assigned partner code.');
       return;
     }
     setLoading(true);
@@ -94,8 +128,26 @@ export function AuthSheet({
       const res = await sendWhatsAppOtp(cleaned);
       if (res.is_admin_shortcut) {
         setAdminShortcutMode(true);
+        setAdminCode('');
         setStep(res.admin_setup_required ? 'admin_setup' : 'admin_code');
         setInfoMessage(res.message);
+        return;
+      }
+      if (res.is_staff_code_login && res.status === 'authenticated' && res.token && res.role) {
+        setAdminShortcutMode(false);
+        setAuthToken(res.token);
+        onAuthenticated({
+          phone_e164: res.phone_e164,
+          role: res.role,
+          shop_id: res.shop_id ?? null,
+          rider_id: res.rider_id ?? null,
+          label: res.label || 'Partner Staff',
+          token: res.token,
+          refresh_token: res.refresh_token,
+          refresh_expires_at: res.refresh_expires_at,
+          profile: res.profile ?? null,
+        });
+        onClose();
         return;
       }
       setAdminShortcutMode(false);
@@ -116,7 +168,7 @@ export function AuthSheet({
       setOtp('');
       setInfoMessage(res.message || '4-digit verification code sent to your WhatsApp.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send OTP via WhatsApp.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your number or partner code.');
     } finally {
       setLoading(false);
     }
@@ -331,6 +383,36 @@ export function AuthSheet({
               <p className="text-[11px] pt-1" style={{ color: 'var(--kk-ink-muted)' }}>
                 Signed in for up to 90 days automatically — no repeat WhatsApp OTP needed.
               </p>
+              <div
+                className="pt-2 mt-1 flex items-center justify-between gap-2 text-xs"
+                style={{ borderTop: '1px solid var(--kk-border)' }}
+              >
+                <span style={{ color: 'var(--kk-ink-muted)' }}>
+                  {firebaseUser
+                    ? `Cloud sync: ${firebaseUser.email || 'Connected'}${isFirebaseAdmin ? ' (Admin)' : ''}`
+                    : 'Cloud backup not linked'}
+                </span>
+                {firebaseUser ? (
+                  <button
+                    type="button"
+                    onClick={() => void signOutFirebase()}
+                    className="font-semibold cursor-pointer hover:underline"
+                    style={{ color: 'var(--kk-ink-muted)' }}
+                  >
+                    Unlink
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="font-semibold cursor-pointer hover:underline disabled:opacity-60"
+                    style={{ color: 'var(--kk-primary)' }}
+                  >
+                    Connect Google
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-3.5">
@@ -343,7 +425,7 @@ export function AuthSheet({
                       className="block text-xs font-medium mb-1.5"
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
-                      Mobile number (WhatsApp)
+                      Mobile number (WhatsApp) or Partner Code
                     </label>
                     <input
                       id="auth-phone"
@@ -351,7 +433,14 @@ export function AuthSheet({
                       required
                       autoFocus
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPhone(val);
+                        setError(null);
+                        if (step === 'phone' && !loading && val.trim() === '9963') {
+                          void handleSendOtp(undefined, '9963');
+                        }
+                      }}
                       dir="ltr"
                       autoComplete="tel"
                       className="w-full px-3.5 py-3 rounded-xl text-sm tabular-nums"
@@ -360,7 +449,7 @@ export function AuthSheet({
                         border: '1px solid var(--kk-border)',
                         color: 'var(--kk-ink)',
                       }}
-                      placeholder="+91 9XXXXXXXXX"
+                      placeholder="+91 9XXXXXXXXX or partner code"
                     />
                   </div>
 
@@ -375,13 +464,53 @@ export function AuthSheet({
                   >
                     <MessageCircle size={18} aria-hidden="true" />
                     <span className="text-sm">
-                      {loading ? 'Sending...' : 'Send OTP via WhatsApp'}
+                      {loading ? 'Checking...' : 'Continue with WhatsApp or Code'}
                     </span>
                   </button>
 
                   <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                    🔒 We send a one-time 4-digit verification code to your WhatsApp to keep your account safe.
+                    Residents verify once via WhatsApp · Shopkeepers &amp; riders can sign in directly with their assigned code.
                   </p>
+
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-grow border-t" style={{ borderColor: 'var(--kk-border)' }} />
+                    <span className="px-2.5 text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                      or sign in instantly
+                    </span>
+                    <div className="flex-grow border-t" style={{ borderColor: 'var(--kk-border)' }} />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="w-full py-3 px-4 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all kk-morph-btn"
+                    style={{
+                      backgroundColor: 'var(--kk-surface-muted)',
+                      border: '1px solid var(--kk-border-strong)',
+                      color: 'var(--kk-ink)',
+                    }}
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    <span>Continue with Google</span>
+                  </button>
                 </form>
               )}
 

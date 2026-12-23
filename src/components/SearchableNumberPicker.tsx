@@ -22,8 +22,9 @@ interface SearchableNumberPickerProps {
 }
 
 /**
- * Tactile, searchable number picker designed for mobile and desktop.
- * Type any number (e.g., "42" or "402") to jump straight to that option and tap to select.
+ * Tactile, keyboard-aware searchable number picker for mobile & desktop.
+ * Anchors inside the active visualViewport above the mobile soft keyboard
+ * and provides a 1-tap instant selection pill right below the search bar.
  */
 export function SearchableNumberPicker({
   id,
@@ -39,15 +40,44 @@ export function SearchableNumberPicker({
 }: SearchableNumberPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [viewportBox, setViewportBox] = useState<{ top: number; height: number } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      const t = window.setTimeout(() => inputRef.current?.focus(), 60);
-      return () => window.clearTimeout(t);
+    if (!open) {
+      setViewportBox(null);
+      return undefined;
     }
-    return undefined;
+
+    setQuery('');
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        setViewportBox({
+          top: Math.max(0, Math.round(vv.offsetTop)),
+          height: Math.max(240, Math.round(vv.height)),
+        });
+      } else {
+        setViewportBox({
+          top: 0,
+          height: window.innerHeight,
+        });
+      }
+    };
+
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewport);
+    vv?.addEventListener('scroll', updateViewport);
+    window.addEventListener('resize', updateViewport);
+
+    const t = window.setTimeout(() => inputRef.current?.focus(), 60);
+    return () => {
+      window.clearTimeout(t);
+      vv?.removeEventListener('resize', updateViewport);
+      vv?.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
+    };
   }, [open]);
 
   const selectedOption = options.find((o) => o.value === value);
@@ -85,11 +115,20 @@ export function SearchableNumberPicker({
     cleanCustom.length > 0 &&
     !options.some((o) => o.value.toUpperCase() === cleanCustom);
 
+  const quickPickTarget =
+    query.trim().length > 0
+      ? filtered[0] ?? (canUseCustom ? { value: cleanCustom, label: `${customPrefix}${cleanCustom}`.trim() } : null)
+      : null;
+
   const pickValue = (val: string) => {
     playClickTick();
     onChange(val);
     setOpen(false);
   };
+
+  const maxCardHeight = viewportBox
+    ? Math.max(210, Math.min(480, viewportBox.height - 24))
+    : undefined;
 
   return (
     <>
@@ -119,27 +158,33 @@ export function SearchableNumberPicker({
 
       {open && (
         <div
-          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-x-0 z-[100] flex items-start sm:items-center justify-center px-3 pb-3 sm:p-4"
+          style={{
+            top: viewportBox ? `${viewportBox.top}px` : 0,
+            height: viewportBox ? `${viewportBox.height}px` : '100dvh',
+            paddingTop: 'max(0.75rem, var(--kk-safe-top, 0px))',
+          }}
           role="dialog"
           aria-modal="true"
           aria-label={`Search and select ${label}`}
         >
           <div
-            className="absolute inset-0 backdrop-blur-xs"
+            className="fixed inset-0 backdrop-blur-xs"
             style={{ backgroundColor: 'var(--kk-backdrop)' }}
             onClick={() => setOpen(false)}
           />
 
           <div
-            className="relative z-10 w-full sm:max-w-sm max-h-[70vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+            className="relative z-10 w-full sm:max-w-sm flex flex-col overflow-hidden rounded-3xl kk-sheet-in"
             style={{
+              maxHeight: maxCardHeight ? `${maxCardHeight}px` : '75dvh',
               backgroundColor: 'var(--kk-surface)',
               border: '1px solid var(--kk-border)',
               boxShadow: 'var(--kk-shadow)',
             }}
           >
             <div
-              className="p-4 pb-3 space-y-3"
+              className="p-3.5 sm:p-4 pb-3 space-y-2.5 shrink-0"
               style={{ borderBottom: '1px solid var(--kk-border)' }}
             >
               <div className="flex items-center justify-between gap-3">
@@ -185,7 +230,7 @@ export function SearchableNumberPicker({
                   }}
                   dir="ltr"
                   placeholder={searchPlaceholder}
-                  className="w-full ps-9 pe-9 py-2.5 rounded-xl text-sm tabular-nums"
+                  className="w-full ps-9 pe-9 py-2.5 rounded-xl text-base sm:text-sm tabular-nums"
                   style={{
                     backgroundColor: 'var(--kk-canvas)',
                     border: '1px solid var(--kk-border)',
@@ -204,10 +249,25 @@ export function SearchableNumberPicker({
                   </button>
                 )}
               </div>
+
+              {quickPickTarget && (
+                <button
+                  type="button"
+                  onClick={() => pickValue(quickPickTarget.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between cursor-pointer kk-morph-btn"
+                  style={{
+                    backgroundColor: 'var(--kk-primary)',
+                    color: 'var(--kk-primary-contrast)',
+                  }}
+                >
+                  <span dir="ltr">Select {quickPickTarget.label}</span>
+                  <Check size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-1.5" role="listbox">
-              {canUseCustom && (
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2" role="listbox">
+              {canUseCustom && quickPickTarget?.value !== cleanCustom && (
                 <button
                   type="button"
                   onClick={() => pickValue(cleanCustom)}
@@ -227,7 +287,7 @@ export function SearchableNumberPicker({
 
               {filtered.length === 0 && !canUseCustom ? (
                 <p
-                  className="py-8 text-center text-xs font-medium"
+                  className="py-6 text-center text-xs font-medium"
                   style={{ color: 'var(--kk-ink-subtle)' }}
                 >
                   No matching number found.
@@ -243,7 +303,7 @@ export function SearchableNumberPicker({
                         role="option"
                         aria-selected={selected}
                         onClick={() => pickValue(opt.value)}
-                        className="px-2.5 py-2.5 rounded-xl text-xs font-semibold tabular-nums flex items-center justify-center gap-1 cursor-pointer kk-morph-btn"
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl text-xs font-semibold tabular-nums flex items-center justify-center gap-1 cursor-pointer kk-morph-btn"
                         style={{
                           backgroundColor: selected
                             ? 'var(--kk-primary)'

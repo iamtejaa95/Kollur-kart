@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, WifiOff } from 'lucide-react';
+import noInternetArt from '../assets/images/sticker_no_internet.png?inline';
 import { KolluruLogo } from './KolluruLogo';
 
 interface ColdStartLoaderProps {
@@ -25,11 +26,11 @@ export function ColdStartLoader({
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setMinAnimDone(true), 2000);
+    const timer = window.setTimeout(() => setMinAnimDone(true), 1400);
     return () => window.clearTimeout(timer);
   }, []);
 
-  const readyToDismiss = minAnimDone && isDataReady && isOnline;
+  const readyToDismiss = minAnimDone && isOnline;
 
   useEffect(() => {
     if (isOnline) return;
@@ -46,10 +47,10 @@ export function ColdStartLoader({
 
   return (
     <div
-      className={`fixed inset-0 z-[90] flex flex-col items-center justify-center px-6 ${
+      className={`fixed inset-0 flex flex-col items-center justify-center px-6 ${
         exiting ? 'kk-loader-exit' : ''
       }`}
-      style={{ backgroundColor: 'var(--kk-canvas)' }}
+      style={{ zIndex: 9999, backgroundColor: 'var(--kk-canvas)' }}
       aria-label="Loading Kollur Kart"
     >
       <div className="relative flex items-center justify-center w-44 h-44">
@@ -82,17 +83,25 @@ export function ColdStartLoader({
       <div className="mt-4 flex flex-col items-center gap-3 text-center min-h-[72px]">
         {!isOnline ? (
           <div
-            className="max-w-xs px-4 py-3 rounded-2xl flex flex-col items-center gap-2.5"
+            className="max-w-xs px-5 py-4 rounded-3xl flex flex-col items-center gap-2.5 kk-card-morph-in"
             style={{
               backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
+              border: '1px solid var(--kk-border-strong)',
               boxShadow: 'var(--kk-shadow)',
             }}
           >
-            <div className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-status-amber)' }}>
+            <img
+              src={noInternetArt}
+              alt="Sleepy kitten next to a disconnected plug"
+              className="h-24 w-auto object-contain kk-sticker"
+            />
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--kk-status-amber)' }}>
               <WifiOff size={15} aria-hidden="true" />
-              <span>Waiting for internet connection...</span>
+              <span>No internet connection</span>
             </div>
+            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+              Turn on Wi-Fi or mobile data to open Kollur Kart.
+            </p>
             <button
               type="button"
               onClick={onRetryConnection}

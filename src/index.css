@@ -1,107 +1,118 @@
 @import "tailwindcss";
 
 /*
- * Kollur Kart Design System — Crisp Market Chalk, Pure Paper, Deep Pine, Slate Indigo & Signal Amber
- * 60% cool neutral canvas · 30% clean white/obsidian surfaces · 10% purposeful Pine & Slate accents
- * Zero warm-cream or terracotta AI clichés. Strictly respects prefers-color-scheme with AA+ contrast.
+ * Kollur Kart Design System — Textured Linen Cream, Alabaster Ivory & Roasted Espresso Brown
+ * 60% warm textured cream canvas · 30% ivory cream elevated cards · 10% espresso & caramel accents
+ * Delicate top rim lights, soft warm diffused shadows, and frosted glass surfaces.
  */
 :root {
   color-scheme: light dark;
-  --kk-primary: #0F6240;
-  --kk-primary-hover: #0B4D32;
-  --kk-primary-soft: rgba(15, 98, 64, 0.10);
-  --kk-primary-contrast: #FFFFFF;
+  --kk-primary: #4E311F;
+  --kk-primary-hover: #3B2416;
+  --kk-primary-soft: rgba(78, 49, 31, 0.09);
+  --kk-primary-contrast: #FCF7EE;
 
-  --kk-accent: #244A75;
-  --kk-accent-ink: #1B395B;
-  --kk-accent-soft: rgba(36, 74, 117, 0.10);
+  --kk-accent: #8B5A2B;
+  --kk-accent-ink: #6D431D;
+  --kk-accent-soft: rgba(139, 90, 43, 0.11);
 
-  --kk-teal: #0E6470;
-  --kk-teal-soft: rgba(14, 100, 112, 0.10);
+  --kk-teal: #70503D;
+  --kk-teal-soft: rgba(112, 80, 61, 0.10);
 
-  --kk-ochre: #A16207;
-  --kk-ochre-soft: rgba(161, 98, 7, 0.12);
+  --kk-ochre: #9A5F1A;
+  --kk-ochre-soft: rgba(154, 95, 26, 0.12);
 
-  --kk-canvas: #F3F5F4;
-  --kk-surface: #FFFFFF;
-  --kk-surface-muted: #E8EEEC;
-  --kk-studio-bg: #F6F8F7;
+  --kk-canvas: #F5EFE4;
+  --kk-surface: #FCF9F2;
+  --kk-surface-muted: #ECE3D3;
+  --kk-studio-bg: #EFE6D6;
 
-  --kk-ink: #121715;
-  --kk-ink-muted: #4A5550;
-  --kk-ink-subtle: #66736D;
-  --kk-border: #D9E1DD;
-  --kk-border-strong: #BFCAC4;
+  --kk-ink: #231710;
+  --kk-ink-muted: #5C4A3D;
+  --kk-ink-subtle: #7D6A5B;
+  --kk-border: rgba(78, 49, 31, 0.12);
+  --kk-border-strong: rgba(78, 49, 31, 0.24);
 
-  --kk-status-green: #0F6240;
-  --kk-status-green-soft: rgba(15, 98, 64, 0.10);
-  --kk-status-amber: #B45309;
-  --kk-status-amber-soft: rgba(180, 83, 9, 0.11);
-  --kk-status-red: #B91C1C;
-  --kk-status-red-soft: #FEEAEA;
+  --kk-status-green: #2F6A45;
+  --kk-status-green-soft: rgba(47, 106, 69, 0.11);
+  --kk-status-amber: #A45B17;
+  --kk-status-amber-soft: rgba(164, 91, 23, 0.12);
+  --kk-status-red: #A8322D;
+  --kk-status-red-soft: rgba(168, 50, 45, 0.10);
 
-  --kk-shadow: 0 12px 28px rgba(18, 23, 21, 0.08), 0 2px 6px rgba(18, 23, 21, 0.04);
-  --kk-shadow-dock: 0 16px 36px rgba(12, 31, 23, 0.18), 0 4px 12px rgba(12, 31, 23, 0.08);
+  --kk-shadow-card-rest: 0 4px 16px -4px rgba(46, 29, 17, 0.06), 0 1px 3px rgba(46, 29, 17, 0.03), inset 0 1px 0 rgba(255, 253, 249, 0.92);
+  --kk-shadow: 0 14px 32px -8px rgba(46, 29, 17, 0.10), 0 3px 8px -2px rgba(46, 29, 17, 0.04), inset 0 1px 0 rgba(255, 253, 249, 0.94);
+  --kk-shadow-dock: 0 18px 42px -10px rgba(42, 24, 13, 0.20), 0 4px 12px rgba(42, 24, 13, 0.08), inset 0 1px 0 rgba(255, 253, 248, 0.88);
+  --kk-shadow-btn: 0 4px 12px -2px rgba(78, 49, 31, 0.20), inset 0 1px 0 rgba(255, 246, 232, 0.22);
 
-  --kk-logo-bg: #FFFFFF;
-  --kk-logo-outer: #0F6240;
-  --kk-logo-inner: #244A75;
+  --kk-logo-bg: #FCF9F2;
+  --kk-logo-outer: #4E311F;
+  --kk-logo-inner: #8B5A2B;
 
-  --kk-backdrop: rgba(14, 19, 17, 0.56);
-  --kk-glass-bar: rgba(255, 255, 255, 0.88);
-  --kk-glass-canvas: rgba(243, 245, 244, 0.90);
-  --kk-glass-dock: rgba(255, 255, 255, 0.92);
+  --kk-backdrop: rgba(34, 22, 14, 0.56);
+  --kk-glass-bar: rgba(252, 249, 242, 0.82);
+  --kk-glass-canvas: rgba(245, 239, 228, 0.84);
+  --kk-glass-dock: rgba(252, 249, 242, 0.86);
+
+  --kk-paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
 
   --kk-ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
   --kk-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+  --kk-native-top: 0px;
+  --kk-native-bottom: 0px;
+  --kk-safe-top: max(env(safe-area-inset-top, 0px), var(--kk-native-top, 0px));
+  --kk-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--kk-native-bottom, 0px));
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --kk-primary: #34C78A;
-    --kk-primary-hover: #53D49E;
-    --kk-primary-soft: rgba(52, 199, 138, 0.16);
-    --kk-primary-contrast: #081811;
+    --kk-primary: #C89462;
+    --kk-primary-hover: #D8A776;
+    --kk-primary-soft: rgba(200, 148, 98, 0.16);
+    --kk-primary-contrast: #1B110A;
 
-    --kk-accent: #6BA5E7;
-    --kk-accent-ink: #DCEBFF;
-    --kk-accent-soft: rgba(107, 165, 231, 0.16);
+    --kk-accent: #8C5832;
+    --kk-accent-ink: #E5BA8C;
+    --kk-accent-soft: rgba(200, 148, 98, 0.15);
 
-    --kk-teal: #49B8C7;
-    --kk-teal-soft: rgba(73, 184, 199, 0.16);
+    --kk-teal: #B59981;
+    --kk-teal-soft: rgba(181, 153, 129, 0.15);
 
-    --kk-ochre: #F5B841;
-    --kk-ochre-soft: rgba(245, 184, 65, 0.16);
+    --kk-ochre: #E6A94D;
+    --kk-ochre-soft: rgba(230, 169, 77, 0.15);
 
-    --kk-canvas: #0E1210;
-    --kk-surface: #151B18;
-    --kk-surface-muted: #1E2622;
-    --kk-studio-bg: #1B231F;
+    --kk-canvas: #16110D;
+    --kk-surface: #211914;
+    --kk-surface-muted: #2D221B;
+    --kk-studio-bg: #271E18;
 
-    --kk-ink: #F2F5F3;
-    --kk-ink-muted: #BCC8C2;
-    --kk-ink-subtle: #8C9A93;
-    --kk-border: #29332E;
-    --kk-border-strong: #394640;
+    --kk-ink: #F5EDE2;
+    --kk-ink-muted: #CBBBA8;
+    --kk-ink-subtle: #9E8D7A;
+    --kk-border: rgba(245, 237, 226, 0.11);
+    --kk-border-strong: rgba(245, 237, 226, 0.22);
 
-    --kk-status-green: #4ADE9B;
-    --kk-status-green-soft: rgba(74, 222, 155, 0.15);
-    --kk-status-amber: #F5A524;
-    --kk-status-amber-soft: rgba(245, 165, 36, 0.15);
-    --kk-status-red: #F87171;
-    --kk-status-red-soft: rgba(248, 113, 113, 0.16);
+    --kk-status-green: #69C28A;
+    --kk-status-green-soft: rgba(105, 194, 138, 0.15);
+    --kk-status-amber: #E8A653;
+    --kk-status-amber-soft: rgba(232, 166, 83, 0.15);
+    --kk-status-red: #F07A73;
+    --kk-status-red-soft: rgba(240, 122, 115, 0.16);
 
-    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.30);
-    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(52, 199, 138, 0.28);
+    --kk-shadow-card-rest: 0 6px 18px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 240, 220, 0.06);
+    --kk-shadow: 0 16px 36px rgba(0, 0, 0, 0.50), 0 3px 8px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 240, 220, 0.08);
+    --kk-shadow-dock: 0 18px 42px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(200, 148, 98, 0.22), inset 0 1px 0 rgba(255, 240, 220, 0.10);
+    --kk-shadow-btn: 0 4px 14px -2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 246, 232, 0.24);
 
-    --kk-logo-bg: #1E2622;
-    --kk-logo-outer: #34C78A;
-    --kk-logo-inner: #6BA5E7;
+    --kk-logo-bg: #2B211A;
+    --kk-logo-outer: #D8A776;
+    --kk-logo-inner: #B57D4C;
 
-    --kk-backdrop: rgba(6, 9, 8, 0.74);
-    --kk-glass-bar: rgba(21, 27, 24, 0.86);
-    --kk-glass-canvas: rgba(14, 18, 16, 0.88);
-    --kk-glass-dock: rgba(21, 27, 24, 0.90);
+    --kk-backdrop: rgba(10, 7, 5, 0.76);
+    --kk-glass-bar: rgba(33, 25, 20, 0.84);
+    --kk-glass-canvas: rgba(22, 17, 13, 0.86);
+    --kk-glass-dock: rgba(33, 25, 20, 0.88);
+    --kk-paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
   }
 }
 
@@ -109,10 +120,23 @@
   html,
   body {
     background-color: var(--kk-canvas);
+    background-image:
+      radial-gradient(ellipse 95% 42% at 50% -6%, rgba(255, 251, 242, 0.72), transparent 68%),
+      var(--kk-paper-grain);
+    background-attachment: fixed;
     color: var(--kk-ink);
     font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    html,
+    body {
+      background-image:
+        radial-gradient(ellipse 95% 42% at 50% -6%, rgba(200, 148, 98, 0.08), transparent 68%),
+        var(--kk-paper-grain);
+    }
   }
 
   html[lang="ur"] body {
@@ -151,6 +175,22 @@
     appearance: none;
     display: none;
   }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="time"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
 }
 
 .morph-spring {
@@ -165,20 +205,21 @@
 
 .kk-glass-bar {
   background-color: var(--kk-glass-bar);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: 0 4px 18px -6px rgba(46, 29, 17, 0.08), inset 0 -1px 0 rgba(255, 253, 249, 0.45);
 }
 
 .kk-glass-canvas {
   background-color: var(--kk-glass-canvas);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
 }
 
 .kk-glass-dock {
   background-color: var(--kk-glass-dock);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
 }
 
 @keyframes kkCardFanLeft {
@@ -301,6 +342,7 @@
 
 .kk-morph-btn {
   border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 248, 236, 0.16);
   transition:
     border-radius 340ms var(--kk-ease-spring),
     transform 260ms var(--kk-ease-spring),
@@ -312,6 +354,7 @@
 .kk-morph-btn:hover {
   border-radius: 20px;
   transform: translate3d(0, -1px, 0);
+  box-shadow: var(--kk-shadow-btn);
 }
 
 .kk-morph-btn:active {
@@ -345,7 +388,7 @@
 }
 
 .kk-qty-stepper[data-active="true"] {
-  box-shadow: 0 5px 16px rgba(15, 98, 64, 0.24);
+  box-shadow: var(--kk-shadow-btn);
   animation: kkStepperPop 300ms var(--kk-ease-spring);
 }
 
@@ -355,6 +398,7 @@
 
 .kk-morph-card {
   border-radius: 22px;
+  box-shadow: var(--kk-shadow-card-rest);
   transition:
     border-radius 360ms var(--kk-ease-apple),
     transform 320ms var(--kk-ease-spring),
@@ -385,7 +429,7 @@
 
 .kk-morph-nav[data-active="true"] {
   border-radius: 999px;
-  box-shadow: 0 4px 14px rgba(15, 98, 64, 0.22);
+  box-shadow: var(--kk-shadow-btn);
 }
 
 .kk-morph-nav:active {
@@ -406,7 +450,7 @@
 }
 
 .kk-dock-pill[data-active="true"] {
-  box-shadow: 0 6px 18px rgba(15, 98, 64, 0.26);
+  box-shadow: var(--kk-shadow-btn);
 }
 
 .kk-dock-label {
@@ -554,8 +598,71 @@
   animation: kkToastPop 2400ms var(--kk-ease-apple) forwards;
 }
 
+.pt-safe {
+  padding-top: var(--kk-safe-top);
+}
+
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, var(--kk-safe-bottom));
+}
+
+/* Warm Cream & Espresso OpenStreetMap / Leaflet Integration */
+.kk-leaflet-container {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans', system-ui, sans-serif;
+  background-color: var(--kk-studio-bg) !important;
+  z-index: 1;
+}
+
+.kk-leaflet-container .leaflet-tile-pane {
+  filter: sepia(0.24) saturate(0.86) brightness(0.99) contrast(0.97);
+}
+
+@media (prefers-color-scheme: dark) {
+  .kk-leaflet-container .leaflet-tile-pane {
+    filter: invert(0.91) hue-rotate(190deg) sepia(0.26) brightness(0.88) contrast(0.92);
+  }
+}
+
+.kk-leaflet-container .leaflet-control-zoom a {
+  background-color: var(--kk-surface) !important;
+  color: var(--kk-ink) !important;
+  border-color: var(--kk-border) !important;
+}
+
+.kk-leaflet-container .leaflet-popup-content-wrapper,
+.kk-leaflet-container .leaflet-popup-tip {
+  background-color: var(--kk-surface) !important;
+  color: var(--kk-ink) !important;
+  border: 1px solid var(--kk-border) !important;
+  box-shadow: var(--kk-shadow) !important;
+}
+
+.kk-leaflet-container .leaflet-popup-content-wrapper {
+  border-radius: 16px !important;
+}
+
+.kk-leaflet-div-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+@keyframes kkRiderPulse {
+  0% {
+    transform: scale(0.9);
+    box-shadow: 0 0 0 0 rgba(78, 49, 31, 0.55);
+  }
+  70% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 14px rgba(78, 49, 31, 0);
+  }
+  100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 0 0 rgba(78, 49, 31, 0);
+  }
+}
+
+.kk-rider-pulse {
+  animation: kkRiderPulse 1.8s ease-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -572,6 +679,7 @@
   .kk-shimmer,
   .kk-confetti-dot,
   .kk-toast-pop,
+  .kk-rider-pulse,
   .kk-qty-stepper[data-active="true"] {
     animation: none !important;
   }

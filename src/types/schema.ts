@@ -200,6 +200,14 @@ export interface OrderEvent {
   created_at: string;
 }
 
+export interface RiderLocation {
+  lat: number;
+  lng: number;
+  heading?: number;
+  accuracy?: number;
+  updated_at: string;
+}
+
 export interface Order {
   id: string;
   order_code: string;
@@ -212,6 +220,7 @@ export interface Order {
   flat_no: string;
   shop_id: string;
   rider_id: string | null;
+  rider_location?: RiderLocation;
   status: OrderStatus;
   subtotal_inr: number;
   delivery_fee_inr: number;
@@ -262,6 +271,9 @@ export interface RiderProfile {
   assigned_complex_ids: ComplexId[];
   cash_limit_inr: number;
   is_active: boolean;
+  last_lat?: number;
+  last_lng?: number;
+  last_location_at?: string;
 }
 
 export type HomeLayoutMode = 'smart_ecommerce' | 'editorial' | 'compact_express';

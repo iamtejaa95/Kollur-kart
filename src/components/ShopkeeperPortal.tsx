@@ -36,7 +36,7 @@ import {
   normalizeCategories,
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
-import { compressImageFile } from '../lib/imageUpload';
+import { uploadCompressedImage } from '../lib/imageUpload';
 import { getEffectiveMonthlySubPrice, normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import { isUpiDoorMode } from '../lib/upi';
 import type {
@@ -167,8 +167,13 @@ export function ShopkeeperPortal({
     setNewPhotoBusy(true);
     setFeedback(null);
     try {
-      const dataUrl = await compressImageFile(file, { maxDim: 720, quality: 0.82 });
-      setNewPhotoUrl(dataUrl);
+      const uploadedUrl = await uploadCompressedImage(file, {
+        maxDim: 600,
+        quality: 0.72,
+        targetMaxBytes: 55 * 1024,
+        folder: 'products',
+      });
+      setNewPhotoUrl(uploadedUrl);
       playSuccessChime();
       setFeedback('Photo ready — tap Add to publish it for customers.');
     } catch (err) {
@@ -183,8 +188,13 @@ export function ShopkeeperPortal({
     setUploadingProductId(prod.id);
     setFeedback(null);
     try {
-      const dataUrl = await compressImageFile(file, { maxDim: 720, quality: 0.82 });
-      await patchShopProduct(prod.id, { thumb_url: dataUrl });
+      const uploadedUrl = await uploadCompressedImage(file, {
+        maxDim: 600,
+        quality: 0.72,
+        targetMaxBytes: 55 * 1024,
+        folder: 'products',
+      });
+      await patchShopProduct(prod.id, { thumb_url: uploadedUrl });
       await onRefresh();
       playSuccessChime();
       setFeedback(`Photo updated for ${pickText(prod.name_i18n, lang)} — live for customers.`);

@@ -4,7 +4,9 @@ import {
   ArrowUp,
   Ban,
   BarChart3,
+  Check,
   Clock,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -18,6 +20,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  UserPlus,
   Wrench,
 } from 'lucide-react';
 import {
@@ -115,8 +118,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const [staffRole, setStaffRole] = useState<StaffAllowlistEntry['role']>('shop');
   const [staffLabel, setStaffLabel] = useState('');
   const [staffLoginCode, setStaffLoginCode] = useState('');
-  const [staffShopId, setStaffShopId] = useState<string>(state.shops[0]?.id || '');
-  const [staffRiderId, setStaffRiderId] = useState<string>(state.riders[0]?.id || '');
+  const [copiedStaffCode, setCopiedStaffCode] = useState<string | null>(null);
 
   const [threshold, setThreshold] = useState(String(state.config.free_delivery_threshold_inr));
   const [slabSmall, setSlabSmall] = useState(String(state.config.fee_slab_small_inr));
@@ -299,16 +301,18 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
 
   const handleAddAllowlist = (e: FormEvent) => {
     e.preventDefault();
-    if (!staffPhone.trim()) return;
+    const digits = staffPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setNotice('Enter a valid 10-digit WhatsApp mobile number.');
+      return;
+    }
     void exec(
       () =>
         adminSaveAllowlist({
           phone_e164: staffPhone.trim(),
           role: staffRole,
-          label: staffLabel.trim() || `${staffRole} account`,
+          label: staffLabel.trim() || `${staffRole === 'delivery' ? 'Rider' : staffRole === 'shop' ? 'Shopkeeper' : 'Admin'} Partner`,
           login_code: staffLoginCode.trim() || undefined,
-          shop_id: staffRole === 'shop' ? staffShopId || state.shops[0]?.id || null : null,
-          rider_id: staffRole === 'delivery' ? staffRiderId || state.riders[0]?.id || null : null,
           is_active: true,
         }),
       'Partner account approved and login code saved.'
@@ -2242,133 +2246,222 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       {/* Staff Allowlist & Rider Cash-Hand Limits */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-            Staff Allowlist
-          </h2>
+          <div>
+            <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
+              Staff Allowlist
+            </h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+              Add shopkeepers, delivery riders, or admins. Partners can sign in using their phone or short code.
+            </p>
+          </div>
+
           <form
             onSubmit={handleAddAllowlist}
-            className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-2"
+            className="p-4 sm:p-5 rounded-2xl space-y-3.5"
             style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
           >
-            <input
-              type="text"
-              value={staffLabel}
-              onChange={(e) => setStaffLabel(e.target.value)}
-              placeholder="Name / shop label"
-              className="px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-            <input
-              type="tel"
-              value={staffPhone}
-              onChange={(e) => setStaffPhone(e.target.value)}
-              placeholder="+91 9XXXXXXXXX"
-              dir="ltr"
-              className="px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-            <select
-              value={staffRole}
-              onChange={(e) => setStaffRole(e.target.value as StaffAllowlistEntry['role'])}
-              className="px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            >
-              <option value="shop">Shopkeeper</option>
-              <option value="delivery">Delivery Rider</option>
-              <option value="admin">Admin</option>
-            </select>
-            {staffRole === 'shop' ? (
-              <select
-                value={staffShopId}
-                onChange={(e) => setStaffShopId(e.target.value)}
-                className="px-3 py-2 rounded-xl text-xs"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              >
-                {state.shops.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {pickText(s.name_i18n, lang)} (C{s.complex_id})
-                  </option>
-                ))}
-              </select>
-            ) : staffRole === 'delivery' ? (
-              <select
-                value={staffRiderId}
-                onChange={(e) => setStaffRiderId(e.target.value)}
-                className="px-3 py-2 rounded-xl text-xs"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              >
-                {state.riders.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} (C{r.assigned_complex_ids.join(', C')})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div className="px-3 py-2 text-[11px] flex items-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                Full owner access
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="staff-name-input"
+                  className="block text-xs font-semibold mb-1.5"
+                  style={{ color: 'var(--kk-ink-muted)' }}
+                >
+                  Partner Name
+                </label>
+                <input
+                  id="staff-name-input"
+                  type="text"
+                  value={staffLabel}
+                  onChange={(e) => setStaffLabel(e.target.value)}
+                  placeholder="e.g. Uday or Sri Sai Store"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
               </div>
-            )}
-            <div className="sm:col-span-2 flex gap-2">
-              <input
-                type="text"
-                value={staffLoginCode}
-                onChange={(e) => setStaffLoginCode(e.target.value)}
-                placeholder="Private login code (e.g. ks482)"
-                className="flex-1 px-3 py-2 rounded-xl text-xs"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  playClickTick();
-                  const prefix = staffRole === 'shop' ? 's' : staffRole === 'delivery' ? 'r' : 'a';
-                  const rnd = Math.floor(1000 + Math.random() * 9000);
-                  setStaffLoginCode(`${prefix}${rnd}`);
-                }}
-                className="px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--kk-surface-muted)',
-                  color: 'var(--kk-ink)',
-                  border: '1px solid var(--kk-border)',
-                }}
-              >
-                Generate Code
-              </button>
+
+              <div>
+                <label
+                  htmlFor="staff-phone-input"
+                  className="block text-xs font-semibold mb-1.5"
+                  style={{ color: 'var(--kk-ink-muted)' }}
+                >
+                  WhatsApp Mobile Number
+                </label>
+                <input
+                  id="staff-phone-input"
+                  type="tel"
+                  inputMode="tel"
+                  value={staffPhone}
+                  onChange={(e) => setStaffPhone(e.target.value)}
+                  placeholder="+91 9XXXXXXXXX"
+                  dir="ltr"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="staff-role-select"
+                  className="block text-xs font-semibold mb-1.5"
+                  style={{ color: 'var(--kk-ink-muted)' }}
+                >
+                  Role
+                </label>
+                <select
+                  id="staff-role-select"
+                  value={staffRole}
+                  onChange={(e) => setStaffRole(e.target.value as StaffAllowlistEntry['role'])}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-medium"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                >
+                  <option value="shop">Shopkeeper</option>
+                  <option value="delivery">Delivery Rider</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="staff-code-input"
+                  className="block text-xs font-semibold mb-1.5"
+                  style={{ color: 'var(--kk-ink-muted)' }}
+                >
+                  Private Login Code (Optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="staff-code-input"
+                    type="text"
+                    value={staffLoginCode}
+                    onChange={(e) => setStaffLoginCode(e.target.value)}
+                    placeholder="e.g. r5546"
+                    dir="ltr"
+                    className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 rounded-xl text-sm tabular-nums"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playClickTick();
+                      const prefix = staffRole === 'shop' ? 's' : staffRole === 'delivery' ? 'r' : 'a';
+                      const rnd = Math.floor(1000 + Math.random() * 9000);
+                      setStaffLoginCode(`${prefix}${rnd}`);
+                    }}
+                    className="min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    style={{
+                      backgroundColor: 'var(--kk-surface-muted)',
+                      color: 'var(--kk-ink)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    Generate
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--kk-ink-subtle)' }}>
+              {staffRole === 'delivery'
+                ? 'A new rider profile across Complex 1–3 is created automatically when saved.'
+                : staffRole === 'shop'
+                  ? 'Links automatically to any shop matching this mobile number.'
+                  : 'Grants full Kollur Kart owner control.'}
+            </p>
+
             <button
               type="submit"
-              className="sm:col-span-2 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer kk-morph-btn"
               style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
             >
-              Approve &amp; Save Partner Code
+              <UserPlus size={16} aria-hidden="true" />
+              <span>Approve &amp; Save Partner</span>
             </button>
           </form>
-          <div
-            className="rounded-2xl divide-y overflow-hidden"
-            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-          >
+
+          <div className="space-y-2.5">
             {state.staff_allowlist.map((entry) => {
               const isPrimaryAdmin = entry.phone_e164 === '+919030197951';
+              const roleLabel =
+                entry.role === 'admin'
+                  ? 'Admin'
+                  : entry.role === 'shop'
+                    ? 'Shopkeeper'
+                    : 'Delivery Rider';
+              const roleBg =
+                entry.role === 'admin'
+                  ? 'var(--kk-accent-soft)'
+                  : entry.role === 'delivery'
+                    ? 'var(--kk-teal-soft)'
+                    : 'var(--kk-primary-soft)';
+              const roleFg =
+                entry.role === 'admin'
+                  ? 'var(--kk-accent)'
+                  : entry.role === 'delivery'
+                    ? 'var(--kk-teal)'
+                    : 'var(--kk-primary)';
+              const isCopied = copiedStaffCode === entry.phone_e164;
               return (
                 <div
                   key={entry.phone_e164}
-                  className="p-3.5 flex items-center justify-between gap-2 text-xs"
-                  style={{ borderColor: 'var(--kk-border)' }}
+                  className="p-3.5 sm:p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+                  style={{
+                    backgroundColor: 'var(--kk-surface)',
+                    border: '1px solid var(--kk-border)',
+                  }}
                 >
-                  <div className="min-w-0">
-                    <p className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                      {entry.label}
-                    </p>
-                    <p dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {entry.phone_e164}
-                      {entry.login_code ? ` · code: ${entry.login_code}` : ''}
-                    </p>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                        {entry.label}
+                      </p>
+                      <span
+                        className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                        style={{ backgroundColor: roleBg, color: roleFg }}
+                      >
+                        {roleLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span dir="ltr" className="tabular-nums font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                        {entry.phone_e164}
+                      </span>
+                      {entry.login_code && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            if (navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(entry.login_code!).catch(() => {});
+                            }
+                            setCopiedStaffCode(entry.phone_e164);
+                            window.setTimeout(() => setCopiedStaffCode((cur) => (cur === entry.phone_e164 ? null : cur)), 1600);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--kk-canvas)',
+                            color: 'var(--kk-ink)',
+                            border: '1px solid var(--kk-border)',
+                          }}
+                        >
+                          {isCopied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                          <span>{isCopied ? 'Copied' : `Code: ${entry.login_code}`}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-semibold me-1" style={{ color: 'var(--kk-primary)' }}>
-                      {entry.role}
-                    </span>
-                    {!isPrimaryAdmin && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isPrimaryAdmin ? (
+                      <span
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                        style={{ backgroundColor: 'var(--kk-status-green-soft)', color: 'var(--kk-status-green)' }}
+                      >
+                        Owner
+                      </span>
+                    ) : (
                       <>
                         <button
                           type="button"
@@ -2382,7 +2475,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                               `${entry.label} ${entry.is_active ? 'paused' : 'approved'}.`
                             )
                           }
-                          className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                          className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer"
                           style={{
                             backgroundColor: entry.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
                             color: entry.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
@@ -2399,13 +2492,13 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                             )
                           }
                           aria-label={`Remove ${entry.label}`}
-                          className="p-1.5 rounded-lg cursor-pointer"
+                          className="min-h-[34px] w-[34px] rounded-lg inline-flex items-center justify-center cursor-pointer"
                           style={{
-                            backgroundColor: 'var(--kk-surface-muted)',
+                            backgroundColor: 'var(--kk-status-red-soft)',
                             color: 'var(--kk-status-red)',
                           }}
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={14} />
                         </button>
                       </>
                     )}

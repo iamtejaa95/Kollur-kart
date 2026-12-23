@@ -6,6 +6,7 @@ import {
   Clock,
   ExternalLink,
   ImagePlus,
+  MapPin,
   Milk,
   Phone,
   Receipt,
@@ -19,7 +20,7 @@ import { IMAGES } from '../data/seed';
 import { DELIVERY_SLOT_OPTIONS, formatCountdown, getSlaRemainingSeconds } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
-import { compressImageFile } from '../lib/imageUpload';
+import { uploadCompressedImage } from '../lib/imageUpload';
 import { normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import {
   UPI_APPS,
@@ -28,11 +29,22 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
-import type { Language, MilkSubscription, Order, OrderStatus, Shop, UpiAppId } from '../types/schema';
+import { LiveKollurMap } from './LiveKollurMap';
+import type {
+  Language,
+  MilkSubscription,
+  Order,
+  OrderStatus,
+  RiderLocation,
+  RiderProfile,
+  Shop,
+  UpiAppId,
+} from '../types/schema';
 
 interface OrderTrackerProps {
   orders: Order[];
   shops: Shop[];
+  riders?: RiderProfile[];
   milkSubscriptions?: MilkSubscription[];
   advancePctFallback?: number;
   lang: Language;
@@ -61,6 +73,7 @@ const PROGRESS_STEPS: OrderStatus[] = [
 export function OrderTracker({
   orders,
   shops,
+  riders = [],
   milkSubscriptions = [],
   advancePctFallback,
   lang,
@@ -80,6 +93,7 @@ export function OrderTracker({
   const [uploadingProofId, setUploadingProofId] = useState<string | null>(null);
   const [proofError, setProofError] = useState<Record<string, string>>({});
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
+  const [expandedMapOrderId, setExpandedMapOrderId] = useState<string | null>(null);
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
 
@@ -93,8 +107,13 @@ export function OrderTracker({
     setUploadingProofId(orderId);
     setProofError((prev) => ({ ...prev, [orderId]: '' }));
     try {
-      const dataUrl = await compressImageFile(file, { maxDim: 900, quality: 0.78 });
-      await onUploadPaymentProof(orderId, dataUrl, appId);
+      const uploadedUrl = await uploadCompressedImage(file, {
+        maxDim: 720,
+        quality: 0.68,
+        targetMaxBytes: 55 * 1024,
+        folder: 'proofs',
+      });
+      await onUploadPaymentProof(orderId, uploadedUrl, appId);
     } catch (err) {
       setProofError((prev) => ({
         ...prev,
@@ -594,6 +613,29 @@ export function OrderTracker({
                       <Receipt size={13} />
                       <span>View Receipt</span>
                     </button>
+                    {['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(order.status) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          setExpandedMapOrderId((prev) => (prev === order.id ? null : order.id));
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor:
+                            expandedMapOrderId === order.id
+                              ? 'var(--kk-primary)'
+                              : 'var(--kk-primary-soft)',
+                          color:
+                            expandedMapOrderId === order.id
+                              ? 'var(--kk-primary-contrast)'
+                              : 'var(--kk-primary)',
+                        }}
+                      >
+                        <MapPin size={13} aria-hidden="true" />
+                        <span>{expandedMapOrderId === order.id ? 'Hide Map' : 'Track Live Map'}</span>
+                      </button>
+                    )}
                     {shopDialHref && !isAutoRejected && (
                       <a
                         href={shopDialHref}
@@ -676,6 +718,33 @@ export function OrderTracker({
                     </button>
                   )}
                 </div>
+
+                {expandedMapOrderId === order.id && (() => {
+                  const assignedRider = riders.find((r) => r.id === order.rider_id);
+                  const fallbackLoc: RiderLocation | null =
+                    typeof assignedRider?.last_lat === 'number' && typeof assignedRider?.last_lng === 'number'
+                      ? {
+                          lat: assignedRider.last_lat,
+                          lng: assignedRider.last_lng,
+                          updated_at: assignedRider.last_location_at || new Date().toISOString(),
+                        }
+                      : null;
+                  return (
+                    <div className="pt-2">
+                      <LiveKollurMap
+                        shops={shops}
+                        selectedComplex={order.complex_id}
+                        blockTower={order.block_tower}
+                        flatNo={order.flat_no}
+                        selectedShopId={order.shop_id}
+                        activeOrder={order}
+                        riderLocation={order.rider_location || fallbackLoc}
+                        lang={lang}
+                        compact
+                      />
+                    </div>
+                  );
+                })()}
               </article>
             );
           })}

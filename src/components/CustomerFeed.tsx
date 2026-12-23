@@ -473,6 +473,7 @@ export function CustomerFeed({
             style={{
               backgroundColor: 'var(--kk-surface)',
               border: '1px solid var(--kk-border)',
+              boxShadow: 'var(--kk-shadow)',
             }}
           >
             <div className="flex-1 min-w-0 sm:col-span-7 sm:p-7 flex flex-col justify-center gap-1.5 sm:gap-3">
@@ -537,6 +538,7 @@ export function CustomerFeed({
             style={{
               backgroundColor: 'var(--kk-surface)',
               border: '1px solid var(--kk-border)',
+              boxShadow: 'var(--kk-shadow)',
             }}
           >
             <p className="text-xs font-semibold tracking-wide mb-3" style={{ color: 'var(--kk-accent-ink)' }}>
@@ -606,6 +608,7 @@ export function CustomerFeed({
           style={{
             backgroundColor: 'var(--kk-surface)',
             border: '1px solid var(--kk-border)',
+            boxShadow: 'var(--kk-shadow-card-rest)',
           }}
         >
           <div className="flex items-center justify-between gap-2">
@@ -722,7 +725,8 @@ export function CustomerFeed({
               type="checkbox"
               checked={isInsideKolluru2Bhk}
               onChange={(e) => onInsideKolluruChange(e.target.checked)}
-              className="w-4 h-4 rounded shrink-0 accent-[#0F6240] cursor-pointer"
+              className="w-4 h-4 rounded shrink-0 cursor-pointer"
+              style={{ accentColor: 'var(--kk-primary)' }}
             />
             <span>Kollur Double Bedroom (2BHK) flat — Complex 1, 2 or 3 only</span>
           </label>
@@ -759,6 +763,7 @@ export function CustomerFeed({
           style={{
             backgroundColor: 'var(--kk-surface)',
             border: '1px solid var(--kk-border)',
+            boxShadow: 'var(--kk-shadow-card-rest)',
           }}
         >
           <div className="flex items-center gap-2">
@@ -882,7 +887,7 @@ export function CustomerFeed({
                     className="absolute inset-0"
                     style={{
                       background:
-                        'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 28%, rgba(17, 24, 22, 0.78) 100%)',
+                        'linear-gradient(180deg, rgba(36, 23, 16, 0.04) 28%, rgba(28, 17, 11, 0.80) 100%)',
                     }}
                   />
                   <div className="absolute inset-x-2 bottom-2">
@@ -1212,6 +1217,7 @@ export function CustomerFeed({
               style={{
                 backgroundColor: 'var(--kk-surface)',
                 border: '1px solid var(--kk-border)',
+                boxShadow: 'var(--kk-shadow-card-rest)',
               }}
             >
               <div className="min-w-0 space-y-0.5">

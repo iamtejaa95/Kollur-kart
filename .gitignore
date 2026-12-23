@@ -10,6 +10,8 @@ coverage/
 .kolluru-admin-secret.json
 .kolluru-session-secret.json
 .kolluru-profiles.json
+.kolluru-refresh-tokens.json
+.kolluru-revoked-tokens.json
+.kolluru-uploads/
 .pw/
 .playwright-cli/
-

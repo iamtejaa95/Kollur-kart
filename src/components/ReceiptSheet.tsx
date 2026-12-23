@@ -3,7 +3,7 @@ import { AlertTriangle, Check, ExternalLink, ImagePlus, Phone, Receipt, ShieldCh
 import { DELIVERY_SLOT_OPTIONS, formatFullFlatLabel } from '../lib/economics';
 import { formatINR, pickText } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
-import { compressImageFile } from '../lib/imageUpload';
+import { uploadCompressedImage } from '../lib/imageUpload';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
@@ -51,8 +51,8 @@ export function ReceiptSheet({
     setUploadingProof(true);
     setProofError(null);
     try {
-      const dataUrl = await compressImageFile(file, { maxDim: 900, quality: 0.78 });
-      await onUploadPaymentProof(order.id, dataUrl, selectedApp);
+      const uploadedUrl = await uploadCompressedImage(file, { maxDim: 900, quality: 0.78, folder: 'proofs' });
+      await onUploadPaymentProof(order.id, uploadedUrl, selectedApp);
     } catch (err) {
       setProofError(err instanceof Error ? err.message : 'Unable to upload screenshot.');
     } finally {

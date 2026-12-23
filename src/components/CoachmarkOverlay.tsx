@@ -98,7 +98,7 @@ export function CoachmarkOverlay({
       >
         <div
           className="absolute inset-0 backdrop-blur-[2px]"
-          style={{ backgroundColor: 'rgba(17, 24, 22, 0.72)' }}
+          style={{ backgroundColor: 'rgba(30, 20, 14, 0.74)' }}
         />
         <div
           className="relative z-10 w-full max-w-md p-6 kk-card-morph-in space-y-5"
@@ -179,7 +179,7 @@ export function CoachmarkOverlay({
       {/* Dimmed backdrop (keep spotlighted element crisp without blur) */}
       <div
         className={`absolute inset-0 transition-opacity duration-200 ${rect ? '' : 'backdrop-blur-[1px]'}`}
-        style={{ backgroundColor: rect ? 'transparent' : 'rgba(17, 24, 22, 0.72)' }}
+        style={{ backgroundColor: rect ? 'transparent' : 'rgba(30, 20, 14, 0.74)' }}
       />
 
       {rect && (
