@@ -1,76 +1,105 @@
 @import "tailwindcss";
 
 /*
- * Kolluru Kart Adaptive Design Tokens — Warm Cream & Fresh Botanical Green Edition
- * Strictly follows OS brightness (prefers-color-scheme) — no manual theme toggle.
- * Zero stark white in light mode, zero yellow/amber buttons or accents.
+ * Kollur Kart Designer Palette — Warm Limestone, Botanical Forest, Roasted Terracotta, Deep Slate-Teal & Harvest Ochre
+ * 60% neutral limestone canvas · 30% warm stone surfaces · 10% purposeful multi-hue accents
+ * Strictly follows OS brightness (prefers-color-scheme) with crisp light & dark contrast pairings.
  */
 :root {
   color-scheme: light dark;
-  --kk-primary: #1E6B47;
-  --kk-primary-hover: #165336;
-  --kk-primary-soft: rgba(30, 107, 71, 0.13);
-  --kk-primary-contrast: #F5EFE6;
-  --kk-accent: #3E9E6E;
-  --kk-accent-ink: #16462F;
-  --kk-accent-soft: rgba(62, 158, 110, 0.16);
-  --kk-canvas: #EFE2D3;
-  --kk-surface: #F7EDE2;
-  --kk-surface-muted: #E6D5C1;
-  --kk-ink: #211D18;
-  --kk-ink-muted: #564D44;
-  --kk-ink-subtle: #75695C;
-  --kk-border: #D8C5B0;
-  --kk-status-green: #1E6B47;
-  --kk-status-green-soft: rgba(30, 107, 71, 0.13);
-  --kk-status-amber: #8A4B33;
-  --kk-status-amber-soft: rgba(138, 75, 51, 0.14);
+  --kk-primary: #1A5E3F;
+  --kk-primary-hover: #13472F;
+  --kk-primary-soft: rgba(26, 94, 63, 0.12);
+  --kk-primary-contrast: #FBF7F0;
+
+  --kk-accent: #C5522B;
+  --kk-accent-ink: #8E3315;
+  --kk-accent-soft: rgba(197, 82, 43, 0.12);
+
+  --kk-teal: #1D5C70;
+  --kk-teal-soft: rgba(29, 92, 112, 0.12);
+
+  --kk-ochre: #9C6210;
+  --kk-ochre-soft: rgba(156, 98, 16, 0.13);
+
+  --kk-canvas: #EFE5D8;
+  --kk-surface: #FAF4EC;
+  --kk-surface-muted: #E6D8C7;
+  --kk-studio-bg: #F6F0E7;
+
+  --kk-ink: #201B16;
+  --kk-ink-muted: #554B41;
+  --kk-ink-subtle: #736659;
+  --kk-border: #D9C9B6;
+
+  --kk-status-green: #1A5E3F;
+  --kk-status-green-soft: rgba(26, 94, 63, 0.12);
+  --kk-status-amber: #C5522B;
+  --kk-status-amber-soft: rgba(197, 82, 43, 0.12);
   --kk-status-red: #B42318;
   --kk-status-red-soft: #F3DAD4;
-  --kk-shadow: 0 14px 34px rgba(33, 29, 24, 0.12), 0 3px 8px rgba(33, 29, 24, 0.06);
-  --kk-shadow-dock: 0 16px 36px rgba(22, 42, 31, 0.22), 0 4px 12px rgba(22, 42, 31, 0.12);
-  --kk-logo-bg: #F5EFE6;
-  --kk-logo-outer: #1E6B47;
-  --kk-logo-inner: #3E9E6E;
-  --kk-backdrop: rgba(30, 26, 20, 0.62);
-  --kk-glass-bar: rgba(247, 237, 226, 0.84);
-  --kk-glass-canvas: rgba(239, 226, 211, 0.86);
-  --kk-glass-dock: rgba(247, 237, 226, 0.88);
+
+  --kk-shadow: 0 14px 34px rgba(32, 27, 22, 0.10), 0 2px 8px rgba(32, 27, 22, 0.05);
+  --kk-shadow-dock: 0 16px 36px rgba(20, 42, 30, 0.22), 0 4px 12px rgba(20, 42, 30, 0.10);
+
+  --kk-logo-bg: #FAF4EC;
+  --kk-logo-outer: #1A5E3F;
+  --kk-logo-inner: #C5522B;
+
+  --kk-backdrop: rgba(28, 23, 18, 0.62);
+  --kk-glass-bar: rgba(250, 244, 236, 0.86);
+  --kk-glass-canvas: rgba(239, 229, 216, 0.88);
+  --kk-glass-dock: rgba(250, 244, 236, 0.90);
+
   --kk-ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
   --kk-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --kk-primary: #43B67E;
-    --kk-primary-hover: #59C791;
-    --kk-primary-soft: rgba(67, 182, 126, 0.18);
-    --kk-primary-contrast: #0E1712;
-    --kk-accent: #72D8A6;
-    --kk-accent-ink: #D8F5E7;
-    --kk-accent-soft: rgba(114, 216, 166, 0.18);
-    --kk-canvas: #131714;
-    --kk-surface: #1B221E;
-    --kk-surface-muted: #242D28;
-    --kk-ink: #F1ECE4;
-    --kk-ink-muted: #C2CCC5;
-    --kk-ink-subtle: #95A399;
-    --kk-border: #324037;
+    --kk-primary: #44B881;
+    --kk-primary-hover: #5CCB96;
+    --kk-primary-soft: rgba(68, 184, 129, 0.17);
+    --kk-primary-contrast: #0D1611;
+
+    --kk-accent: #E6815E;
+    --kk-accent-ink: #FFD9CB;
+    --kk-accent-soft: rgba(230, 129, 94, 0.17);
+
+    --kk-teal: #57ABC4;
+    --kk-teal-soft: rgba(87, 171, 196, 0.17);
+
+    --kk-ochre: #E3A74C;
+    --kk-ochre-soft: rgba(227, 167, 76, 0.17);
+
+    --kk-canvas: #121714;
+    --kk-surface: #1A211D;
+    --kk-surface-muted: #232C27;
+    --kk-studio-bg: #222B26;
+
+    --kk-ink: #F2EDE4;
+    --kk-ink-muted: #C4CEC7;
+    --kk-ink-subtle: #96A49B;
+    --kk-border: #313F36;
+
     --kk-status-green: #58C790;
     --kk-status-green-soft: rgba(88, 199, 144, 0.16);
-    --kk-status-amber: #DC8E72;
-    --kk-status-amber-soft: rgba(220, 142, 114, 0.16);
+    --kk-status-amber: #E6815E;
+    --kk-status-amber-soft: rgba(230, 129, 94, 0.16);
     --kk-status-red: #F07B6F;
     --kk-status-red-soft: rgba(240, 123, 111, 0.16);
-    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3);
-    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(67, 182, 126, 0.28);
-    --kk-logo-bg: #242D28;
-    --kk-logo-outer: #43B67E;
-    --kk-logo-inner: #72D8A6;
+
+    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.30);
+    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(68, 184, 129, 0.28);
+
+    --kk-logo-bg: #232C27;
+    --kk-logo-outer: #44B881;
+    --kk-logo-inner: #E6815E;
+
     --kk-backdrop: rgba(8, 12, 10, 0.74);
-    --kk-glass-bar: rgba(27, 34, 30, 0.82);
-    --kk-glass-canvas: rgba(19, 23, 20, 0.84);
-    --kk-glass-dock: rgba(27, 34, 30, 0.86);
+    --kk-glass-bar: rgba(26, 33, 29, 0.84);
+    --kk-glass-canvas: rgba(18, 23, 20, 0.86);
+    --kk-glass-dock: rgba(26, 33, 29, 0.88);
   }
 }
 
@@ -79,7 +108,7 @@
   body {
     background-color: var(--kk-canvas);
     color: var(--kk-ink);
-    font-family: 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
   }
@@ -93,7 +122,7 @@
   h2,
   h3,
   .font-display {
-    font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', sans-serif;
+    font-family: 'Fraunces', 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', serif;
   }
 
   html[lang="ur"] h1,
@@ -121,7 +150,6 @@
   }
 }
 
-/* Apple-style fluid shape-morphing easing & compositor animations */
 .morph-spring {
   transition-timing-function: var(--kk-ease-spring);
   transition-duration: 380ms;
@@ -132,7 +160,6 @@
   transition-duration: 240ms;
 }
 
-/* Warm frosted glass bars (Apple vibrancy without any stark white) */
 .kk-glass-bar {
   background-color: var(--kk-glass-bar);
   -webkit-backdrop-filter: blur(22px) saturate(165%);
@@ -245,7 +272,7 @@
   100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
-    border-radius: 24px;
+    border-radius: 22px;
   }
 }
 
@@ -269,7 +296,6 @@
   animation: kkCardMorphIn 380ms var(--kk-ease-apple) forwards;
 }
 
-/* Apple-style fluid shape-morphing buttons: squircle -> soft rounded -> full capsule */
 .kk-morph-btn {
   border-radius: 14px;
   transition:
@@ -281,16 +307,15 @@
 }
 
 .kk-morph-btn:hover {
-  border-radius: 22px;
+  border-radius: 20px;
   transform: translate3d(0, -1px, 0);
 }
 
 .kk-morph-btn:active {
   border-radius: 999px;
-  transform: scale(0.94);
+  transform: scale(0.95);
 }
 
-/* Fluid morphing pill/chip */
 .kk-morph-chip {
   transition:
     border-radius 320ms var(--kk-ease-spring),
@@ -305,7 +330,6 @@
   transform: scale(0.93);
 }
 
-/* Fluid morphing Add <-> Qty stepper capsule */
 .kk-qty-stepper {
   transition:
     min-width 360ms var(--kk-ease-spring),
@@ -318,7 +342,7 @@
 }
 
 .kk-qty-stepper[data-active="true"] {
-  box-shadow: 0 5px 16px rgba(30, 107, 71, 0.24);
+  box-shadow: 0 5px 16px rgba(26, 94, 63, 0.24);
   animation: kkStepperPop 300ms var(--kk-ease-spring);
 }
 
@@ -326,9 +350,8 @@
   transform: scale(0.95);
 }
 
-/* Apple-style shape-morphing cards: smooth lift, continuous corner curve, tactile press */
 .kk-morph-card {
-  border-radius: 24px;
+  border-radius: 22px;
   transition:
     border-radius 360ms var(--kk-ease-apple),
     transform 320ms var(--kk-ease-spring),
@@ -338,16 +361,15 @@
 
 .kk-morph-card:hover {
   border-radius: 18px;
-  transform: translate3d(0, -3px, 0) scale(1.008);
+  transform: translate3d(0, -2px, 0);
   box-shadow: var(--kk-shadow);
 }
 
 .kk-morph-card:active {
-  border-radius: 26px;
-  transform: scale(0.98);
+  border-radius: 24px;
+  transform: scale(0.985);
 }
 
-/* Shape-morphing navigation items */
 .kk-morph-nav {
   border-radius: 14px;
   transition:
@@ -360,14 +382,13 @@
 
 .kk-morph-nav[data-active="true"] {
   border-radius: 999px;
-  box-shadow: 0 4px 14px rgba(30, 107, 71, 0.26);
+  box-shadow: 0 4px 14px rgba(26, 94, 63, 0.26);
 }
 
 .kk-morph-nav:active {
   transform: scale(0.93);
 }
 
-/* iPhone Dynamic-Island floating dock pill: silky short (icon) <-> long (icon + label) spring morph */
 .kk-dock-pill {
   transition:
     padding 420ms var(--kk-ease-spring),
@@ -382,7 +403,7 @@
 }
 
 .kk-dock-pill[data-active="true"] {
-  box-shadow: 0 6px 18px rgba(30, 107, 71, 0.3);
+  box-shadow: 0 6px 18px rgba(26, 94, 63, 0.30);
 }
 
 .kk-dock-label {
@@ -406,7 +427,6 @@
   transform: translate3d(0, 0, 0) scale(1);
 }
 
-/* Seamless die-cut PNG sticker styling (static — no looping video feel) */
 @keyframes kkStickerPop {
   0% {
     opacity: 0;
@@ -420,14 +440,13 @@
 
 @keyframes kkSpotPulse {
   0%, 100% {
-    box-shadow: 0 0 0 2.5px var(--kk-accent), 0 0 0 9999px rgba(30, 26, 20, 0.78);
+    box-shadow: 0 0 0 2.5px var(--kk-accent), 0 0 0 9999px rgba(28, 23, 18, 0.78);
   }
   50% {
-    box-shadow: 0 0 0 5px var(--kk-accent), 0 0 0 9999px rgba(30, 26, 20, 0.78);
+    box-shadow: 0 0 0 5px var(--kk-accent), 0 0 0 9999px rgba(28, 23, 18, 0.78);
   }
 }
 
-/* Real transparent RGBA PNG sticker — zero box background in light or dark mode */
 .kk-sticker-plate {
   display: inline-flex;
   align-items: center;
@@ -454,7 +473,6 @@
   animation: kkSpotPulse 2.2s ease-in-out infinite;
 }
 
-/* Full-page transition when switching bottom-dock / header pages */
 @keyframes kkPageEnter {
   0% {
     opacity: 0;
@@ -470,7 +488,6 @@
   animation: kkPageEnter 340ms var(--kk-ease-apple) backwards;
 }
 
-/* Hide scrollbars cleanly on horizontal e-commerce recommendation shelves */
 .kk-no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -480,7 +497,6 @@
   display: none;
 }
 
-/* Skeleton shimmer loading */
 @keyframes kkShimmer {
   0% {
     background-position: -200% 0;
@@ -501,7 +517,6 @@
   animation: kkShimmer 1.4s ease-in-out infinite;
 }
 
-/* Lightweight confetti burst particles */
 @keyframes kkConfettiFall {
   0% {
     opacity: 1;
@@ -517,7 +532,6 @@
   animation: kkConfettiFall 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Subtle home-screen free delivery toast pop */
 @keyframes kkToastPop {
   0% {
     opacity: 0;
@@ -537,7 +551,6 @@
   animation: kkToastPop 2400ms var(--kk-ease-apple) forwards;
 }
 
-/* Safe area helper for mobile bottom nav */
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }

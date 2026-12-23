@@ -52,10 +52,8 @@ export function ProductCard({
           onInspect(product);
         }}
         aria-label={`View details for ${title}`}
-        className={`relative w-full overflow-hidden text-start cursor-pointer block ${
-          compact ? 'aspect-[4/3]' : 'aspect-[4/3]'
-        }`}
-        style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+        className="relative w-full overflow-hidden text-start cursor-pointer block aspect-[4/3]"
+        style={{ backgroundColor: 'var(--kk-studio-bg)' }}
       >
         {!imgFailed && product.thumb_url ? (
           <img
@@ -73,18 +71,6 @@ export function ProductCard({
               {title}
             </span>
           </div>
-        )}
-        {savings > 0 && (
-          <span
-            dir="ltr"
-            className="absolute top-2 start-2 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-            style={{
-              backgroundColor: 'var(--kk-primary)',
-              color: 'var(--kk-primary-contrast)',
-            }}
-          >
-            -{formatINR(savings)}
-          </span>
         )}
       </button>
 
@@ -105,7 +91,7 @@ export function ProductCard({
             {shop && (
               <>
                 <span aria-hidden="true">·</span>
-                <span dir="ltr" className="shrink-0">
+                <span dir="ltr" className="shrink-0 font-medium" style={{ color: 'var(--kk-teal)' }}>
                   C{shop.complex_id}
                 </span>
               </>
@@ -133,7 +119,7 @@ export function ProductCard({
         </button>
 
         <div className="mt-auto pt-1.5 flex items-center justify-between gap-1.5">
-          <div className="flex items-baseline gap-1 min-w-0">
+          <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
             <span
               dir="ltr"
               className={`${compact ? 'text-sm sm:text-base' : 'text-base'} font-semibold tabular-nums`}
@@ -142,13 +128,22 @@ export function ProductCard({
               {formatINR(product.price_inr)}
             </span>
             {savings > 0 && (
-              <span
-                dir="ltr"
-                className="text-[10px] sm:text-xs line-through tabular-nums truncate"
-                style={{ color: 'var(--kk-ink-subtle)' }}
-              >
-                {formatINR(product.mrp_inr)}
-              </span>
+              <>
+                <span
+                  dir="ltr"
+                  className="text-[10px] sm:text-xs line-through tabular-nums truncate"
+                  style={{ color: 'var(--kk-ink-subtle)' }}
+                >
+                  {formatINR(product.mrp_inr)}
+                </span>
+                <span
+                  dir="ltr"
+                  className="text-[10px] sm:text-[11px] font-semibold tabular-nums"
+                  style={{ color: 'var(--kk-accent-ink)' }}
+                >
+                  Save {formatINR(savings)}
+                </span>
+              </>
             )}
           </div>
 

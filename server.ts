@@ -26,6 +26,12 @@ import {
   clampAdvancePct,
   clampSubscriptionMonths,
 } from './src/lib/subscriptions.ts';
+import {
+  isValidUpiId,
+  matchUpiNotificationToOrder,
+  normalizeDoorPayMode,
+  parseUpiPaymentNotification,
+} from './src/lib/upi.ts';
 import type {
   AppStatePayload,
   ComplexId,
@@ -35,6 +41,7 @@ import type {
   MilkSubscription,
   Order,
   OrderStatus,
+  PaymentStatus,
   PlatformConfig,
   PortalRole,
   SavedUserProfile,
@@ -42,6 +49,7 @@ import type {
   Shop,
   ShopProduct,
   StaffAllowlistEntry,
+  UpiAppId,
 } from './src/types/schema.ts';
 
 dotenv.config();
@@ -310,15 +318,25 @@ function loadDatabase(): AppStatePayload {
           }
           return entry;
         });
-        // Migrate legacy Kolluru branding -> Kollur in persisted shops
-        parsed.shops = parsed.shops.map((shop) => ({
-          ...shop,
-          name_i18n: {
-            en: shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
-            te: shop.name_i18n.te.replace(/కొల్లూరు/g, 'కొల్లూర్'),
-            hi: shop.name_i18n.hi.replace(/कोल्लूरू/g, 'कोल्लूर'),
-            ur: shop.name_i18n.ur.replace(/کولورو/g, 'کولور'),
-          },
+        // Migrate legacy Kolluru branding -> Kollur and backfill shop UPI IDs
+        const seedShops = createSeedState().shops;
+        parsed.shops = parsed.shops.map((shop) => {
+          const seeded = seedShops.find((s) => s.id === shop.id);
+          return {
+            ...shop,
+            upi_id: isValidUpiId(shop.upi_id) ? shop.upi_id : seeded?.upi_id || `${shop.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}@okicici`,
+            upi_name: shop.upi_name || shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
+            name_i18n: {
+              en: shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
+              te: shop.name_i18n.te.replace(/కొల్లూరు/g, 'కొల్లూర్'),
+              hi: shop.name_i18n.hi.replace(/कोल्लूरू/g, 'कोल्लूर'),
+              ur: shop.name_i18n.ur.replace(/کولورو/g, 'کولور'),
+            },
+          };
+        });
+        parsed.orders = parsed.orders.map((order) => ({
+          ...order,
+          door_pay_mode: normalizeDoorPayMode(order.door_pay_mode),
         }));
         return parsed;
       }
@@ -434,9 +452,59 @@ setInterval(() => {
   runAutoRejectSweep();
 }, 5000);
 
+function sanitizeProductThumbUrl(raw?: string): string | null {
+  const val = (raw || '').trim();
+  if (!val) return null;
+  if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
+  if (/^https:\/\//i.test(val) && val.length <= 512) return val;
+  // Allow clean WebP/JPEG/PNG data URLs created by Studio Image tool; strictly disallow SVG/HTML scripts
+  if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 2_400_000) {
+    return val;
+  }
+  return null;
+}
+
+function normalizeOpenWaBaseUrl(rawUrl: string): string {
+  return rawUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '');
+}
+
+async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Promise<boolean> {
+  const rawBaseUrl = process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL || '';
+  const baseUrl = normalizeOpenWaBaseUrl(rawBaseUrl);
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
+
+  const sessionId = (process.env.OPENWA_SESSION_ID || 'default').trim() || 'default';
+  const apiKey = (process.env.OPENWA_API_KEY || '').trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    // Matches rmyndharis/OpenWA REST API: POST /api/sessions/{sessionId}/messages
+    const endpoint = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['X-API-Key'] = apiKey;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        chatId: `${waPhoneDigits}@c.us`,
+        text: message,
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/state', (_req, res) => {
     runAutoRejectSweep();
@@ -447,15 +515,15 @@ async function startServer() {
   // Dispatched OTP cache for strict verification (expires after 10 minutes)
   const pendingOtps: Record<string, { code: string; expires_at: number; created_at: string }> = {};
 
-  // Dispatches 4-digit verification code to the resident's WhatsApp (or routes 9963 / admin straight to security code)
-  app.post('/api/auth/otp/send', (req, res) => {
+  // Dispatches 4-digit verification code via OpenWA / WhatsGateway or WhatsApp URL (routes 9963 / admin phone straight to PIN)
+  app.post('/api/auth/otp/send', async (req, res) => {
     const raw = String(req.body?.phone ?? '');
     const resolved = resolveLoginIdentifier(raw);
     const phone = resolved.phone;
     const cleanDigits = phone.replace(/\D/g, '');
 
-    // Admin shortcut (e.g. typing 9963 or admin owner phone) routes straight to private Admin Security Code screen
-    if (resolved.allow && resolved.allow.role === 'admin' && resolved.usedCode) {
+    // Admin shortcut (typing 9963 OR admin phone number) routes directly to private Admin PIN screen
+    if (resolved.allow && resolved.allow.role === 'admin') {
       res.json({
         success: true,
         phone_e164: phone,
@@ -463,8 +531,8 @@ async function startServer() {
         admin_setup_required: !isAdminCodeConfigured(),
         admin_code_required: isAdminCodeConfigured(),
         message: isAdminCodeConfigured()
-          ? 'Enter your private security code to continue.'
-          : 'Create a private security code to continue.',
+          ? 'Enter your private security PIN to continue.'
+          : 'Create a private security PIN to continue.',
       });
       return;
     }
@@ -485,8 +553,10 @@ async function startServer() {
     const waMsg = `Your Kollur Kart verification code is ${code}. Enter this 4-digit code in the app to authenticate your sign-in. Valid for 10 minutes.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
+    const openwaSent = await dispatchOpenWaMessage(waPhone, waMsg);
+
     const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
-    if (n8nWebhook) {
+    if (!openwaSent && n8nWebhook) {
       fetch(n8nWebhook, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -504,9 +574,12 @@ async function startServer() {
     res.json({
       success: true,
       phone_e164: phone,
+      openwa_sent: openwaSent,
       resolved_role: resolved.allow?.role ?? 'customer',
       resolved_label: resolved.allow?.label ?? undefined,
-      message: `Verification code sent to WhatsApp (+${waPhone}). Enter code to sign in.`,
+      message: openwaSent
+        ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
+        : `Verification code ready for WhatsApp (+${waPhone}). Enter 4-digit code to sign in.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
     });
@@ -746,6 +819,7 @@ async function startServer() {
       shop_id,
       items,
       door_pay_mode,
+      upi_app,
       booked_note_inr,
       coupon_code,
       delivery_slot,
@@ -843,11 +917,14 @@ async function startServer() {
     const custComplex: ComplexId = complex_id === 2 ? 2 : complex_id === 3 ? 3 : 1;
     const cleanCoupon = typeof coupon_code === 'string' ? coupon_code.trim().toUpperCase() : '';
     const bill = calculateEnhancedBill(subtotal, totalQty, custComplex, shop.complex_id, db.config, cleanCoupon);
-    const payMode: DoorPayMode = door_pay_mode === 'rider_qr' ? 'rider_qr' : 'cash';
+    const payMode: DoorPayMode = normalizeDoorPayMode(door_pay_mode);
+    const validUpiApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
+    const chosenUpiApp: UpiAppId | undefined =
+      payMode === 'upi' && validUpiApps.includes(upi_app) ? upi_app : payMode === 'upi' ? 'other' : undefined;
     const maxCod = Number(db.config.max_cod_order_inr ?? 2000);
     if (payMode === 'cash' && maxCod > 0 && bill.totalInr > maxCod) {
       res.status(400).json({
-        error: `Cash on Delivery is capped at ₹${maxCod}. Please switch to Rider QR or split your order.`,
+        error: `Cash on Delivery is capped at ₹${maxCod}. Please switch to Pay via UPI (Online) or split your order.`,
       });
       return;
     }
@@ -867,6 +944,7 @@ async function startServer() {
 
     const nowMs = Date.now();
     const deadlineIso = new Date(nowMs + db.config.sla_accept_seconds * 1000).toISOString();
+    const paymentStatus: PaymentStatus | undefined = payMode === 'upi' ? 'pending' : undefined;
     const newOrder: Order = {
       id: orderId,
       order_code: nextOrderCode(),
@@ -888,6 +966,8 @@ async function startServer() {
       coupon_code: bill.appliedCoupon?.code ?? null,
       total_inr: bill.totalInr,
       door_pay_mode: payMode,
+      ...(paymentStatus ? { payment_status: paymentStatus } : {}),
+      ...(chosenUpiApp ? { upi_app: chosenUpiApp } : {}),
       booked_note_inr: noteInr,
       rider_no_change_qr_requested: false,
       delivery_pin: deliveryPin,
@@ -1047,6 +1127,132 @@ async function startServer() {
     res.json({ order });
   });
 
+  // Ephemeral UPI Payment Notification Auto-Confirm Webhook
+  // Processes incoming GPay/PhonePe/Paytm/FamPay payment alerts strictly in memory ONLY for order confirmation.
+  // Raw notification text, sender names, and alert history are NEVER persisted anywhere.
+  app.post('/api/payments/upi-webhook', (req, res) => {
+    const webhookSecret = (process.env.UPI_WEBHOOK_SECRET || '').trim();
+    const headerSecret = String(req.headers['x-webhook-secret'] || '').trim();
+    const verifiedSession = extractVerifiedSession(req);
+
+    let authorized = false;
+    let isCustomerSelfAlert = false;
+    if (webhookSecret && headerSecret) {
+      const a = crypto.createHash('sha256').update(headerSecret).digest();
+      const b = crypto.createHash('sha256').update(webhookSecret).digest();
+      authorized = crypto.timingSafeEqual(a, b);
+    }
+    if (!authorized && verifiedSession && (verifiedSession.role === 'admin' || verifiedSession.role === 'shop')) {
+      authorized = true;
+    }
+    if (!authorized && verifiedSession && verifiedSession.role === 'customer') {
+      authorized = true;
+      isCustomerSelfAlert = true;
+    }
+    if (!authorized) {
+      res.status(403).json({ error: 'Unauthorized UPI confirmation webhook.' });
+      return;
+    }
+
+    const rawText = String(req.body?.text ?? req.body?.body ?? '');
+    const rawTitle = String(req.body?.title ?? '');
+    const pkg = String(req.body?.package_name ?? '');
+    if (!rawText.trim() && !rawTitle.trim()) {
+      res.status(400).json({ error: 'Missing payment notification text.' });
+      return;
+    }
+
+    const direction: 'credit' | 'debit' = isCustomerSelfAlert ? 'debit' : 'credit';
+    const parsed = parseUpiPaymentNotification({ text: rawText, title: rawTitle, packageName: pkg });
+    if (direction === 'credit' && !parsed.isCreditAlert) {
+      res.json({ matched: false, reason: 'ignored_non_credit' });
+      return;
+    }
+    if (direction === 'debit' && !parsed.isDebitAlert) {
+      res.json({ matched: false, reason: 'ignored_non_debit' });
+      return;
+    }
+
+    let scopedShopId = typeof req.body?.shop_id === 'string' ? req.body.shop_id : null;
+    if (verifiedSession?.role === 'shop') {
+      const allow = db.staff_allowlist.find(
+        (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
+      );
+      if (allow?.shop_id) scopedShopId = allow.shop_id;
+    }
+    const scopedCustomerId = isCustomerSelfAlert ? verifiedSession?.phone_e164 || null : null;
+
+    const matched = matchUpiNotificationToOrder(db.orders, parsed, {
+      shopId: isCustomerSelfAlert ? null : scopedShopId,
+      customerId: scopedCustomerId,
+      direction,
+    });
+    if (!matched) {
+      res.json({
+        matched: false,
+        amount_inr: parsed.amountInr,
+        order_code: parsed.orderCode,
+      });
+      return;
+    }
+
+    const paidAt = new Date().toISOString();
+    matched.payment_status = 'paid';
+    matched.payment_confirm_source = isCustomerSelfAlert ? 'customer_alert' : 'shop_alert';
+    matched.paid_at = paidAt;
+    matched.upi_app = matched.upi_app || parsed.appDetected;
+    if (parsed.paymentRef) {
+      matched.payment_ref = parsed.paymentRef;
+    }
+    matched.events.push({
+      id: `ev-upi-${Date.now()}`,
+      order_id: matched.id,
+      status: matched.status,
+      note: isCustomerSelfAlert
+        ? `UPI payment auto-confirmed from customer phone alert (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}). Shopkeeper should double-check bank receipt.`
+        : `UPI payment confirmed via shop alert (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}).`,
+      created_at: paidAt,
+    });
+    saveDatabase(db);
+
+    res.json({
+      matched: true,
+      order_id: matched.id,
+      order_code: matched.order_code,
+      amount_inr: matched.total_inr,
+      payment_status: 'paid',
+      payment_confirm_source: matched.payment_confirm_source,
+    });
+  });
+
+  // Explicit UPI payment confirmation (Shopkeeper, Admin, or verified Customer on own pending UPI order)
+  app.post('/api/orders/:id/confirm-upi', (req, res) => {
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
+    const appId: UpiAppId = validApps.includes(req.body?.upi_app) ? req.body.upi_app : order.upi_app || 'other';
+    const ref = typeof req.body?.payment_ref === 'string' ? req.body.payment_ref.trim().slice(0, 35) : '';
+    const paidAt = new Date().toISOString();
+    order.door_pay_mode = 'upi';
+    order.payment_status = 'paid';
+    order.payment_confirm_source = 'manual';
+    order.upi_app = appId;
+    order.paid_at = paidAt;
+    if (ref) order.payment_ref = ref;
+    order.events.push({
+      id: `ev-paid-${Date.now()}`,
+      order_id: order.id,
+      status: order.status,
+      note: `UPI payment marked Paid (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
+      created_at: paidAt,
+    });
+    saveDatabase(db);
+    res.json({ order });
+  });
+
   // Post-delivery 5-star rating
   app.post('/api/orders/:id/rate', (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
@@ -1104,7 +1310,10 @@ async function startServer() {
       return;
     }
     const slot = body.slot === 'evening_5_7' ? 'evening_5_7' : 'morning_6_8';
-    const paymentMode: DoorPayMode = body.payment_mode === 'rider_qr' ? 'rider_qr' : 'cash';
+    const paymentMode: DoorPayMode = normalizeDoorPayMode(body.payment_mode);
+    const validUpiApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
+    const chosenUpiApp: UpiAppId | undefined =
+      paymentMode === 'upi' && validUpiApps.includes(body.upi_app) ? body.upi_app : paymentMode === 'upi' ? 'other' : undefined;
     const months = clampSubscriptionMonths(Number(body.months || 1));
     const qty = Math.max(1, Math.min(10, Math.round(Number(body.qty || 1))));
     const quote = calculateMilkSubscriptionQuote({
@@ -1129,6 +1338,7 @@ async function startServer() {
       advance_pct: quote.advancePct,
       upfront_amount_inr: quote.upfrontAmountInr,
       payment_mode: paymentMode,
+      ...(chosenUpiApp ? { upi_app: chosenUpiApp } : {}),
       payment_status: 'advance_pending',
       starts_on: quote.startsOn,
       ends_on: quote.endsOn,
@@ -1234,6 +1444,7 @@ async function startServer() {
         ? Math.round(payload.monthly_sub_price_inr)
         : undefined;
 
+    const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
     const newProduct: ShopProduct = {
       id: `p-${Date.now()}`,
       shop_id: payload.shop_id,
@@ -1253,7 +1464,7 @@ async function startServer() {
       in_stock: payload.in_stock !== false,
       is_milk: Boolean(payload.is_milk),
       is_restricted_blocked: false,
-      thumb_url: payload.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+      thumb_url: safeThumb || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
     };
     db.products.unshift(newProduct);
     saveDatabase(db);
@@ -1295,6 +1506,14 @@ async function startServer() {
     }
     if (typeof req.body?.unit_label === 'string' && req.body.unit_label.trim()) {
       prod.unit_label = req.body.unit_label.trim();
+    }
+    if (typeof req.body?.thumb_url === 'string') {
+      const safeThumb = sanitizeProductThumbUrl(req.body.thumb_url);
+      if (!safeThumb) {
+        res.status(400).json({ error: 'Invalid image format. Upload PNG, JPEG, or WebP.' });
+        return;
+      }
+      prod.thumb_url = safeThumb;
     }
     saveDatabase(db);
     res.json({ product: prod });
@@ -1339,8 +1558,14 @@ async function startServer() {
       res.status(400).json({ error: 'Shop name is required.' });
       return;
     }
+    const rawUpi = String(req.body?.upi_id || '').trim();
+    if (rawUpi && !isValidUpiId(rawUpi)) {
+      res.status(400).json({ error: 'Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.' });
+      return;
+    }
+    const shopId = `shop-c${complexId}-${Date.now()}`;
     const shop: Shop = {
-      id: `shop-c${complexId}-${Date.now()}`,
+      id: shopId,
       name_i18n: { en: name, te: name, hi: name, ur: name },
       complex_id: complexId,
       lat: 17.448 + complexId * 0.002,
@@ -1355,6 +1580,8 @@ async function startServer() {
       commission_pct: db.config.default_commission_pct,
       sla_miss_count: 0,
       owner_phone: normalizePhone(String(req.body?.owner_phone || '+919848000000')),
+      upi_id: rawUpi || `${name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'kollurshop'}@okicici`,
+      upi_name: String(req.body?.upi_name || name).trim().slice(0, 50) || name,
     };
     db.shops.push(shop);
     saveDatabase(db);
@@ -1370,6 +1597,18 @@ async function startServer() {
     if (typeof req.body?.is_open === 'boolean') shop.is_open = req.body.is_open;
     if (typeof req.body?.is_approved === 'boolean') shop.is_approved = req.body.is_approved;
     if (typeof req.body?.commission_pct === 'number') shop.commission_pct = req.body.commission_pct;
+    if (typeof req.body?.upi_id === 'string') {
+      const nextUpi = req.body.upi_id.trim();
+      if (nextUpi && !isValidUpiId(nextUpi)) {
+        res.status(400).json({ error: 'Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.' });
+        return;
+      }
+      if (nextUpi) shop.upi_id = nextUpi;
+    }
+    if (typeof req.body?.upi_name === 'string') {
+      const cleanName = req.body.upi_name.trim().slice(0, 50);
+      if (cleanName) shop.upi_name = cleanName;
+    }
     saveDatabase(db);
     res.json({ shop });
   });

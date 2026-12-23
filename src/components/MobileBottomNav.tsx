@@ -32,7 +32,7 @@ export function MobileBottomNav({
 
   return (
     <div
-      className="fixed inset-x-0 z-40 px-4 flex justify-center pointer-events-none"
+      className="fixed inset-x-0 z-40 px-4 flex justify-center pointer-events-none md:hidden"
       style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
     >
       <nav

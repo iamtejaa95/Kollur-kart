@@ -17,7 +17,11 @@ export type OrderStatus =
   | 'rejected'
   | 'cancelled';
 
-export type DoorPayMode = 'cash' | 'rider_qr';
+export type DoorPayMode = 'cash' | 'upi' | 'rider_qr';
+
+export type UpiAppId = 'gpay' | 'phonepe' | 'paytm' | 'fampay' | 'other';
+
+export type PaymentStatus = 'pending' | 'paid';
 
 export type SettlementStatus = 'pending' | 'confirmed' | 'disputed';
 
@@ -101,6 +105,8 @@ export interface MilkSubscription {
   upfront_amount_inr?: number;
   payment_mode?: DoorPayMode;
   payment_status?: 'advance_pending' | 'advance_paid';
+  upi_app?: UpiAppId;
+  payment_ref?: string;
   starts_on?: string;
   ends_on?: string;
   complex_id: ComplexId;
@@ -137,6 +143,8 @@ export interface Shop {
   commission_pct: number;
   sla_miss_count: number;
   owner_phone: string;
+  upi_id?: string;
+  upi_name?: string;
   holiday_note?: string;
 }
 
@@ -203,6 +211,11 @@ export interface Order {
   coupon_code?: string | null;
   total_inr: number;
   door_pay_mode: DoorPayMode;
+  payment_status?: PaymentStatus;
+  payment_confirm_source?: 'shop_alert' | 'customer_alert' | 'manual';
+  upi_app?: UpiAppId;
+  paid_at?: string;
+  payment_ref?: string;
   booked_note_inr: number | null;
   rider_no_change_qr_requested: boolean;
   delivery_pin?: string;

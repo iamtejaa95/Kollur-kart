@@ -130,7 +130,7 @@ export function normalizeMilkSubscriptionRecord(
     advance_pct: advancePct,
     upfront_amount_inr: upfrontAmount,
     remaining_balance_inr: Math.max(0, totalAmount - upfrontAmount),
-    payment_mode: sub.payment_mode === 'rider_qr' ? 'rider_qr' : 'cash',
+    payment_mode: sub.payment_mode === 'upi' || sub.payment_mode === 'rider_qr' ? 'upi' : 'cash',
     payment_status: sub.payment_status === 'advance_paid' ? 'advance_paid' : 'advance_pending',
     starts_on: startsOn,
     ends_on: endsOn,

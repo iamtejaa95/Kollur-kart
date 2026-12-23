@@ -1,22 +1,52 @@
-import { useState } from 'react';
-import { Receipt, ShieldCheck, Star, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ExternalLink, Receipt, ShieldCheck, Smartphone, Star, X } from 'lucide-react';
 import { DELIVERY_SLOT_OPTIONS, formatFullFlatLabel } from '../lib/economics';
 import { formatINR, pickText } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
-import type { Language, Order, Shop } from '../types/schema';
+import {
+  UPI_APPS,
+  buildUpiAppIntentUrl,
+  isUpiDoorMode,
+  resolveShopUpiId,
+  resolveShopUpiName,
+} from '../lib/upi';
+import { checkUpiNotificationAccess, openUpiNotificationSettings } from '../lib/permissions';
+import type { Language, Order, Shop, UpiAppId } from '../types/schema';
 
 interface ReceiptSheetProps {
   order: Order | null;
   shop?: Shop;
   lang: Language;
   onClose: () => void;
+  onConfirmUpi?: (orderId: string, upiApp?: UpiAppId) => Promise<void>;
   onRateOrder: (orderId: string, stars: number, note: string) => Promise<void>;
 }
 
-export function ReceiptSheet({ order, shop, lang, onClose, onRateOrder }: ReceiptSheetProps) {
+export function ReceiptSheet({ order, shop, lang, onClose, onConfirmUpi, onRateOrder }: ReceiptSheetProps) {
   const [stars, setStars] = useState(5);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [selectedApp, setSelectedApp] = useState<UpiAppId>(order?.upi_app || 'gpay');
+  const [confirmingPaid, setConfirmingPaid] = useState(false);
+  const [upiReader, setUpiReader] = useState<{ supported: boolean; granted: boolean }>({
+    supported: false,
+    granted: false,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const syncAccess = () => {
+      void checkUpiNotificationAccess().then((res) => {
+        if (active) setUpiReader(res);
+      });
+    };
+    syncAccess();
+    window.addEventListener('focus', syncAccess);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', syncAccess);
+    };
+  }, [order?.id]);
 
   if (!order) return null;
 
@@ -135,6 +165,148 @@ export function ReceiptSheet({ order, shop, lang, onClose, onRateOrder }: Receip
             </div>
           )}
 
+          {/* Direct Shop UPI Payment Action Card */}
+          {isUpiDoorMode(order.door_pay_mode) && (
+            order.payment_status === 'paid' ? (
+              <div
+                className="p-3.5 rounded-2xl flex items-center justify-between gap-2 font-semibold"
+                style={{
+                  backgroundColor: 'var(--kk-status-green-soft)',
+                  color: 'var(--kk-status-green)',
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Check size={15} />
+                  <span>
+                    {order.payment_confirm_source === 'customer_alert'
+                      ? `Paid via UPI alert (${(order.upi_app || 'UPI').toUpperCase()})`
+                      : `Paid via UPI (${(order.upi_app || 'UPI').toUpperCase()})`}
+                  </span>
+                </span>
+                {order.payment_ref && (
+                  <span dir="ltr" className="font-mono text-[11px]">
+                    {order.payment_ref}
+                  </span>
+                )}
+              </div>
+            ) : (
+              (() => {
+                const shopUpiId = resolveShopUpiId(shop);
+                const shopUpiName = resolveShopUpiName(shop);
+                const { primaryUrl, appMeta } = buildUpiAppIntentUrl({
+                  appId: selectedApp,
+                  upiId: shopUpiId,
+                  payeeName: shopUpiName,
+                  amountInr: order.total_inr,
+                  note: `Order ${order.order_code}`,
+                  txnRef: order.order_code,
+                  isAndroid: typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || ''),
+                });
+                return (
+                  <div
+                    className="p-3.5 rounded-2xl space-y-2.5"
+                    style={{
+                      backgroundColor: 'var(--kk-canvas)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold" style={{ color: 'var(--kk-ink)' }}>
+                        <Smartphone size={14} style={{ color: 'var(--kk-primary)' }} />
+                        <span>Pay {formatINR(order.total_inr)} directly via UPI</span>
+                      </span>
+                      <span dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-teal)' }}>
+                        {shopUpiId}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {UPI_APPS.map((app) => {
+                        const chosen = selectedApp === app.id;
+                        return (
+                          <button
+                            key={app.id}
+                            type="button"
+                            onClick={() => {
+                              playClickTick();
+                              setSelectedApp(app.id);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: chosen ? 'var(--kk-surface)' : 'var(--kk-surface-muted)',
+                              color: chosen ? app.accentColor : 'var(--kk-ink-muted)',
+                              border: `1px solid ${chosen ? app.accentColor : 'var(--kk-border)'}`,
+                            }}
+                          >
+                            {app.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={primaryUrl}
+                        className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl font-bold inline-flex items-center justify-center gap-1.5"
+                        style={{ backgroundColor: appMeta.accentColor, color: '#FFFFFF' }}
+                      >
+                        <span>Open {appMeta.label}</span>
+                        <ExternalLink size={13} />
+                      </a>
+                      {onConfirmUpi && (
+                        <button
+                          type="button"
+                          disabled={confirmingPaid}
+                          onClick={async () => {
+                            playClickTick();
+                            setConfirmingPaid(true);
+                            try {
+                              await onConfirmUpi(order.id, selectedApp);
+                            } finally {
+                              setConfirmingPaid(false);
+                            }
+                          }}
+                          className="min-h-[42px] px-3.5 py-2 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
+                          style={{
+                            backgroundColor: 'var(--kk-primary-soft)',
+                            color: 'var(--kk-primary)',
+                            border: '1px solid var(--kk-primary)',
+                          }}
+                        >
+                          {confirmingPaid ? 'Saving...' : 'I Have Paid'}
+                        </button>
+                      )}
+                    </div>
+                    {upiReader.supported && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                        <span style={{ color: upiReader.granted ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)' }}>
+                          {upiReader.granted
+                            ? 'Auto-confirm active — reads payment alert in memory only.'
+                            : 'Auto-confirm payment for the shopkeeper (nothing saved).'}
+                        </span>
+                        {!upiReader.granted && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playClickTick();
+                              void openUpiNotificationSettings();
+                            }}
+                            className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer shrink-0"
+                            style={{
+                              backgroundColor: 'var(--kk-surface)',
+                              color: 'var(--kk-primary)',
+                              border: '1px solid var(--kk-border-strong)',
+                            }}
+                          >
+                            Enable Auto-Confirm
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )
+          )}
+
           {/* Items */}
           <div className="space-y-2">
             <p className="font-semibold uppercase tracking-wide text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
@@ -185,7 +357,15 @@ export function ReceiptSheet({ order, shop, lang, onClose, onRateOrder }: Receip
               className="pt-2 flex justify-between text-sm font-bold"
               style={{ borderTop: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
             >
-              <span>Total ({order.door_pay_mode === 'cash' ? 'Cash' : 'Rider UPI QR'})</span>
+              <span>
+                Total (
+                {!isUpiDoorMode(order.door_pay_mode)
+                  ? 'Cash'
+                  : order.payment_status === 'paid'
+                    ? 'Paid via UPI'
+                    : 'UPI Online'}
+                )
+              </span>
               <span dir="ltr" className="tabular-nums">{formatINR(order.total_inr)}</span>
             </div>
           </div>

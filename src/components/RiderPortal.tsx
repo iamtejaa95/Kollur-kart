@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, MapPin, Phone, QrCode, ShieldCheck, Star, Truck } from 'lucide-react';
+import { AlertTriangle, MapPin, Phone, QrCode, ShieldCheck, Star } from 'lucide-react';
 import { toggleRiderNoChangeQr, updateOrderStatus } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import { DELIVERY_SLOT_OPTIONS, maskPhoneNumber } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
+import { isUpiDoorMode } from '../lib/upi';
+import { SlideToConfirm } from './SlideToConfirm';
 import type { CashLedgerEntry, Language, Order, RiderProfile, Shop } from '../types/schema';
 
 interface RiderPortalProps {
@@ -32,7 +34,11 @@ export function RiderPortal({
 }: RiderPortalProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
-  const assignedOrders = orders.filter((o) => o.rider_id === rider.id);
+  const assignedOrders = orders.filter(
+    (o) =>
+      o.rider_id === rider.id &&
+      !['placed', 'rejected', 'auto_rejected', 'cancelled'].includes(o.status)
+  );
   const ratedOrders = assignedOrders.filter((o) => o.rating && o.rating.stars > 0);
   const avgRating =
     ratedOrders.length > 0
@@ -138,9 +144,22 @@ export function RiderPortal({
                 </div>
                 <div className="text-end">
                   <div className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
-                    Collect
+                    {isUpiDoorMode(order.door_pay_mode)
+                      ? order.payment_status === 'paid'
+                        ? 'Paid via UPI ✓'
+                        : 'UPI Pending'
+                      : 'Collect Cash'}
                   </div>
-                  <div dir="ltr" className="text-lg font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                  <div
+                    dir="ltr"
+                    className="text-lg font-bold tabular-nums"
+                    style={{
+                      color:
+                        isUpiDoorMode(order.door_pay_mode) && order.payment_status === 'paid'
+                          ? 'var(--kk-status-green)'
+                          : 'var(--kk-ink)',
+                    }}
+                  >
                     {formatINR(order.total_inr)}
                   </div>
                 </div>
@@ -164,10 +183,25 @@ export function RiderPortal({
                   <span>({order.customer_name})</span>
                 </div>
                 <div className="pt-1 font-medium" style={{ color: 'var(--kk-ink)' }}>
-                  {order.door_pay_mode === 'cash' ? (
+                  {!isUpiDoorMode(order.door_pay_mode) ? (
                     <span dir="ltr">Booked note: {formatINR(order.booked_note_inr ?? order.total_inr)}</span>
+                  ) : order.payment_status === 'paid' ? (
+                    <span
+                      style={{
+                        color:
+                          order.payment_confirm_source === 'customer_alert'
+                            ? 'var(--kk-ochre)'
+                            : 'var(--kk-status-green)',
+                      }}
+                    >
+                      {order.payment_confirm_source === 'customer_alert'
+                        ? `Customer UPI alert (${(order.upi_app || 'UPI').toUpperCase()}) — confirm with shop`
+                        : `Paid online via ${(order.upi_app || 'UPI').toUpperCase()} — Do not collect cash`}
+                    </span>
                   ) : (
-                    'Payment mode: Rider UPI QR'
+                    <span style={{ color: 'var(--kk-accent)' }}>
+                      Payment mode: Shop UPI ({(order.upi_app || 'UPI').toUpperCase()} · Pending)
+                    </span>
                   )}
                 </div>
                 {order.delivery_slot && order.delivery_slot !== 'now' && (
@@ -185,15 +219,15 @@ export function RiderPortal({
                 )}
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {order.door_pay_mode === 'cash' && order.status !== 'delivered' && (
+              <div className="space-y-2.5">
+                {!isUpiDoorMode(order.door_pay_mode) && order.status !== 'delivered' && (
                   <button
                     type="button"
                     onClick={() =>
                       void runAction(
                         () => toggleRiderNoChangeQr(order.id, !order.rider_no_change_qr_requested),
                         !order.rider_no_change_qr_requested
-                          ? 'Customer notified to use Rider UPI QR.'
+                          ? 'Customer notified to pay via Shop UPI.'
                           : 'Cash note mode restored.'
                       )
                     }
@@ -208,80 +242,92 @@ export function RiderPortal({
                   >
                     <QrCode size={14} />
                     <span>
-                      {order.rider_no_change_qr_requested ? 'QR requested' : 'No change – ask for QR'}
+                      {order.rider_no_change_qr_requested ? 'Shop UPI requested' : 'No change — request Shop UPI'}
                     </span>
                   </button>
                 )}
 
                 {order.status === 'ready_for_pickup' && (
-                  <button
-                    type="button"
-                    onClick={() => void runAction(() => updateOrderStatus(order.id, 'out_for_delivery'))}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-                  >
-                    <Truck size={14} /> {dict.markOutForDelivery}
-                  </button>
+                  <SlideToConfirm
+                    label="Slide to Confirm Pickup"
+                    confirmedLabel="Picked Up"
+                    tone="primary"
+                    onConfirm={() =>
+                      runAction(
+                        () => updateOrderStatus(order.id, 'out_for_delivery'),
+                        `Order ${order.order_code} picked up and out for delivery.`
+                      )
+                    }
+                  />
                 )}
 
-                {order.status === 'out_for_delivery' && (
-                  <div className="w-full flex flex-wrap items-center gap-2 pt-1">
-                    {order.delivery_pin && (
-                      <div className="relative flex items-center">
-                        <ShieldCheck
-                          size={14}
-                          className="absolute start-2.5"
-                          style={{ color: 'var(--kk-primary)' }}
-                        />
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={4}
-                          value={pinInputs[order.id] || ''}
-                          onChange={(e) =>
-                            setPinInputs((prev) => ({
-                              ...prev,
-                              [order.id]: e.target.value.replace(/\D/g, ''),
-                            }))
-                          }
-                          placeholder="4-digit PIN"
-                          dir="ltr"
-                          className="w-32 ps-8 pe-2.5 py-2 rounded-xl text-xs font-mono font-bold tracking-widest"
-                          style={{
-                            backgroundColor: 'var(--kk-canvas)',
-                            border: '1px solid var(--kk-border)',
-                            color: 'var(--kk-ink)',
-                          }}
-                        />
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void runAction(
-                          () =>
-                            updateOrderStatus(
-                              order.id,
-                              'delivered',
-                              'Delivered at flat door with PIN verification.',
-                              { delivery_pin: pinInputs[order.id] || '' }
-                            ),
-                          `Order ${order.order_code} marked delivered and cash recorded.`
-                        ).then(() =>
-                          setPinInputs((prev) => {
-                            const next = { ...prev };
-                            delete next[order.id];
-                            return next;
-                          })
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                      style={{ backgroundColor: 'var(--kk-status-green)', color: 'var(--kk-primary-contrast)' }}
-                    >
-                      <CheckCircle2 size={14} /> {dict.markDelivered}
-                    </button>
-                  </div>
-                )}
+                {order.status === 'out_for_delivery' && (() => {
+                  const enteredPin = pinInputs[order.id] || '';
+                  const pinValid = !order.delivery_pin || enteredPin.length === 4;
+                  return (
+                    <div className="w-full space-y-2.5 pt-1">
+                      {order.delivery_pin && (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="relative flex items-center">
+                            <ShieldCheck
+                              size={14}
+                              className="absolute start-2.5"
+                              style={{ color: 'var(--kk-primary)' }}
+                            />
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={4}
+                              value={enteredPin}
+                              onChange={(e) =>
+                                setPinInputs((prev) => ({
+                                  ...prev,
+                                  [order.id]: e.target.value.replace(/\D/g, ''),
+                                }))
+                              }
+                              placeholder="4-digit PIN"
+                              dir="ltr"
+                              aria-label={`4-digit delivery PIN for ${order.order_code}`}
+                              className="w-36 ps-8 pe-2.5 py-2.5 rounded-xl text-xs font-mono font-bold tracking-widest"
+                              style={{
+                                backgroundColor: 'var(--kk-canvas)',
+                                border: '1px solid var(--kk-border)',
+                                color: 'var(--kk-ink)',
+                              }}
+                            />
+                          </div>
+                          <span className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                            {pinValid ? 'Ready — slide below to finish' : 'Ask customer for 4-digit PIN'}
+                          </span>
+                        </div>
+                      )}
+                      <SlideToConfirm
+                        label="Slide to Confirm Delivered"
+                        confirmedLabel="Delivered"
+                        tone="green"
+                        disabled={!pinValid}
+                        onConfirm={() =>
+                          runAction(
+                            () =>
+                              updateOrderStatus(
+                                order.id,
+                                'delivered',
+                                'Delivered at flat door with PIN verification.',
+                                { delivery_pin: enteredPin }
+                              ),
+                            `Order ${order.order_code} marked delivered and confirmed.`
+                          ).then(() =>
+                            setPinInputs((prev) => {
+                              const next = { ...prev };
+                              delete next[order.id];
+                              return next;
+                            })
+                          )
+                        }
+                      />
+                    </div>
+                  );
+                })()}
               </div>
             </article>
           );

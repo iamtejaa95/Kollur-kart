@@ -4,7 +4,22 @@ import { isMilkProduct } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
 import { PRESET_SUB_MONTHS, calculateMilkSubscriptionQuote } from '../lib/subscriptions';
-import type { ComplexId, DoorPayMode, Language, PlatformConfig, Shop, ShopProduct } from '../types/schema';
+import {
+  UPI_APPS,
+  buildUpiAppIntentUrl,
+  isUpiDoorMode,
+  resolveShopUpiId,
+  resolveShopUpiName,
+} from '../lib/upi';
+import type {
+  ComplexId,
+  DoorPayMode,
+  Language,
+  PlatformConfig,
+  Shop,
+  ShopProduct,
+  UpiAppId,
+} from '../types/schema';
 
 interface ProductDetailSheetProps {
   product: ShopProduct;
@@ -21,7 +36,8 @@ interface ProductDetailSheetProps {
     qty: number,
     months: number,
     slot: 'morning_6_8' | 'evening_5_7',
-    paymentMode: DoorPayMode
+    paymentMode: DoorPayMode,
+    upiApp?: UpiAppId
   ) => Promise<void>;
   onClose: () => void;
 }
@@ -48,9 +64,13 @@ export function ProductDetailSheet({
   const [subMonths, setSubMonths] = useState(1);
   const [subSlot, setSubSlot] = useState<'morning_6_8' | 'evening_5_7'>('morning_6_8');
   const [subPaymentMode, setSubPaymentMode] = useState<DoorPayMode>('cash');
+  const [subUpiApp, setSubUpiApp] = useState<UpiAppId>('gpay');
   const [subSaving, setSubSaving] = useState(false);
   const [subDone, setSubDone] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+  const isSubUpi = isUpiDoorMode(subPaymentMode);
+  const shopUpiId = resolveShopUpiId(shop);
+  const shopUpiName = resolveShopUpiName(shop);
   const title = pickText(product.name_i18n, lang);
   const shopName = shop ? pickText(shop.name_i18n, lang) : '';
   const savings = Math.max(0, product.mrp_inr - product.price_inr);
@@ -215,11 +235,32 @@ export function ProductDetailSheet({
               </div>
 
               {subDone && (
-                <p className="text-xs font-semibold leading-relaxed" style={{ color: 'var(--kk-status-green)' }}>
-                  Started {quote.months}-month milk plan! Pay{' '}
-                  <span dir="ltr">{formatINR(quote.upfrontAmountInr)}</span> start advance via{' '}
-                  {subPaymentMode === 'rider_qr' ? 'Rider UPI QR' : 'Cash at Door'} on first morning/evening handover.
-                </p>
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold leading-relaxed" style={{ color: 'var(--kk-status-green)' }}>
+                    Started {quote.months}-month milk plan! Pay{' '}
+                    <span dir="ltr">{formatINR(quote.upfrontAmountInr)}</span> start advance via{' '}
+                    {isSubUpi ? 'UPI (Online)' : 'Cash at Door'}.
+                  </p>
+                  {isSubUpi && (
+                    <a
+                      href={
+                        buildUpiAppIntentUrl({
+                          appId: subUpiApp,
+                          upiId: shopUpiId,
+                          payeeName: shopUpiName,
+                          amountInr: quote.upfrontAmountInr,
+                          note: `Milk Plan ${product.name_i18n.en}`,
+                          isAndroid: typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || ''),
+                        }).primaryUrl
+                      }
+                      className="inline-flex items-center justify-center w-full py-2.5 px-4 rounded-xl text-xs font-bold"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: '#FFFFFF' }}
+                    >
+                      Open {UPI_APPS.find((a) => a.id === subUpiApp)?.label || 'UPI App'} · Pay{' '}
+                      {formatINR(quote.upfrontAmountInr)}
+                    </a>
+                  )}
+                </div>
               )}
 
               {showSub && !subDone && (
@@ -389,59 +430,97 @@ export function ProductDetailSheet({
                   </div>
 
                   {/* Upfront Advance Payment Method & Start CTA */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex gap-1.5">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            setSubPaymentMode('cash');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: !isSubUpi ? 'var(--kk-ink)' : 'var(--kk-surface)',
+                            color: !isSubUpi ? '#fff' : 'var(--kk-ink)',
+                          }}
+                        >
+                          Cash at Door
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            setSubPaymentMode('upi');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: isSubUpi ? 'var(--kk-ink)' : 'var(--kk-surface)',
+                            color: isSubUpi ? '#fff' : 'var(--kk-ink)',
+                          }}
+                        >
+                          Pay via UPI (Online)
+                        </button>
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => {
-                          playClickTick();
-                          setSubPaymentMode('cash');
+                        disabled={subSaving}
+                        onClick={async () => {
+                          setSubSaving(true);
+                          setSubError(null);
+                          try {
+                            await onSubscribeMilk(
+                              product,
+                              subQty,
+                              subMonths,
+                              subSlot,
+                              isSubUpi ? 'upi' : 'cash',
+                              isSubUpi ? subUpiApp : undefined
+                            );
+                            playSuccessChime();
+                            setSubDone(true);
+                          } catch (err) {
+                            setSubError(err instanceof Error ? err.message : 'Unable to start subscription.');
+                          } finally {
+                            setSubSaving(false);
+                          }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: subPaymentMode === 'cash' ? 'var(--kk-ink)' : 'var(--kk-surface)',
-                          color: subPaymentMode === 'cash' ? '#fff' : 'var(--kk-ink)',
-                        }}
+                        className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--kk-primary)', color: '#fff' }}
                       >
-                        Cash at Door
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playClickTick();
-                          setSubPaymentMode('rider_qr');
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: subPaymentMode === 'rider_qr' ? 'var(--kk-ink)' : 'var(--kk-surface)',
-                          color: subPaymentMode === 'rider_qr' ? '#fff' : 'var(--kk-ink)',
-                        }}
-                      >
-                        Rider UPI QR
+                        {subSaving ? 'Starting...' : `Pay ${formatINR(quote.upfrontAmountInr)} & Start`}
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={subSaving}
-                      onClick={async () => {
-                        setSubSaving(true);
-                        setSubError(null);
-                        try {
-                          await onSubscribeMilk(product, subQty, subMonths, subSlot, subPaymentMode);
-                          playSuccessChime();
-                          setSubDone(true);
-                        } catch (err) {
-                          setSubError(err instanceof Error ? err.message : 'Unable to start subscription.');
-                        } finally {
-                          setSubSaving(false);
-                        }
-                      }}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--kk-primary)', color: '#fff' }}
-                    >
-                      {subSaving ? 'Starting...' : `Pay ${formatINR(quote.upfrontAmountInr)} & Start`}
-                    </button>
+                    {isSubUpi && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {UPI_APPS.map((app) => {
+                          const chosen = subUpiApp === app.id;
+                          return (
+                            <button
+                              key={app.id}
+                              type="button"
+                              onClick={() => {
+                                playClickTick();
+                                setSubUpiApp(app.id);
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                              style={{
+                                backgroundColor: chosen ? 'var(--kk-surface)' : 'var(--kk-canvas)',
+                                color: chosen ? app.accentColor : 'var(--kk-ink-muted)',
+                                border: `1px solid ${chosen ? app.accentColor : 'var(--kk-border)'}`,
+                              }}
+                            >
+                              {app.shortLabel}
+                            </button>
+                          );
+                        })}
+                        <span dir="ltr" className="text-[10px] font-mono ms-auto" style={{ color: 'var(--kk-teal)' }}>
+                          {shopUpiId}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {subError && (

@@ -83,3 +83,84 @@ export async function requestAllMobilePermissions(): Promise<MobilePermissionsSt
 
   return readMobilePermissions();
 }
+
+export interface UpiListenerAlertEvent {
+  title: string;
+  text: string;
+  packageName: string;
+}
+
+interface CapacitorUpiPlugin {
+  checkAccess?: () => Promise<{ granted: boolean }>;
+  openSettings?: () => Promise<{ opened: boolean }>;
+  addListener?: (
+    eventName: 'upiPaymentReceived',
+    cb: (data: UpiListenerAlertEvent) => void
+  ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+}
+
+function getUpiListenerPlugin(): CapacitorUpiPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    Capacitor?: { Plugins?: Record<string, CapacitorUpiPlugin | undefined> };
+  };
+  return win.Capacitor?.Plugins?.KollurUpiListener || null;
+}
+
+export async function checkUpiNotificationAccess(): Promise<{ supported: boolean; granted: boolean }> {
+  const plugin = getUpiListenerPlugin();
+  if (!plugin?.checkAccess) {
+    return { supported: false, granted: false };
+  }
+  try {
+    const res = await plugin.checkAccess();
+    return { supported: true, granted: Boolean(res?.granted) };
+  } catch {
+    return { supported: true, granted: false };
+  }
+}
+
+export async function openUpiNotificationSettings(): Promise<boolean> {
+  const plugin = getUpiListenerPlugin();
+  if (!plugin?.openSettings) return false;
+  try {
+    const res = await plugin.openSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Registers an in-memory-only listener for native Android UPI payment alerts inside the APK.
+ * Zero notification history is saved or retained after forwarding to confirmation logic.
+ */
+export function subscribeUpiNotificationAlerts(
+  onAlert: (event: UpiListenerAlertEvent) => void
+): () => void {
+  const plugin = getUpiListenerPlugin();
+  if (!plugin?.addListener) {
+    return () => {};
+  }
+  let handle: { remove: () => Promise<void> | void } | null = null;
+  try {
+    const maybePromise = plugin.addListener('upiPaymentReceived', onAlert);
+    if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
+      void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((h) => {
+        handle = h;
+      });
+    } else if (maybePromise && 'remove' in maybePromise) {
+      handle = maybePromise as { remove: () => void };
+    }
+  } catch {
+    // Plugin unavailable in pure web context
+  }
+  return () => {
+    try {
+      void handle?.remove();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+}
+

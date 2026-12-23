@@ -17,6 +17,12 @@ import {
   calculateMilkSubscriptionQuote,
   clampSubscriptionMonths,
 } from './subscriptions';
+import {
+  isValidUpiId,
+  matchUpiNotificationToOrder,
+  normalizeDoorPayMode,
+  parseUpiPaymentNotification,
+} from './upi';
 import type {
   AppStatePayload,
   ComplexId,
@@ -33,6 +39,7 @@ import type {
   Shop,
   ShopProduct,
   StaffAllowlistEntry,
+  UpiAppId,
 } from '../types/schema';
 
 const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '')
@@ -284,6 +291,7 @@ export interface SendWhatsAppOtpResponse {
   whatsapp_url?: string;
   expires_in_seconds?: number;
   offline_code?: string;
+  openwa_sent?: boolean;
   is_admin_shortcut?: boolean;
   admin_setup_required?: boolean;
   admin_code_required?: boolean;
@@ -297,7 +305,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
   const trimmed = phoneOrCode.trim();
   const resolved = resolveOfflineLogin(trimmed);
   const digits = resolved.phone.replace(/\D/g, '');
-  const isShortcutAdmin = Boolean(resolved.allow && resolved.allow.role === 'admin' && resolved.usedCode);
+  const isShortcutAdmin = Boolean(resolved.allow && resolved.allow.role === 'admin');
 
   if (!isShortcutAdmin && digits.length < 10) {
     return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
@@ -318,8 +326,8 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
         admin_setup_required: !configured,
         admin_code_required: configured,
         message: configured
-          ? 'Enter your private security code to continue.'
-          : 'Create a private security code to continue.',
+          ? 'Enter your private security PIN to continue.'
+          : 'Create a private security PIN to continue.',
       };
     }
 
@@ -540,6 +548,7 @@ export function placeOrderAtomic(payload: {
   shop_id: string;
   items: { product_id: string; qty: number }[];
   door_pay_mode: DoorPayMode;
+  upi_app?: UpiAppId;
   booked_note_inr: number | null;
   coupon_code?: string;
   delivery_slot?: DeliverySlot;
@@ -604,9 +613,10 @@ export function placeOrderAtomic(payload: {
       state.config,
       payload.coupon_code || ''
     );
+    const payMode: DoorPayMode = normalizeDoorPayMode(payload.door_pay_mode);
     const maxCod = state.config.max_cod_order_inr ?? 2000;
-    if (payload.door_pay_mode === 'cash' && maxCod > 0 && bill.totalInr > maxCod) {
-      throw new Error(`Cash on Delivery is capped at ₹${maxCod}. Please switch to Rider QR.`);
+    if (payMode === 'cash' && maxCod > 0 && bill.totalInr > maxCod) {
+      throw new Error(`Cash on Delivery is capped at ₹${maxCod}. Please switch to Pay via UPI (Online).`);
     }
     const nowMs = Date.now();
     const order: Order = {
@@ -629,9 +639,10 @@ export function placeOrderAtomic(payload: {
       discount_inr: bill.discountInr,
       coupon_code: bill.appliedCoupon?.code ?? null,
       total_inr: bill.totalInr,
-      door_pay_mode: payload.door_pay_mode,
+      door_pay_mode: payMode,
+      ...(payMode === 'upi' ? { payment_status: 'pending' as const, upi_app: payload.upi_app || 'other' } : {}),
       booked_note_inr:
-        payload.door_pay_mode === 'cash'
+        payMode === 'cash'
           ? Math.max(bill.totalInr, payload.booked_note_inr || bill.totalInr)
           : null,
       rider_no_change_qr_requested: false,
@@ -782,6 +793,107 @@ export function toggleRiderNoChangeQr(orderId: string, requested: boolean): Prom
   });
 }
 
+export function confirmOrderUpiPayment(
+  orderId: string,
+  options?: { upi_app?: UpiAppId; payment_ref?: string }
+): Promise<{ order: Order }> {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/confirm-upi`, {
+    method: 'POST',
+    body: JSON.stringify(options || {}),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    const paidAt = new Date().toISOString();
+    order.door_pay_mode = 'upi';
+    order.payment_status = 'paid';
+    order.upi_app = options?.upi_app || order.upi_app || 'other';
+    order.paid_at = paidAt;
+    if (options?.payment_ref) order.payment_ref = options.payment_ref;
+    order.events.push({
+      id: `ev-paid-${Date.now()}`,
+      order_id: order.id,
+      status: order.status,
+      note: `UPI payment marked Paid (${(order.upi_app || 'upi').toUpperCase()}).`,
+      created_at: paidAt,
+    });
+    saveOfflineState(state);
+    return { order };
+  });
+}
+
+/**
+ * Sends an ephemeral UPI notification payload to the backend to auto-confirm matching pending orders.
+ * Never persists notification text anywhere on client or server.
+ */
+export function submitEphemeralUpiNotification(payload: {
+  text: string;
+  title?: string;
+  package_name?: string;
+  shop_id?: string | null;
+  customer_id?: string | null;
+  direction?: 'credit' | 'debit';
+}): Promise<{
+  matched: boolean;
+  order_id?: string;
+  order_code?: string;
+  amount_inr?: number;
+  payment_confirm_source?: 'shop_alert' | 'customer_alert' | 'manual';
+}> {
+  return requestJson<{
+    matched: boolean;
+    order_id?: string;
+    order_code?: string;
+    amount_inr?: number;
+    payment_confirm_source?: 'shop_alert' | 'customer_alert' | 'manual';
+  }>('/api/payments/upi-webhook', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const parsed = parseUpiPaymentNotification({
+      text: payload.text,
+      title: payload.title,
+      packageName: payload.package_name,
+    });
+    const direction = payload.direction || 'credit';
+    const matched = matchUpiNotificationToOrder(state.orders, parsed, {
+      shopId: direction === 'debit' ? null : payload.shop_id,
+      customerId: direction === 'debit' ? payload.customer_id : null,
+      direction,
+    });
+    if (!matched) {
+      return { matched: false };
+    }
+    const paidAt = new Date().toISOString();
+    matched.payment_status = 'paid';
+    matched.payment_confirm_source = direction === 'debit' ? 'customer_alert' : 'shop_alert';
+    matched.paid_at = paidAt;
+    matched.upi_app = matched.upi_app || parsed.appDetected;
+    if (parsed.paymentRef) matched.payment_ref = parsed.paymentRef;
+    matched.events.push({
+      id: `ev-upi-${Date.now()}`,
+      order_id: matched.id,
+      status: matched.status,
+      note:
+        direction === 'debit'
+          ? `UPI payment auto-confirmed from customer phone alert (${parsed.appDetected.toUpperCase()}).`
+          : `UPI payment confirmed via shop alert (${parsed.appDetected.toUpperCase()}).`,
+      created_at: paidAt,
+    });
+    saveOfflineState(state);
+    return {
+      matched: true,
+      order_id: matched.id,
+      order_code: matched.order_code,
+      amount_inr: matched.total_inr,
+      payment_confirm_source: matched.payment_confirm_source,
+    };
+  });
+}
+
 export function updateShopAvailability(
   shopId: string,
   updates: { is_open?: boolean; holiday_note?: string }
@@ -809,6 +921,7 @@ export function createMilkSubscription(payload: {
   months?: number;
   slot: 'morning_6_8' | 'evening_5_7';
   payment_mode?: DoorPayMode;
+  upi_app?: UpiAppId;
   complex_id: ComplexId;
   block_tower: string;
   flat_no: string;
@@ -827,6 +940,7 @@ export function createMilkSubscription(payload: {
       months: payload.months ?? 1,
       advancePct: state.config.milk_sub_advance_pct,
     });
+    const mode = normalizeDoorPayMode(payload.payment_mode);
     const sub: MilkSubscription = {
       id: `msub-${Date.now()}`,
       customer_phone: payload.customer_phone,
@@ -842,7 +956,8 @@ export function createMilkSubscription(payload: {
       total_amount_inr: quote.totalAmountInr,
       advance_pct: quote.advancePct,
       upfront_amount_inr: quote.upfrontAmountInr,
-      payment_mode: payload.payment_mode === 'rider_qr' ? 'rider_qr' : 'cash',
+      payment_mode: mode,
+      ...(mode === 'upi' ? { upi_app: payload.upi_app || 'other' } : {}),
       payment_status: 'advance_pending',
       starts_on: quote.startsOn,
       ends_on: quote.endsOn,
@@ -970,7 +1085,7 @@ export function patchShopProduct(
   updates: Partial<
     Pick<
       ShopProduct,
-      'price_inr' | 'mrp_inr' | 'monthly_sub_price_inr' | 'in_stock' | 'low_stock' | 'is_milk' | 'unit_label'
+      'price_inr' | 'mrp_inr' | 'monthly_sub_price_inr' | 'in_stock' | 'low_stock' | 'is_milk' | 'unit_label' | 'thumb_url'
     >
   >
 ) {
@@ -1000,12 +1115,22 @@ export function deleteShopProduct(id: string) {
   });
 }
 
-export function adminAddShop(payload: { name: string; complex_id: ComplexId; category: string; owner_phone: string }) {
+export function adminAddShop(payload: {
+  name: string;
+  complex_id: ComplexId;
+  category: string;
+  owner_phone: string;
+  upi_id?: string;
+  upi_name?: string;
+}) {
   return requestJson('/api/admin/shops', {
     method: 'POST',
     body: JSON.stringify(payload),
   }).catch((err) => {
     if (isHttpBusinessError(err)) throw err;
+    if (payload.upi_id && !isValidUpiId(payload.upi_id)) {
+      throw new Error('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
+    }
     const state = loadOfflineState();
     const shop: Shop = {
       id: `shop-c${payload.complex_id}-${Date.now()}`,
@@ -1023,6 +1148,8 @@ export function adminAddShop(payload: { name: string; complex_id: ComplexId; cat
       commission_pct: state.config.default_commission_pct,
       sla_miss_count: 0,
       owner_phone: normalizePhone(payload.owner_phone),
+      upi_id: payload.upi_id?.trim() || `${payload.name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'kollurshop'}@okicici`,
+      upi_name: payload.upi_name?.trim() || payload.name,
     };
     state.shops.push(shop);
     saveOfflineState(state);
@@ -1030,12 +1157,18 @@ export function adminAddShop(payload: { name: string; complex_id: ComplexId; cat
   });
 }
 
-export function adminPatchShop(id: string, updates: { is_open?: boolean; is_approved?: boolean; commission_pct?: number }) {
+export function adminPatchShop(
+  id: string,
+  updates: { is_open?: boolean; is_approved?: boolean; commission_pct?: number; upi_id?: string; upi_name?: string }
+) {
   return requestJson(`/api/admin/shops/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
   }).catch((err) => {
     if (isHttpBusinessError(err)) throw err;
+    if (typeof updates.upi_id === 'string' && updates.upi_id.trim() && !isValidUpiId(updates.upi_id)) {
+      throw new Error('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
+    }
     const state = loadOfflineState();
     const shop = state.shops.find((s) => s.id === id);
     if (!shop) throw new Error('Shop not found.');

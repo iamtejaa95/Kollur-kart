@@ -413,7 +413,7 @@ export function CustomerFeed({
             }}
           >
             <div className="flex-1 min-w-0 sm:col-span-7 sm:p-7 flex flex-col justify-center gap-1.5 sm:gap-3">
-              <p className="text-[10px] sm:text-[11px] font-semibold tracking-wide truncate" style={{ color: 'var(--kk-primary)' }}>
+              <p className="text-[10px] sm:text-[11px] font-semibold tracking-wide truncate" style={{ color: 'var(--kk-accent-ink)' }}>
                 {dict.heroEyebrow}
               </p>
               <h1
@@ -476,7 +476,7 @@ export function CustomerFeed({
               border: '1px solid var(--kk-border)',
             }}
           >
-            <p className="text-xs font-semibold tracking-wide mb-3" style={{ color: 'var(--kk-primary)' }}>
+            <p className="text-xs font-semibold tracking-wide mb-3" style={{ color: 'var(--kk-accent-ink)' }}>
               {dict.heroEyebrow}
             </p>
             <h1
@@ -864,7 +864,7 @@ export function CustomerFeed({
                       onInspect(prod);
                     }}
                     className="relative aspect-[4/3] w-full overflow-hidden cursor-pointer block"
-                    style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                    style={{ backgroundColor: 'var(--kk-studio-bg)' }}
                   >
                     <img
                       src={prod.thumb_url || IMAGES.hero}
@@ -873,23 +873,14 @@ export function CustomerFeed({
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
                     />
-                    {savings > 0 && (
-                      <span
-                        dir="ltr"
-                        className="absolute top-2 start-2 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--kk-primary)',
-                          color: 'var(--kk-primary-contrast)',
-                        }}
-                      >
-                        -{formatINR(savings)}
-                      </span>
-                    )}
                   </button>
 
                   <div className="p-2.5 flex flex-col flex-1 gap-1.5">
                     <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
+                      {shop ? pickText(shop.name_i18n, lang) : ''} ·{' '}
+                      <span className="font-medium" style={{ color: 'var(--kk-teal)' }}>
+                        C{shop?.complex_id ?? 1}
+                      </span>
                     </p>
                     <button
                       type="button"
@@ -903,9 +894,16 @@ export function CustomerFeed({
                       {title}
                     </button>
                     <div className="mt-auto pt-1 flex items-center justify-between gap-1.5">
-                      <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
-                        {formatINR(prod.price_inr)}
-                      </span>
+                      <div className="min-w-0">
+                        <span dir="ltr" className="text-xs font-bold tabular-nums block" style={{ color: 'var(--kk-ink)' }}>
+                          {formatINR(prod.price_inr)}
+                        </span>
+                        {savings > 0 && (
+                          <span dir="ltr" className="text-[10px] font-semibold tabular-nums block" style={{ color: 'var(--kk-accent-ink)' }}>
+                            Save {formatINR(savings)}
+                          </span>
+                        )}
+                      </div>
                       <div
                         data-active={qty > 0 ? 'true' : 'false'}
                         className="kk-qty-stepper flex items-center justify-between overflow-hidden shrink-0"

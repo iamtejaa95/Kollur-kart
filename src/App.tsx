@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, BellRing, Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
+  confirmOrderUpiPayment,
   createMilkSubscription,
   fetchAppState,
   fetchCurrentSession,
@@ -14,6 +15,7 @@ import {
   rateOrder,
   saveMyProfile,
   setAuthToken,
+  submitEphemeralUpiNotification,
   updateMilkSubscription,
 } from './lib/api';
 import { APP_VERSION, KOLLURU_BLOCKS, compareSemver } from './lib/economics';
@@ -28,7 +30,11 @@ import {
   setPushEnabledPref,
   showSystemPushNotification,
 } from './lib/notifications';
-import { isNativeCapacitorApp, requestAllMobilePermissions } from './lib/permissions';
+import {
+  isNativeCapacitorApp,
+  requestAllMobilePermissions,
+  subscribeUpiNotificationAlerts,
+} from './lib/permissions';
 import { AddressSheet } from './components/AddressSheet';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthSheet } from './components/AuthSheet';
@@ -59,6 +65,7 @@ import type {
   PortalRole,
   SavedUserProfile,
   ShopProduct,
+  UpiAppId,
 } from './types/schema';
 
 const STORAGE_KEYS = {
@@ -404,6 +411,39 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [refreshState]);
 
+  // Ephemeral Android UPI alert listener (processed strictly in memory for customer, shop, or admin)
+  useEffect(() => {
+    if (!session || (session.role !== 'customer' && session.role !== 'shop' && session.role !== 'admin')) {
+      return undefined;
+    }
+    const isCustomer = session.role === 'customer';
+    return subscribeUpiNotificationAlerts((event) => {
+      void submitEphemeralUpiNotification({
+        title: event.title,
+        text: event.text,
+        package_name: event.packageName,
+        shop_id: session.role === 'shop' ? session.shop_id : null,
+        customer_id: isCustomer ? session.phone_e164 : null,
+        direction: isCustomer ? 'debit' : 'credit',
+      })
+        .then((res) => {
+          if (res.matched) {
+            playSuccessChime();
+            void refreshState();
+            void showSystemPushNotification({
+              id: `upi-paid-${res.order_id}`,
+              title: `UPI Paid · ${res.order_code}`,
+              body: isCustomer
+                ? `Sent ₹${res.amount_inr} — confirmed for shopkeeper.`
+                : `Confirmed ₹${res.amount_inr} received.`,
+              tag: `upi-${res.order_id}`,
+            });
+          }
+        })
+        .catch(() => {});
+    });
+  }, [session, refreshState]);
+
   const triggerHomeTourIfUnseen = useCallback(() => {
     try {
       if (localStorage.getItem(STORAGE_KEYS.onboarding) !== 'true') {
@@ -437,6 +477,7 @@ export default function App() {
   useEffect(() => {
     if (showLoader || coldOpenPromptHandled) return;
     setColdOpenPromptHandled(true);
+    if (autostart) return;
     if (isNativeCapacitorApp()) {
       try {
         if (localStorage.getItem('kk_mobile_perms_v1') !== 'true') {
@@ -454,7 +495,7 @@ export default function App() {
     } else if (session.role === 'customer') {
       triggerHomeTourIfUnseen();
     }
-  }, [showLoader, coldOpenPromptHandled, session, hasSavedAddress, triggerHomeTourIfUnseen]);
+  }, [showLoader, coldOpenPromptHandled, autostart, session, hasSavedAddress, triggerHomeTourIfUnseen]);
 
   const handleFinishCoachmark = () => {
     setShowCoachmark(false);
@@ -518,6 +559,7 @@ export default function App() {
         shop_id: firstProd.shop_id,
         items: cart,
         door_pay_mode: payload.doorPayMode,
+        upi_app: payload.upiApp,
         booked_note_inr: payload.bookedNoteInr,
         coupon_code: payload.couponCode,
         delivery_slot: payload.deliverySlot,
@@ -548,12 +590,19 @@ export default function App() {
     await refreshState();
   };
 
+  const handleConfirmUpiOrder = async (orderId: string, upiApp?: UpiAppId) => {
+    await confirmOrderUpiPayment(orderId, { upi_app: upiApp });
+    playSuccessChime();
+    await refreshState();
+  };
+
   const handleSubscribeMilk = async (
     product: ShopProduct,
     qty: number,
     months: number,
     slot: 'morning_6_8' | 'evening_5_7',
-    paymentMode: DoorPayMode
+    paymentMode: DoorPayMode,
+    upiApp?: UpiAppId
   ) => {
     if (!session) {
       setInspectedProduct(null);
@@ -568,6 +617,7 @@ export default function App() {
       months,
       slot,
       payment_mode: paymentMode,
+      upi_app: upiApp,
       complex_id: selectedComplex,
       block_tower: blockTower,
       flat_no: flatNo,
@@ -789,7 +839,7 @@ export default function App() {
           borderBottom: '1px solid var(--kk-border)',
         }}
       >
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
           <button
             type="button"
             onClick={() => {
@@ -798,10 +848,10 @@ export default function App() {
               setMobileTab('catalog');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2 sm:gap-2.5 text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
             style={{ color: 'var(--kk-ink)' }}
           >
-            <KolluruLogo size={34} />
+            <KolluruLogo size={32} />
             <span className="font-display">{dict.brand}</span>
           </button>
 
@@ -842,7 +892,7 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
             {pushPerm !== 'unsupported' && (
               <button
                 type="button"
@@ -908,20 +958,37 @@ export default function App() {
                 }
               }}
             />
+            {session?.role === 'admin' && portal !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  setCheckoutOpen(false);
+                  setPortal('admin');
+                }}
+                className="kk-morph-btn inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: 'var(--kk-accent)',
+                  color: '#FFFFFF',
+                }}
+              >
+                <span>Open Admin</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 playClickTick();
                 setAuthOpen(true);
               }}
-              className="kk-morph-btn inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              className="kk-morph-btn inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: 'var(--kk-primary)',
                 color: 'var(--kk-primary-contrast)',
               }}
             >
-              <UserCheck size={14} aria-hidden="true" />
-              <span>
+              <UserCheck size={14} aria-hidden="true" className="shrink-0" />
+              <span className="max-w-[96px] sm:max-w-none truncate">
                 {session
                   ? session.role === 'customer'
                     ? 'Account'
@@ -1144,6 +1211,7 @@ export default function App() {
               dict={dict}
               onReorderOtherShop={handleReorderOtherShop}
               onOpenReceipt={(order) => setReceiptOrderId(order.id)}
+              onConfirmUpi={handleConfirmUpiOrder}
               onToggleMilkSubscription={async (id, status) => {
                 await updateMilkSubscription(id, { status });
                 await refreshState();
@@ -1267,6 +1335,7 @@ export default function App() {
           shop={state.shops.find((s) => s.id === receiptOrder.shop_id)}
           lang={lang}
           onClose={() => setReceiptOrderId(null)}
+          onConfirmUpi={handleConfirmUpiOrder}
           onRateOrder={handleRateOrder}
         />
       )}

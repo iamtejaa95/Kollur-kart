@@ -6,8 +6,8 @@ import {
   Check,
   MapPin,
   MessageSquare,
-  QrCode,
   ShieldCheck,
+  Smartphone,
   Tag,
   X,
 } from 'lucide-react';
@@ -22,6 +22,12 @@ import {
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
+import {
+  UPI_APPS,
+  isUpiDoorMode,
+  resolveShopUpiId,
+  resolveShopUpiName,
+} from '../lib/upi';
 import type {
   CartEntry,
   ComplexId,
@@ -31,10 +37,12 @@ import type {
   PlatformConfig,
   Shop,
   ShopProduct,
+  UpiAppId,
 } from '../types/schema';
 
 export interface PlaceOrderPayload {
   doorPayMode: DoorPayMode;
+  upiApp?: UpiAppId;
   bookedNoteInr: number | null;
   couponCode: string;
   deliverySlot: DeliverySlot;
@@ -78,6 +86,7 @@ export function CheckoutPage({
   onPlaceOrder,
 }: CheckoutPageProps) {
   const [payMode, setPayMode] = useState<DoorPayMode>('cash');
+  const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppId>('gpay');
   const [selectedNote, setSelectedNote] = useState<number | null>(null);
   const [deliverySlot, setDeliverySlot] = useState<DeliverySlot>('now');
   const [instructions, setInstructions] = useState<string[]>([]);
@@ -116,9 +125,14 @@ export function CheckoutPage({
 
   useEffect(() => {
     if (codOverLimit && payMode === 'cash') {
-      setPayMode('rider_qr');
+      setPayMode('upi');
     }
   }, [codOverLimit, payMode]);
+
+  const shopUpiId = resolveShopUpiId(activeShop);
+  const shopUpiName = resolveShopUpiName(activeShop);
+  const activeUpiMeta = UPI_APPS.find((a) => a.id === selectedUpiApp) || UPI_APPS[0];
+  const isUpiSelected = isUpiDoorMode(payMode);
 
   useEffect(() => {
     if (noteOptions.length > 0 && (selectedNote === null || !noteOptions.includes(selectedNote))) {
@@ -457,7 +471,7 @@ export function CheckoutPage({
         )}
       </div>
 
-      {/* Door Payment Selector */}
+      {/* Payment Mode Selector */}
       <div
         className="p-4 rounded-2xl space-y-3"
         style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
@@ -473,11 +487,11 @@ export function CheckoutPage({
               playClickTick();
               setPayMode('cash');
             }}
-            className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-45"
+            className="min-h-[46px] flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-45"
             style={{
-              backgroundColor: payMode === 'cash' ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
-              color: payMode === 'cash' ? 'var(--kk-primary)' : 'var(--kk-ink)',
-              border: `1px solid ${payMode === 'cash' ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+              backgroundColor: !isUpiSelected ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
+              color: !isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-ink)',
+              border: `1px solid ${!isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
             }}
           >
             <Banknote size={16} />
@@ -487,27 +501,27 @@ export function CheckoutPage({
             type="button"
             onClick={() => {
               playClickTick();
-              setPayMode('rider_qr');
+              setPayMode('upi');
             }}
-            className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-medium cursor-pointer"
+            className="min-h-[46px] flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-semibold cursor-pointer"
             style={{
-              backgroundColor: payMode === 'rider_qr' ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
-              color: payMode === 'rider_qr' ? 'var(--kk-primary)' : 'var(--kk-ink)',
-              border: `1px solid ${payMode === 'rider_qr' ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+              backgroundColor: isUpiSelected ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
+              color: isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-ink)',
+              border: `1px solid ${isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
             }}
           >
-            <QrCode size={16} />
+            <Smartphone size={16} />
             <span>{dict.payRiderQr}</span>
           </button>
         </div>
 
         {codOverLimit && (
-          <p className="text-xs font-medium" style={{ color: 'var(--kk-status-amber)' }}>
-            Cash on Delivery is capped at {formatINR(maxCod)}. Rider UPI QR has been selected for safety.
+          <p className="text-xs font-medium" style={{ color: 'var(--kk-accent)' }}>
+            Cash on Delivery is capped at {formatINR(maxCod)}. Pay via UPI (Online) is selected automatically.
           </p>
         )}
 
-        {payMode === 'cash' && !codOverLimit ? (
+        {!isUpiSelected && !codOverLimit ? (
           <div className="space-y-2">
             <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
               {dict.cashNotePrompt}
@@ -523,7 +537,7 @@ export function CheckoutPage({
                       playClickTick();
                       setSelectedNote(amount);
                     }}
-                    className="px-4 py-2 rounded-xl text-sm font-semibold tabular-nums cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold tabular-nums cursor-pointer"
                     style={{
                       backgroundColor: selected ? 'var(--kk-primary)' : 'var(--kk-canvas)',
                       color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
@@ -537,9 +551,64 @@ export function CheckoutPage({
             </div>
           </div>
         ) : (
-          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            {dict.qrPrompt}
-          </p>
+          <div
+            className="p-3.5 rounded-xl space-y-3"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                  Pay directly to {shopUpiName}
+                </p>
+                <p dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-teal)' }}>
+                  UPI ID: {shopUpiId}
+                </p>
+              </div>
+              <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                {formatINR(bill.totalInr)}
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
+                Select UPI app to launch after placing order:
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {UPI_APPS.map((app) => {
+                  const chosen = selectedUpiApp === app.id;
+                  return (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => {
+                        playClickTick();
+                        setSelectedUpiApp(app.id);
+                      }}
+                      className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-all"
+                      style={{
+                        backgroundColor: chosen ? 'var(--kk-surface)' : 'var(--kk-surface-muted)',
+                        color: 'var(--kk-ink)',
+                        border: `1.5px solid ${chosen ? app.accentColor : 'var(--kk-border)'}`,
+                      }}
+                    >
+                      <span className="truncate">{app.label}</span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: chosen ? app.accentColor : 'var(--kk-border)',
+                        }}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-snug" style={{ color: 'var(--kk-ink-muted)' }}>
+              {dict.qrPrompt}
+            </p>
+          </div>
         )}
       </div>
 
@@ -648,21 +717,28 @@ export function CheckoutPage({
             onClick={() => {
               playClickTick();
               onPlaceOrder({
-                doorPayMode: payMode,
-                bookedNoteInr: payMode === 'cash' ? selectedNote ?? bill.totalInr : null,
+                doorPayMode: isUpiSelected ? 'upi' : 'cash',
+                ...(isUpiSelected ? { upiApp: selectedUpiApp } : {}),
+                bookedNoteInr: !isUpiSelected ? selectedNote ?? bill.totalInr : null,
                 couponCode: bill.appliedCoupon?.code ?? '',
                 deliverySlot,
                 deliveryInstructions: instructions,
                 deliveryNote: deliveryNote.trim(),
               });
             }}
-            className="w-full py-3.5 px-5 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
+            className="w-full min-h-[48px] py-3.5 px-5 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
             style={{
               backgroundColor: 'var(--kk-primary)',
               color: 'var(--kk-primary-contrast)',
             }}
           >
-            <span>{isSubmitting ? dict.placingOrder : dict.placeOrder}</span>
+            <span>
+              {isSubmitting
+                ? dict.placingOrder
+                : isUpiSelected
+                  ? `Place Order & Pay via ${activeUpiMeta.shortLabel}`
+                  : dict.placeOrder}
+            </span>
             <span dir="ltr" className="tabular-nums">
               {formatINR(bill.totalInr)}
             </span>

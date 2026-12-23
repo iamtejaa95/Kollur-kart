@@ -116,6 +116,12 @@ export function AuthSheet({
         return;
       }
       setAdminShortcutMode(false);
+      if (res.openwa_sent) {
+        setStep('otp');
+        setOtp('');
+        setInfoMessage(res.message || '4-digit OTP sent to your WhatsApp automatically.');
+        return;
+      }
       if (res.whatsapp_url) {
         try {
           window.open(res.whatsapp_url, '_blank');

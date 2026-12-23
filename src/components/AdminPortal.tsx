@@ -33,10 +33,11 @@ import {
   adminUpdateConfig,
   deleteMilkSubscription,
   patchShopProduct,
+  submitEphemeralUpiNotification,
   updateMilkSubscription,
 } from '../lib/api';
 import { APP_VERSION, DEFAULT_LAYOUT_CONFIG, isMilkProduct, normalizeLayoutConfig } from '../lib/economics';
-import { playClickTick } from '../lib/audio';
+import { playClickTick, playSuccessChime } from '../lib/audio';
 import type { ExportFormat } from '../lib/export';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import {
@@ -45,10 +46,20 @@ import {
   showSystemPushNotification,
 } from '../lib/notifications';
 import {
+  checkUpiNotificationAccess,
+  openUpiNotificationSettings,
+} from '../lib/permissions';
+import {
   clampAdvancePct,
   getEffectiveMonthlySubPrice,
   normalizeMilkSubscriptionRecord,
 } from '../lib/subscriptions';
+import {
+  isUpiDoorMode,
+  isValidUpiId,
+  resolveShopUpiId,
+  resolveShopUpiName,
+} from '../lib/upi';
 import type {
   AppStatePayload,
   CardDensityMode,
@@ -92,6 +103,17 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const [shopName, setShopName] = useState('');
   const [shopComplex, setShopComplex] = useState<ComplexId>(1);
   const [shopPhone, setShopPhone] = useState('+919848055667');
+  const [shopUpiIdInput, setShopUpiIdInput] = useState('');
+  const [shopUpiNameInput, setShopUpiNameInput] = useState('');
+  const [shopUpiDrafts, setShopUpiDrafts] = useState<Record<string, { upi_id: string; upi_name: string }>>({});
+  const [upiListenerState, setUpiListenerState] = useState<{ supported: boolean; granted: boolean }>({
+    supported: false,
+    granted: false,
+  });
+
+  useEffect(() => {
+    void checkUpiNotificationAccess().then(setUpiListenerState);
+  }, []);
 
   const [staffPhone, setStaffPhone] = useState('');
   const [staffRole, setStaffRole] = useState<StaffAllowlistEntry['role']>('shop');
@@ -216,6 +238,10 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const handleAddShop = (e: FormEvent) => {
     e.preventDefault();
     if (!shopName.trim()) return;
+    if (shopUpiIdInput.trim() && !isValidUpiId(shopUpiIdInput)) {
+      setNotice('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
+      return;
+    }
     void exec(
       () =>
         adminAddShop({
@@ -223,9 +249,15 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
           complex_id: shopComplex,
           category: 'Daily Groceries',
           owner_phone: shopPhone,
+          ...(shopUpiIdInput.trim() ? { upi_id: shopUpiIdInput.trim() } : {}),
+          ...(shopUpiNameInput.trim() ? { upi_name: shopUpiNameInput.trim() } : {}),
         }),
       'Shop added and approved.'
-    ).then(() => setShopName(''));
+    ).then(() => {
+      setShopName('');
+      setShopUpiIdInput('');
+      setShopUpiNameInput('');
+    });
   };
 
   const handleAddAllowlist = (e: FormEvent) => {
@@ -926,6 +958,72 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               <span>Test Push Notification</span>
             </button>
           </div>
+
+          {/* OpenWA WhatsApp OTP & Ephemeral UPI Auto-Confirm Card */}
+          <div
+            className="p-4 rounded-2xl space-y-2.5 text-xs"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-bold text-sm" style={{ color: 'var(--kk-ink)' }}>
+                OpenWA WhatsApp OTP &amp; UPI Notification Auto-Confirm
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {upiListenerState.supported && (
+                  <button
+                    type="button"
+                    onClick={() => void openUpiNotificationSettings()}
+                    className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: upiListenerState.granted ? 'var(--kk-status-green-soft)' : 'var(--kk-accent)',
+                      color: upiListenerState.granted ? 'var(--kk-status-green)' : '#FFFFFF',
+                    }}
+                  >
+                    {upiListenerState.granted ? 'Payment Listener Granted ✓' : 'Enable Notification Reader'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const pendingUpi = state.orders.find(
+                      (o) =>
+                        isUpiDoorMode(o.door_pay_mode) &&
+                        o.payment_status !== 'paid' &&
+                        !['cancelled', 'rejected', 'auto_rejected'].includes(o.status)
+                    );
+                    if (!pendingUpi) {
+                      setNotice('Place a Pay via UPI order first to test ephemeral auto-confirm.');
+                      return;
+                    }
+                    const res = await submitEphemeralUpiNotification({
+                      title: 'PhonePe',
+                      text: `Received ₹${pendingUpi.total_inr} from Resident for ${pendingUpi.order_code}`,
+                      package_name: 'com.phonepe.app',
+                    });
+                    if (res.matched) {
+                      playSuccessChime();
+                      await onRefresh();
+                      setNotice(`Verified ephemeral UPI alert for ${res.order_code} (₹${res.amount_inr}). Zero notifications stored.`);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--kk-primary-soft)',
+                    color: 'var(--kk-primary)',
+                    border: '1px solid var(--kk-primary)',
+                  }}
+                >
+                  Test Ephemeral UPI Confirm
+                </button>
+              </div>
+            </div>
+            <p style={{ color: 'var(--kk-ink-muted)' }}>
+              WhatsApp OTP uses <code className="font-mono">OPENWA_BASE_URL</code>,{' '}
+              <code className="font-mono">OPENWA_SESSION_ID</code> &amp;{' '}
+              <code className="font-mono">OPENWA_API_KEY</code> on the server. Incoming GPay/PhonePe/Paytm/FamPay alerts post to{' '}
+              <code className="font-mono">/api/payments/upi-webhook</code> (<code className="font-mono">UPI_WEBHOOK_SECRET</code>) and confirm matching orders strictly in memory without saving notifications.
+            </p>
+          </div>
         </section>
       )}
 
@@ -1121,7 +1219,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                         </p>
                         <p dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
                           {formatINR(sub.monthly_price_inr)}/mo · Total {formatINR(sub.total_amount_inr)} · Start Advance ({sub.advance_pct}%):{' '}
-                          <strong style={{ color: 'var(--kk-primary)' }}>{formatINR(sub.upfront_amount_inr)}</strong> ({sub.payment_mode === 'rider_qr' ? 'Rider UPI QR' : 'Cash'}) · Balance {formatINR(sub.remaining_balance_inr)}
+                          <strong style={{ color: 'var(--kk-primary)' }}>{formatINR(sub.upfront_amount_inr)}</strong> ({sub.payment_mode === 'upi' || sub.payment_mode === 'rider_qr' ? 'Shop UPI' : 'Cash'}) · Balance {formatINR(sub.remaining_balance_inr)}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -1748,7 +1846,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         </h2>
         <form
           onSubmit={handleAddShop}
-          className="p-4 rounded-2xl flex flex-wrap gap-3 items-end"
+          className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"
           style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
         >
           <input
@@ -1756,7 +1854,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             value={shopName}
             onChange={(e) => setShopName(e.target.value)}
             placeholder="New shop name"
-            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-sm"
+            className="sm:col-span-2 px-3 py-2 rounded-xl text-sm"
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
           />
           <select
@@ -1774,86 +1872,195 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             value={shopPhone}
             onChange={(e) => setShopPhone(e.target.value)}
             dir="ltr"
+            placeholder="+91 9XXXXXXXXX"
             className="px-3 py-2 rounded-xl text-sm tabular-nums"
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
           />
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-          >
-            <Plus size={14} /> Add Shop
-          </button>
+          <input
+            type="text"
+            value={shopUpiIdInput}
+            onChange={(e) => setShopUpiIdInput(e.target.value)}
+            dir="ltr"
+            placeholder="Shop UPI ID (e.g. kirana@okicici)"
+            className="px-3 py-2 rounded-xl text-xs font-mono"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={shopUpiNameInput}
+              onChange={(e) => setShopUpiNameInput(e.target.value)}
+              placeholder="Payee Name"
+              className="flex-1 min-w-[90px] px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+            >
+              <Plus size={14} /> Add
+            </button>
+          </div>
         </form>
 
         <div
           className="rounded-2xl divide-y overflow-hidden"
           style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
         >
-          {state.shops.map((shop) => (
-            <div
-              key={shop.id}
-              className="p-4 flex flex-wrap items-center justify-between gap-3"
-              style={{ borderColor: 'var(--kk-border)' }}
-            >
-              <div>
-                <p className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                  {pickText(shop.name_i18n, lang)}
-                </p>
-                <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Complex {shop.complex_id} · SLA misses: {shop.sla_miss_count} · Owner {shop.owner_phone}
-                </p>
+          {state.shops.map((shop) => {
+            const upiDraft = shopUpiDrafts[shop.id] ?? {
+              upi_id: resolveShopUpiId(shop),
+              upi_name: resolveShopUpiName(shop),
+            };
+            return (
+              <div
+                key={shop.id}
+                className="p-4 space-y-3"
+                style={{ borderColor: 'var(--kk-border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      {pickText(shop.name_i18n, lang)}
+                    </p>
+                    <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Complex {shop.complex_id} · SLA misses: {shop.sla_miss_count} · Owner {shop.owner_phone}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exec(
+                          () => adminPatchShop(shop.id, { is_open: !shop.is_open }),
+                          `Shop ${shop.is_open ? 'marked closed' : 'opened'}.`
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                        color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                      }}
+                    >
+                      {shop.is_open ? 'Open' : 'Closed'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exec(
+                          () => adminPatchShop(shop.id, { is_approved: !shop.is_approved }),
+                          `Shop ${shop.is_approved ? 'suspended' : 'approved'}.`
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: shop.is_approved ? 'var(--kk-primary-soft)' : 'var(--kk-status-red-soft)',
+                        color: shop.is_approved ? 'var(--kk-primary)' : 'var(--kk-status-red)',
+                      }}
+                    >
+                      {shop.is_approved ? 'Approved' : 'Suspended'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exec(() => adminDeleteShop(shop.id), `Removed ${pickText(shop.name_i18n, lang)}.`)
+                      }
+                      aria-label={`Delete ${pickText(shop.name_i18n, lang)}`}
+                      className="p-1.5 rounded-lg cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-surface-muted)',
+                        color: 'var(--kk-status-red)',
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Shop Direct UPI ID & Payee Name */}
+                <div
+                  className="p-2.5 rounded-xl flex flex-wrap items-end gap-2"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <div className="flex-1 min-w-[160px]">
+                    <label
+                      htmlFor={`admin-upi-id-${shop.id}`}
+                      className="block text-[10px] font-semibold mb-0.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Shop UPI ID
+                    </label>
+                    <input
+                      id={`admin-upi-id-${shop.id}`}
+                      type="text"
+                      dir="ltr"
+                      value={upiDraft.upi_id}
+                      onChange={(e) =>
+                        setShopUpiDrafts((prev) => ({
+                          ...prev,
+                          [shop.id]: { ...upiDraft, upi_id: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono"
+                      style={{
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-teal)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-[140px]">
+                    <label
+                      htmlFor={`admin-upi-name-${shop.id}`}
+                      className="block text-[10px] font-semibold mb-0.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Payee Display Name
+                    </label>
+                    <input
+                      id={`admin-upi-name-${shop.id}`}
+                      type="text"
+                      value={upiDraft.upi_name}
+                      onChange={(e) =>
+                        setShopUpiDrafts((prev) => ({
+                          ...prev,
+                          [shop.id]: { ...upiDraft, upi_name: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                      style={{
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isValidUpiId(upiDraft.upi_id)) {
+                        setNotice('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
+                        return;
+                      }
+                      void exec(
+                        () =>
+                          adminPatchShop(shop.id, {
+                            upi_id: upiDraft.upi_id.trim(),
+                            upi_name: upiDraft.upi_name.trim(),
+                          }),
+                        `Saved UPI details for ${pickText(shop.name_i18n, lang)}.`
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                  >
+                    Save UPI
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void exec(
-                      () => adminPatchShop(shop.id, { is_open: !shop.is_open }),
-                      `Shop ${shop.is_open ? 'marked closed' : 'opened'}.`
-                    )
-                  }
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
-                    color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
-                  }}
-                >
-                  {shop.is_open ? 'Open' : 'Closed'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void exec(
-                      () => adminPatchShop(shop.id, { is_approved: !shop.is_approved }),
-                      `Shop ${shop.is_approved ? 'suspended' : 'approved'}.`
-                    )
-                  }
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: shop.is_approved ? 'var(--kk-primary-soft)' : 'var(--kk-status-red-soft)',
-                    color: shop.is_approved ? 'var(--kk-primary)' : 'var(--kk-status-red)',
-                  }}
-                >
-                  {shop.is_approved ? 'Approved' : 'Suspended'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void exec(() => adminDeleteShop(shop.id), `Removed ${pickText(shop.name_i18n, lang)}.`)
-                  }
-                  aria-label={`Delete ${pickText(shop.name_i18n, lang)}`}
-                  className="p-1.5 rounded-lg cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
-                    color: 'var(--kk-status-red)',
-                  }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

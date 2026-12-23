@@ -50,6 +50,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 1,
       owner_phone: '+919848022334',
+      upi_id: 'srisai@okicici',
+      upi_name: 'Sri Sai Fresh Mart',
     },
     {
       id: 'shop-c1-dairy',
@@ -72,6 +74,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 0,
       owner_phone: '+919848022335',
+      upi_id: 'kollurmilk@ybl',
+      upi_name: 'Kollur Milk & Bakery',
     },
     {
       id: 'shop-c2-kirana',
@@ -94,6 +98,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 2,
       owner_phone: '+919848022336',
+      upi_id: 'annapurna@paytm',
+      upi_name: 'Annapurna Kirana',
     },
     {
       id: 'shop-c2-greens',
@@ -116,6 +122,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 0,
       owner_phone: '+919848022337',
+      upi_id: 'deccanharvest@oksbi',
+      upi_name: 'Deccan Harvest Produce',
     },
     {
       id: 'shop-c3-spices',
@@ -138,6 +146,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 0,
       owner_phone: '+919848022338',
+      upi_id: 'nizamspice@ybl',
+      upi_name: 'Nizam Spice & Staples',
     },
     {
       id: 'shop-c3-morning',
@@ -160,6 +170,8 @@ export function createSeedState(): AppStatePayload {
       commission_pct: 4.5,
       sla_miss_count: 3,
       owner_phone: '+919848022339',
+      upi_id: 'greenwayneeds@okaxis',
+      upi_name: 'Greenway Morning Needs',
     },
   ];
 
