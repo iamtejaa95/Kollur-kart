@@ -48,7 +48,7 @@ export interface Dictionary {
   voiceUnsupported: string;
   restrictedWarning: string;
   fuzzyFallbackNote: string;
-  categories: Record<ProductCategory, string>;
+  categories: Record<string, string>;
   combosTitle: string;
   catalogTitle: string;
   addBtn: string;

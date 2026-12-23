@@ -6,14 +6,20 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { createSeedState } from './src/data/seed.ts';
 import {
+  DEFAULT_CATEGORIES,
   DEFAULT_CONFIG,
   DEFAULT_COUPONS,
   calculateBill,
   calculateEnhancedBill,
+  formatShopHours,
   generateDeliveryPin,
   isRestrictedItemQuery,
+  isShopCurrentlyOpen,
+  isValidTimeHHMM,
+  normalizeCategories,
   normalizeLayoutConfig,
   recalculateOrderTotalAfterOOS,
+  slugifyCategoryId,
   validateKolluruAddress,
 } from './src/lib/economics.ts';
 import {
@@ -457,8 +463,8 @@ function sanitizeProductThumbUrl(raw?: string): string | null {
   if (!val) return null;
   if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
   if (/^https:\/\//i.test(val) && val.length <= 512) return val;
-  // Allow clean WebP/JPEG/PNG data URLs created by Studio Image tool; strictly disallow SVG/HTML scripts
-  if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 2_400_000) {
+  // Allow clean WebP/JPEG/PNG data URLs for product photos & payment screenshots; strictly disallow SVG/HTML scripts
+  if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 3_000_000) {
     return val;
   }
   return null;
@@ -504,7 +510,7 @@ async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Pr
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/state', (_req, res) => {
     runAutoRejectSweep();
@@ -550,7 +556,7 @@ async function startServer() {
     };
 
     const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
-    const waMsg = `Your Kollur Kart verification code is ${code}. Enter this 4-digit code in the app to authenticate your sign-in. Valid for 10 minutes.`;
+    const waMsg = `*${code}* is your Kollur Kart login code.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
     const openwaSent = await dispatchOpenWaMessage(waPhone, waMsg);
@@ -645,12 +651,11 @@ async function startServer() {
       return;
     }
 
-    // STRICT OTP AUTHENTICATION: Must match dispatched OTP (or test code 1234)
+    // STRICT OTP AUTHENTICATION: Must match the dispatched WhatsApp OTP
     const record = pendingOtps[phone];
     const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-    const isDemoCode = otp === '1234';
 
-    if (!isMatchingDispatched && !isDemoCode) {
+    if (!isMatchingDispatched) {
       res.status(401).json({
         error: 'Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.',
       });
@@ -773,9 +778,8 @@ async function startServer() {
     const allow = resolved.allow && resolved.allow.role === 'admin' ? resolved.allow : null;
     const record = pendingOtps[phone];
     const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-    const isDemoCode = otp === '1234';
     const isShortcutSetup = resolved.usedCode && allow !== null;
-    if (!allow || (!isShortcutSetup && (otp.length !== 4 || (!isMatchingDispatched && !isDemoCode)))) {
+    if (!allow || (!isShortcutSetup && (otp.length !== 4 || !isMatchingDispatched))) {
       res.status(403).json({ error: 'Only the verified admin number with a valid OTP or shortcut can set the initial admin code.' });
       return;
     }
@@ -866,11 +870,14 @@ async function startServer() {
     }
 
     const shop = db.shops.find((s) => s.id === shop_id);
-    if (!shop || !shop.is_approved || !shop.is_open) {
+    if (!shop || !isShopCurrentlyOpen(shop)) {
+      const hoursLabel = formatShopHours(shop);
       res.status(409).json({
         error: shop?.holiday_note
           ? `Shop paused: ${shop.holiday_note}`
-          : 'Selected shop is currently closed or unavailable.',
+          : hoursLabel
+            ? `Selected shop is currently closed (Open ${hoursLabel}).`
+            : 'Selected shop is currently closed or unavailable.',
       });
       return;
     }
@@ -1225,6 +1232,37 @@ async function startServer() {
     });
   });
 
+  // Save customer UPI payment screenshot proof on an order so shopkeeper can verify and mark paid
+  app.post('/api/orders/:id/payment-proof', (req, res) => {
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const safeProof = sanitizeProductThumbUrl(req.body?.screenshot_url);
+    if (!safeProof) {
+      res.status(400).json({ error: 'Invalid screenshot image. Please upload a JPG, PNG, or WebP photo.' });
+      return;
+    }
+    const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
+    const uploadedAt = new Date().toISOString();
+    order.door_pay_mode = 'upi';
+    if (validApps.includes(req.body?.upi_app)) {
+      order.upi_app = req.body.upi_app;
+    }
+    order.payment_screenshot_url = safeProof;
+    order.payment_screenshot_at = uploadedAt;
+    order.events.push({
+      id: `ev-proof-${Date.now()}`,
+      order_id: order.id,
+      status: order.status,
+      note: 'Customer uploaded UPI payment screenshot.',
+      created_at: uploadedAt,
+    });
+    saveDatabase(db);
+    res.json({ order });
+  });
+
   // Explicit UPI payment confirmation (Shopkeeper, Admin, or verified Customer on own pending UPI order)
   app.post('/api/orders/:id/confirm-upi', (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
@@ -1454,7 +1492,7 @@ async function startServer() {
         hi: payload.name_i18n?.hi || englishName,
         ur: payload.name_i18n?.ur || englishName,
       },
-      category: payload.category || 'staples',
+      category: slugifyCategoryId(String(payload.category || 'staples')) || 'staples',
       unit_label: payload.unit_label || '1 unit',
       price_inr: priceInr,
       mrp_inr: mrpInr,
@@ -1506,6 +1544,14 @@ async function startServer() {
     }
     if (typeof req.body?.unit_label === 'string' && req.body.unit_label.trim()) {
       prod.unit_label = req.body.unit_label.trim();
+    }
+    if (typeof req.body?.category === 'string') {
+      const slug = slugifyCategoryId(req.body.category);
+      if (slug && slug !== 'all') prod.category = slug;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      const cleanName = req.body.name.trim().slice(0, 80);
+      prod.name_i18n = { ...prod.name_i18n, en: cleanName };
     }
     if (typeof req.body?.thumb_url === 'string') {
       const safeThumb = sanitizeProductThumbUrl(req.body.thumb_url);
@@ -1582,6 +1628,8 @@ async function startServer() {
       owner_phone: normalizePhone(String(req.body?.owner_phone || '+919848000000')),
       upi_id: rawUpi || `${name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'kollurshop'}@okicici`,
       upi_name: String(req.body?.upi_name || name).trim().slice(0, 50) || name,
+      ...(isValidTimeHHMM(req.body?.open_time) ? { open_time: String(req.body.open_time).trim() } : {}),
+      ...(isValidTimeHHMM(req.body?.close_time) ? { close_time: String(req.body.close_time).trim() } : {}),
     };
     db.shops.push(shop);
     saveDatabase(db);
@@ -1608,6 +1656,24 @@ async function startServer() {
     if (typeof req.body?.upi_name === 'string') {
       const cleanName = req.body.upi_name.trim().slice(0, 50);
       if (cleanName) shop.upi_name = cleanName;
+    }
+    if (typeof req.body?.open_time === 'string') {
+      const val = req.body.open_time.trim();
+      if (!val) delete shop.open_time;
+      else if (isValidTimeHHMM(val)) shop.open_time = val;
+      else {
+        res.status(400).json({ error: 'Opening time must use HH:MM (24-hour) format.' });
+        return;
+      }
+    }
+    if (typeof req.body?.close_time === 'string') {
+      const val = req.body.close_time.trim();
+      if (!val) delete shop.close_time;
+      else if (isValidTimeHHMM(val)) shop.close_time = val;
+      else {
+        res.status(400).json({ error: 'Closing time must use HH:MM (24-hour) format.' });
+        return;
+      }
     }
     saveDatabase(db);
     res.json({ shop });
@@ -1739,6 +1805,9 @@ async function startServer() {
         typeof updates.milk_sub_advance_pct === 'number'
           ? clampAdvancePct(updates.milk_sub_advance_pct)
           : clampAdvancePct(db.config.milk_sub_advance_pct ?? 25),
+      categories: Array.isArray(updates.categories)
+        ? normalizeCategories(updates.categories)
+        : normalizeCategories(db.config.categories || DEFAULT_CATEGORIES),
       layout: mergedLayout,
     };
     saveDatabase(db);

@@ -25,7 +25,7 @@ export type PaymentStatus = 'pending' | 'paid';
 
 export type SettlementStatus = 'pending' | 'confirmed' | 'disputed';
 
-export type ProductCategory =
+export type BuiltInProductCategory =
   | 'all'
   | 'vegetables'
   | 'dairy'
@@ -33,6 +33,14 @@ export type ProductCategory =
   | 'spices'
   | 'breakfast'
   | 'combos';
+
+export type ProductCategory = BuiltInProductCategory | (string & {});
+
+export interface CategoryItem {
+  id: string;
+  label: string;
+  image?: string;
+}
 
 export interface LocalizedText {
   en: string;
@@ -146,6 +154,8 @@ export interface Shop {
   upi_id?: string;
   upi_name?: string;
   holiday_note?: string;
+  open_time?: string;
+  close_time?: string;
 }
 
 export interface ComboItemRef {
@@ -212,7 +222,9 @@ export interface Order {
   total_inr: number;
   door_pay_mode: DoorPayMode;
   payment_status?: PaymentStatus;
-  payment_confirm_source?: 'shop_alert' | 'customer_alert' | 'manual';
+  payment_confirm_source?: 'shop_alert' | 'customer_alert' | 'screenshot' | 'manual';
+  payment_screenshot_url?: string;
+  payment_screenshot_at?: string;
   upi_app?: UpiAppId;
   paid_at?: string;
   payment_ref?: string;
@@ -308,6 +320,7 @@ export interface PlatformConfig {
   maintenance_message?: string;
   milk_sub_advance_pct?: number;
   coupons?: Coupon[];
+  categories?: CategoryItem[];
   layout?: LayoutConfig;
 }
 

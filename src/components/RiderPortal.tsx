@@ -175,12 +175,43 @@ export function RiderPortal({
                     Complex {order.complex_id}, {order.block_tower}, Flat {order.flat_no}
                   </span>
                 </div>
-                <div className="flex items-center gap-2" style={{ color: 'var(--kk-ink-muted)' }}>
-                  <Phone size={14} aria-hidden="true" />
-                  <span dir="ltr" className="tabular-nums">
-                    {maskPhoneNumber(order.customer_phone)}
-                  </span>
-                  <span>({order.customer_name})</span>
+                <div className="flex flex-wrap items-center justify-between gap-2" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <div className="flex items-center gap-2">
+                    <Phone size={14} aria-hidden="true" />
+                    <span dir="ltr" className="tabular-nums">
+                      {maskPhoneNumber(order.customer_phone)}
+                    </span>
+                    <span>({order.customer_name})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {order.customer_phone && (
+                      <a
+                        href={`tel:${order.customer_phone.replace(/[^\d+]/g, '')}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                        }}
+                      >
+                        <Phone size={11} aria-hidden="true" />
+                        <span>Call Customer</span>
+                      </a>
+                    )}
+                    {shop?.owner_phone && (
+                      <a
+                        href={`tel:${shop.owner_phone.replace(/[^\d+]/g, '')}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--kk-surface-muted)',
+                          color: 'var(--kk-ink)',
+                          border: '1px solid var(--kk-border)',
+                        }}
+                      >
+                        <Phone size={11} aria-hidden="true" />
+                        <span>Call Shop</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <div className="pt-1 font-medium" style={{ color: 'var(--kk-ink)' }}>
                   {!isUpiDoorMode(order.door_pay_mode) ? (

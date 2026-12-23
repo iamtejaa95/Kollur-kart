@@ -1,4 +1,5 @@
 import type {
+  CategoryItem,
   ComplexId,
   Coupon,
   DeliverySlot,
@@ -9,6 +10,7 @@ import type {
   LayoutConfig,
   OrderItemSnapshot,
   PlatformConfig,
+  Shop,
   ShopProduct,
 } from '../types/schema';
 
@@ -138,8 +140,129 @@ export const DEFAULT_CONFIG: PlatformConfig = {
   maintenance_message: 'We are briefly paused for maintenance and will reopen shortly.',
   milk_sub_advance_pct: 25,
   coupons: DEFAULT_COUPONS,
+  categories: [
+    { id: 'vegetables', label: 'Vegetables' },
+    { id: 'dairy', label: 'Dairy' },
+    { id: 'staples', label: 'Staples' },
+    { id: 'spices', label: 'Spices' },
+    { id: 'breakfast', label: 'Breakfast' },
+    { id: 'combos', label: 'Combos' },
+  ],
   layout: DEFAULT_LAYOUT_CONFIG,
 };
+
+export const DEFAULT_CATEGORIES: CategoryItem[] = [
+  { id: 'vegetables', label: 'Vegetables' },
+  { id: 'dairy', label: 'Dairy' },
+  { id: 'staples', label: 'Staples' },
+  { id: 'spices', label: 'Spices' },
+  { id: 'breakfast', label: 'Breakfast' },
+  { id: 'combos', label: 'Combos' },
+];
+
+export function slugifyCategoryId(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+}
+
+export function normalizeCategories(raw?: CategoryItem[] | null): CategoryItem[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_CATEGORIES.map((c) => ({ ...c }));
+  }
+  const seen = new Set<string>();
+  const out: CategoryItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item.label !== 'string') continue;
+    const label = item.label.trim().slice(0, 40);
+    const id = slugifyCategoryId(item.id || label);
+    if (!id || id === 'all' || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label,
+      ...(typeof item.image === 'string' && item.image.trim() ? { image: item.image.trim() } : {}),
+    });
+  }
+  return out.length > 0 ? out : DEFAULT_CATEGORIES.map((c) => ({ ...c }));
+}
+
+export function getCategoryLabel(
+  categoryId: string,
+  categories?: CategoryItem[] | null,
+  dictCategories?: Record<string, string>
+): string {
+  if (categoryId === 'all') {
+    return dictCategories?.all || 'All Items';
+  }
+  if (dictCategories && dictCategories[categoryId]) {
+    return dictCategories[categoryId];
+  }
+  const match = (categories || DEFAULT_CATEGORIES).find((c) => c.id === categoryId);
+  if (match) return match.label;
+  return categoryId
+    .split('-')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+export function isValidTimeHHMM(value?: string | null): boolean {
+  if (!value || typeof value !== 'string') return false;
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value.trim());
+}
+
+function parseTimeToMinutes(value: string): number {
+  const [h, m] = value.trim().split(':').map((n) => parseInt(n, 10));
+  return h * 60 + m;
+}
+
+export function formatTime12h(value?: string | null): string {
+  if (!isValidTimeHHMM(value)) return '';
+  const [hRaw, mRaw] = value!.trim().split(':').map((n) => parseInt(n, 10));
+  const suffix = hRaw >= 12 ? 'PM' : 'AM';
+  const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+  return mRaw === 0 ? `${h12} ${suffix}` : `${h12}:${String(mRaw).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatShopHours(shop?: Pick<Shop, 'open_time' | 'close_time'> | null): string {
+  if (!shop || !isValidTimeHHMM(shop.open_time) || !isValidTimeHHMM(shop.close_time)) return '';
+  return `${formatTime12h(shop.open_time)} – ${formatTime12h(shop.close_time)}`;
+}
+
+/**
+ * Checks whether `now` falls within a shop's configured opening/closing window.
+ * If hours are unset or invalid, returns true (always open unless manually paused).
+ * Handles overnight schedules (e.g. 20:00 – 02:00).
+ */
+export function isShopWithinHours(
+  shop: Pick<Shop, 'open_time' | 'close_time'>,
+  now: Date = new Date()
+): boolean {
+  if (!isValidTimeHHMM(shop.open_time) || !isValidTimeHHMM(shop.close_time)) {
+    return true;
+  }
+  const openMin = parseTimeToMinutes(shop.open_time!);
+  const closeMin = parseTimeToMinutes(shop.close_time!);
+  if (openMin === closeMin) return true;
+  const currentMin = now.getHours() * 60 + now.getMinutes();
+  if (openMin < closeMin) {
+    return currentMin >= openMin && currentMin < closeMin;
+  }
+  // Overnight window (e.g. 20:00 -> 02:00)
+  return currentMin >= openMin || currentMin < closeMin;
+}
+
+export function isShopCurrentlyOpen(
+  shop: Pick<Shop, 'is_open' | 'is_approved' | 'open_time' | 'close_time'>,
+  now: Date = new Date()
+): boolean {
+  if (!shop.is_approved || !shop.is_open) return false;
+  return isShopWithinHours(shop, now);
+}
 
 export const KOLLURU_BLOCKS: string[] = Array.from(
   { length: 118 },

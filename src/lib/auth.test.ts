@@ -27,9 +27,13 @@ test('verifyOtpLogin strictly rejects invalid 4-digit code', async () => {
     /Incorrect verification code/
   );
 
-  // Removed legacy test code must also be rejected
+  // Removed legacy demo codes must also be rejected
   await assert.rejects(
     () => verifyOtpLogin('+919876543210', '7730'),
+    /Incorrect verification code/
+  );
+  await assert.rejects(
+    () => verifyOtpLogin('+919876543210', '1234'),
     /Incorrect verification code/
   );
 });
@@ -45,8 +49,10 @@ test('verifyOtpLogin strictly rejects non-4-digit codes', async () => {
   );
 });
 
-test('verifyOtpLogin accepts valid verification code and returns authenticated session', async () => {
-  const session = await verifyOtpLogin('+919876543210', '1234');
+test('verifyOtpLogin accepts dispatched verification code and returns authenticated session', async () => {
+  const sent = await sendWhatsAppOtp('+919876543210');
+  assert.ok(sent.offline_code && /^\d{4}$/.test(sent.offline_code));
+  const session = await verifyOtpLogin('+919876543210', sent.offline_code);
   assert.equal(session.status, 'authenticated');
   assert.equal(session.phone_e164, '+919876543210');
   assert.ok(session.token.length > 10);

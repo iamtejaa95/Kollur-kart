@@ -1,55 +1,56 @@
 @import "tailwindcss";
 
 /*
- * Kollur Kart Designer Palette — Warm Limestone, Botanical Forest, Roasted Terracotta, Deep Slate-Teal & Harvest Ochre
- * 60% neutral limestone canvas · 30% warm stone surfaces · 10% purposeful multi-hue accents
- * Strictly follows OS brightness (prefers-color-scheme) with crisp light & dark contrast pairings.
+ * Kollur Kart Design System — Crisp Market Chalk, Pure Paper, Deep Pine, Slate Indigo & Signal Amber
+ * 60% cool neutral canvas · 30% clean white/obsidian surfaces · 10% purposeful Pine & Slate accents
+ * Zero warm-cream or terracotta AI clichés. Strictly respects prefers-color-scheme with AA+ contrast.
  */
 :root {
   color-scheme: light dark;
-  --kk-primary: #1A5E3F;
-  --kk-primary-hover: #13472F;
-  --kk-primary-soft: rgba(26, 94, 63, 0.12);
-  --kk-primary-contrast: #FBF7F0;
+  --kk-primary: #0F6240;
+  --kk-primary-hover: #0B4D32;
+  --kk-primary-soft: rgba(15, 98, 64, 0.10);
+  --kk-primary-contrast: #FFFFFF;
 
-  --kk-accent: #C5522B;
-  --kk-accent-ink: #8E3315;
-  --kk-accent-soft: rgba(197, 82, 43, 0.12);
+  --kk-accent: #244A75;
+  --kk-accent-ink: #1B395B;
+  --kk-accent-soft: rgba(36, 74, 117, 0.10);
 
-  --kk-teal: #1D5C70;
-  --kk-teal-soft: rgba(29, 92, 112, 0.12);
+  --kk-teal: #0E6470;
+  --kk-teal-soft: rgba(14, 100, 112, 0.10);
 
-  --kk-ochre: #9C6210;
-  --kk-ochre-soft: rgba(156, 98, 16, 0.13);
+  --kk-ochre: #A16207;
+  --kk-ochre-soft: rgba(161, 98, 7, 0.12);
 
-  --kk-canvas: #EFE5D8;
-  --kk-surface: #FAF4EC;
-  --kk-surface-muted: #E6D8C7;
-  --kk-studio-bg: #F6F0E7;
+  --kk-canvas: #F3F5F4;
+  --kk-surface: #FFFFFF;
+  --kk-surface-muted: #E8EEEC;
+  --kk-studio-bg: #F6F8F7;
 
-  --kk-ink: #201B16;
-  --kk-ink-muted: #554B41;
-  --kk-ink-subtle: #736659;
-  --kk-border: #D9C9B6;
+  --kk-ink: #121715;
+  --kk-ink-muted: #4A5550;
+  --kk-ink-subtle: #66736D;
+  --kk-border: #D9E1DD;
+  --kk-border-strong: #BFCAC4;
 
-  --kk-status-green: #1A5E3F;
-  --kk-status-green-soft: rgba(26, 94, 63, 0.12);
-  --kk-status-amber: #C5522B;
-  --kk-status-amber-soft: rgba(197, 82, 43, 0.12);
-  --kk-status-red: #B42318;
-  --kk-status-red-soft: #F3DAD4;
+  --kk-status-green: #0F6240;
+  --kk-status-green-soft: rgba(15, 98, 64, 0.10);
+  --kk-status-amber: #B45309;
+  --kk-status-amber-soft: rgba(180, 83, 9, 0.11);
+  --kk-status-red: #B91C1C;
+  --kk-status-red-soft: #FEEAEA;
 
-  --kk-shadow: 0 14px 34px rgba(32, 27, 22, 0.10), 0 2px 8px rgba(32, 27, 22, 0.05);
-  --kk-shadow-dock: 0 16px 36px rgba(20, 42, 30, 0.22), 0 4px 12px rgba(20, 42, 30, 0.10);
+  --kk-shadow: 0 12px 28px rgba(18, 23, 21, 0.08), 0 2px 6px rgba(18, 23, 21, 0.04);
+  --kk-shadow-dock: 0 16px 36px rgba(12, 31, 23, 0.18), 0 4px 12px rgba(12, 31, 23, 0.08);
 
-  --kk-logo-bg: #FAF4EC;
-  --kk-logo-outer: #1A5E3F;
-  --kk-logo-inner: #C5522B;
+  --kk-logo-bg: #FFFFFF;
+  --kk-logo-outer: #0F6240;
+  --kk-logo-inner: #244A75;
 
-  --kk-backdrop: rgba(28, 23, 18, 0.62);
-  --kk-glass-bar: rgba(250, 244, 236, 0.86);
-  --kk-glass-canvas: rgba(239, 229, 216, 0.88);
-  --kk-glass-dock: rgba(250, 244, 236, 0.90);
+  --kk-backdrop: rgba(14, 19, 17, 0.56);
+  --kk-glass-bar: rgba(255, 255, 255, 0.88);
+  --kk-glass-canvas: rgba(243, 245, 244, 0.90);
+  --kk-glass-dock: rgba(255, 255, 255, 0.92);
 
   --kk-ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
   --kk-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
@@ -57,49 +58,50 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --kk-primary: #44B881;
-    --kk-primary-hover: #5CCB96;
-    --kk-primary-soft: rgba(68, 184, 129, 0.17);
-    --kk-primary-contrast: #0D1611;
+    --kk-primary: #34C78A;
+    --kk-primary-hover: #53D49E;
+    --kk-primary-soft: rgba(52, 199, 138, 0.16);
+    --kk-primary-contrast: #081811;
 
-    --kk-accent: #E6815E;
-    --kk-accent-ink: #FFD9CB;
-    --kk-accent-soft: rgba(230, 129, 94, 0.17);
+    --kk-accent: #6BA5E7;
+    --kk-accent-ink: #DCEBFF;
+    --kk-accent-soft: rgba(107, 165, 231, 0.16);
 
-    --kk-teal: #57ABC4;
-    --kk-teal-soft: rgba(87, 171, 196, 0.17);
+    --kk-teal: #49B8C7;
+    --kk-teal-soft: rgba(73, 184, 199, 0.16);
 
-    --kk-ochre: #E3A74C;
-    --kk-ochre-soft: rgba(227, 167, 76, 0.17);
+    --kk-ochre: #F5B841;
+    --kk-ochre-soft: rgba(245, 184, 65, 0.16);
 
-    --kk-canvas: #121714;
-    --kk-surface: #1A211D;
-    --kk-surface-muted: #232C27;
-    --kk-studio-bg: #222B26;
+    --kk-canvas: #0E1210;
+    --kk-surface: #151B18;
+    --kk-surface-muted: #1E2622;
+    --kk-studio-bg: #1B231F;
 
-    --kk-ink: #F2EDE4;
-    --kk-ink-muted: #C4CEC7;
-    --kk-ink-subtle: #96A49B;
-    --kk-border: #313F36;
+    --kk-ink: #F2F5F3;
+    --kk-ink-muted: #BCC8C2;
+    --kk-ink-subtle: #8C9A93;
+    --kk-border: #29332E;
+    --kk-border-strong: #394640;
 
-    --kk-status-green: #58C790;
-    --kk-status-green-soft: rgba(88, 199, 144, 0.16);
-    --kk-status-amber: #E6815E;
-    --kk-status-amber-soft: rgba(230, 129, 94, 0.16);
-    --kk-status-red: #F07B6F;
-    --kk-status-red-soft: rgba(240, 123, 111, 0.16);
+    --kk-status-green: #4ADE9B;
+    --kk-status-green-soft: rgba(74, 222, 155, 0.15);
+    --kk-status-amber: #F5A524;
+    --kk-status-amber-soft: rgba(245, 165, 36, 0.15);
+    --kk-status-red: #F87171;
+    --kk-status-red-soft: rgba(248, 113, 113, 0.16);
 
-    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.30);
-    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(68, 184, 129, 0.28);
+    --kk-shadow: 0 14px 34px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.30);
+    --kk-shadow-dock: 0 16px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(52, 199, 138, 0.28);
 
-    --kk-logo-bg: #232C27;
-    --kk-logo-outer: #44B881;
-    --kk-logo-inner: #E6815E;
+    --kk-logo-bg: #1E2622;
+    --kk-logo-outer: #34C78A;
+    --kk-logo-inner: #6BA5E7;
 
-    --kk-backdrop: rgba(8, 12, 10, 0.74);
-    --kk-glass-bar: rgba(26, 33, 29, 0.84);
-    --kk-glass-canvas: rgba(18, 23, 20, 0.86);
-    --kk-glass-dock: rgba(26, 33, 29, 0.88);
+    --kk-backdrop: rgba(6, 9, 8, 0.74);
+    --kk-glass-bar: rgba(21, 27, 24, 0.86);
+    --kk-glass-canvas: rgba(14, 18, 16, 0.88);
+    --kk-glass-dock: rgba(21, 27, 24, 0.90);
   }
 }
 
@@ -122,7 +124,8 @@
   h2,
   h3,
   .font-display {
-    font-family: 'Fraunces', 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', serif;
+    font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
+    letter-spacing: -0.02em;
   }
 
   html[lang="ur"] h1,
@@ -342,7 +345,7 @@
 }
 
 .kk-qty-stepper[data-active="true"] {
-  box-shadow: 0 5px 16px rgba(26, 94, 63, 0.24);
+  box-shadow: 0 5px 16px rgba(15, 98, 64, 0.24);
   animation: kkStepperPop 300ms var(--kk-ease-spring);
 }
 
@@ -382,7 +385,7 @@
 
 .kk-morph-nav[data-active="true"] {
   border-radius: 999px;
-  box-shadow: 0 4px 14px rgba(26, 94, 63, 0.26);
+  box-shadow: 0 4px 14px rgba(15, 98, 64, 0.22);
 }
 
 .kk-morph-nav:active {
@@ -403,7 +406,7 @@
 }
 
 .kk-dock-pill[data-active="true"] {
-  box-shadow: 0 6px 18px rgba(26, 94, 63, 0.30);
+  box-shadow: 0 6px 18px rgba(15, 98, 64, 0.26);
 }
 
 .kk-dock-label {

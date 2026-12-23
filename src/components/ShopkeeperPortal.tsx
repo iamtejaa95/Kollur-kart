@@ -4,11 +4,13 @@ import {
   BellOff,
   Camera,
   Check,
+  Clock,
   ImagePlus,
   Milk,
   Package,
+  Phone,
   Plus,
-  Sparkles,
+  ShoppingBag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,7 +21,6 @@ import {
   markOrderItemOOS,
   patchShopProduct,
   settleLedgerEntry,
-  submitEphemeralUpiNotification,
   updateMilkSubscription,
   updateOrderStatus,
   updateShopAvailability,
@@ -28,28 +29,22 @@ import { playClickTick, playOrderChime, playSuccessChime } from '../lib/audio';
 import {
   DELIVERY_SLOT_OPTIONS,
   formatCountdown,
+  formatShopHours,
+  getCategoryLabel,
   getSlaRemainingSeconds,
   isMilkProduct,
+  normalizeCategories,
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
-import { processProductStudioImage, type StudioImageResult } from '../lib/imageStudio';
-import {
-  getNotificationPermission,
-  requestPushPermission,
-  showSystemPushNotification,
-} from '../lib/notifications';
-import {
-  checkUpiNotificationAccess,
-  openUpiNotificationSettings,
-} from '../lib/permissions';
+import { compressImageFile } from '../lib/imageUpload';
 import { getEffectiveMonthlySubPrice, normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
-import { isUpiDoorMode, resolveShopUpiId } from '../lib/upi';
+import { isUpiDoorMode } from '../lib/upi';
 import type {
   CashLedgerEntry,
+  CategoryItem,
   Language,
   MilkSubscription,
   Order,
-  ProductCategory,
   Shop,
   ShopProduct,
 } from '../types/schema';
@@ -61,6 +56,7 @@ interface ShopkeeperPortalProps {
   ledger: CashLedgerEntry[];
   milkSubscriptions?: MilkSubscription[];
   milkSubAdvancePct?: number;
+  categories?: CategoryItem[];
   lang: Language;
   dict: Dictionary;
   onRefresh: () => Promise<void>;
@@ -73,10 +69,12 @@ export function ShopkeeperPortal({
   ledger,
   milkSubscriptions = [],
   milkSubAdvancePct,
+  categories,
   lang,
   dict,
   onRefresh,
 }: ShopkeeperPortalProps) {
+  const categoryList = normalizeCategories(categories);
   const [chimeEnabled, setChimeEnabled] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [tab, setTab] = useState<'orders' | 'catalog' | 'milk' | 'cash'>('orders');
@@ -84,38 +82,31 @@ export function ShopkeeperPortal({
   const [newUnit, setNewUnit] = useState('500 g');
   const [newPrice, setNewPrice] = useState('65');
   const [newMonthlySubPrice, setNewMonthlySubPrice] = useState('');
-  const [newCategory, setNewCategory] = useState<Exclude<ProductCategory, 'all'>>('vegetables');
+  const [newCategory, setNewCategory] = useState<string>(categoryList[0]?.id || 'vegetables');
   const [isCombo, setIsCombo] = useState(false);
   const [isMilk, setIsMilk] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'low_or_oos'>('all');
   const [priceDrafts, setPriceDrafts] = useState<
-    Record<string, { price: string; mrp: string; monthly: string }>
+    Record<string, { price: string; mrp: string; monthly: string; unit: string; category: string }>
   >({});
   const [holidayNote, setHolidayNote] = useState(shop.holiday_note || '');
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Studio Image Removal & Enhancement states
-  const [newStudioResult, setNewStudioResult] = useState<StudioImageResult | null>(null);
-  const [newStudioBusy, setNewStudioBusy] = useState(false);
-  const [studioBackdrop, setStudioBackdrop] = useState<'warm_stone' | 'pure_ivory' | 'soft_sage'>('warm_stone');
-  const [studioSensitivity, setStudioSensitivity] = useState(38);
-  const [editingStudioId, setEditingStudioId] = useState<string | null>(null);
-  const [rowStudioResult, setRowStudioResult] = useState<StudioImageResult | null>(null);
-  const [rowStudioBusy, setRowStudioBusy] = useState(false);
+  // Simple direct product photo upload & camera capture + popup modals
+  const [newPhotoUrl, setNewPhotoUrl] = useState<string | null>(null);
+  const [newPhotoBusy, setNewPhotoBusy] = useState(false);
+  const [uploadingProductId, setUploadingProductId] = useState<string | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
 
-  // Push + Ephemeral UPI Notification Listener status
-  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    getNotificationPermission()
-  );
-  const [upiListenerStatus, setUpiListenerStatus] = useState<{ supported: boolean; granted: boolean }>({
-    supported: false,
-    granted: false,
-  });
-  const [simulatingUpi, setSimulatingUpi] = useState(false);
-
-  useEffect(() => {
-    void checkUpiNotificationAccess().then(setUpiListenerStatus);
-  }, []);
+  const selectedProduct = selectedProductId
+    ? products.find((p) => p.id === selectedProductId) ?? null
+    : null;
+  const selectedOrder = selectedOrderId
+    ? orders.find((o) => o.id === selectedOrderId) ?? null
+    : null;
+  const hoursLabel = formatShopHours(shop);
 
   const shopMilkSubs = milkSubscriptions
     .filter((m) => m.shop_id === shop.id)
@@ -159,40 +150,36 @@ export function ShopkeeperPortal({
 
   const handleNewImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    setNewStudioBusy(true);
+    setNewPhotoBusy(true);
     setFeedback(null);
     try {
-      const processed = await processProductStudioImage(file, {
-        sensitivity: studioSensitivity,
-        enhanceColors: true,
-        backdropStyle: studioBackdrop,
-      });
-      setNewStudioResult(processed);
+      const dataUrl = await compressImageFile(file, { maxDim: 720, quality: 0.82 });
+      setNewPhotoUrl(dataUrl);
       playSuccessChime();
-      setFeedback(`Background removed (${processed.removedBgPct}% cleared) & product colors enhanced.`);
+      setFeedback('Photo ready — tap Add to publish it for customers.');
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Unable to process image.');
+      setFeedback(err instanceof Error ? err.message : 'Unable to upload photo.');
     } finally {
-      setNewStudioBusy(false);
+      setNewPhotoBusy(false);
     }
   };
 
-  const handleRowImageProcess = async (source: File | string) => {
-    setRowStudioBusy(true);
+  const handleRowPhotoUpload = async (prod: ShopProduct, file?: File) => {
+    if (!file) return;
+    setUploadingProductId(prod.id);
     setFeedback(null);
     try {
-      const processed = await processProductStudioImage(source, {
-        sensitivity: studioSensitivity,
-        enhanceColors: true,
-        backdropStyle: studioBackdrop,
-      });
-      setRowStudioResult(processed);
+      const dataUrl = await compressImageFile(file, { maxDim: 720, quality: 0.82 });
+      await patchShopProduct(prod.id, { thumb_url: dataUrl });
+      await onRefresh();
       playSuccessChime();
+      setFeedback(`Photo updated for ${pickText(prod.name_i18n, lang)} — live for customers.`);
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Unable to process photo.');
+      setFeedback(err instanceof Error ? err.message : 'Unable to save photo.');
     } finally {
-      setRowStudioBusy(false);
+      setUploadingProductId(null);
     }
   };
 
@@ -218,15 +205,15 @@ export function ShopkeeperPortal({
           is_milk: isMilk,
           combo_items: isCombo ? [{ title: newName.trim(), qty: 1 }] : [],
           in_stock: true,
-          ...(newStudioResult ? { thumb_url: newStudioResult.dataUrl } : {}),
+          ...(newPhotoUrl ? { thumb_url: newPhotoUrl } : {}),
         }),
-      'Product saved to catalog.'
+      'Product saved — now visible to customers.'
     ).then(() => {
       setNewName('');
       setNewMonthlySubPrice('');
       setIsCombo(false);
       setIsMilk(false);
-      setNewStudioResult(null);
+      setNewPhotoUrl(null);
     });
   };
 
@@ -243,8 +230,13 @@ export function ShopkeeperPortal({
           <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
             {pickText(shop.name_i18n, lang)}
           </h1>
-          <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-            {pendingOrders.length} waiting · {shop.sla_miss_count} SLA misses · {shopProducts.length} products
+          <p className="text-xs mt-1 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+            <span>{pendingOrders.length} waiting · {shop.sla_miss_count} SLA misses · {shopProducts.length} products</span>
+            {hoursLabel && (
+              <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--kk-teal)' }}>
+                <Clock size={12} /> {hoursLabel}
+              </span>
+            )}
           </p>
         </div>
 
@@ -308,95 +300,6 @@ export function ShopkeeperPortal({
             Save Note
           </button>
         </div>
-
-        {/* Ephemeral UPI Auto-Confirm & Push Permissions Strip */}
-        <div
-          className="w-full p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs"
-          style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-        >
-          <div className="space-y-0.5 min-w-0">
-            <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              Shop UPI Auto-Confirm · <span dir="ltr" className="font-mono" style={{ color: 'var(--kk-teal)' }}>{resolveShopUpiId(shop)}</span>
-            </p>
-            <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-              Reads GPay/PhonePe/Paytm/FamPay alerts strictly in memory to confirm orders — zero notifications stored.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {pushPerm !== 'unsupported' && pushPerm !== 'granted' && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const next = await requestPushPermission();
-                  setPushPerm(next);
-                  if (next === 'granted') {
-                    void showSystemPushNotification({
-                      title: 'Shop Order & UPI Alerts Active',
-                      body: 'New orders and confirmed UPI payments will appear instantly.',
-                      tag: 'kk-shop-push',
-                    });
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-primary)', color: '#FFFFFF' }}
-              >
-                Allow Push Alerts
-              </button>
-            )}
-            {upiListenerStatus.supported && !upiListenerStatus.granted && (
-              <button
-                type="button"
-                onClick={() => void openUpiNotificationSettings()}
-                className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-accent)', color: '#FFFFFF' }}
-              >
-                Allow Payment Reader
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={simulatingUpi}
-              onClick={async () => {
-                const pendingUpi = shopOrders.find(
-                  (o) =>
-                    isUpiDoorMode(o.door_pay_mode) &&
-                    o.payment_status !== 'paid' &&
-                    !['cancelled', 'rejected', 'auto_rejected'].includes(o.status)
-                );
-                if (!pendingUpi) {
-                  setFeedback('No pending UPI order found for this shop to test auto-confirmation.');
-                  return;
-                }
-                setSimulatingUpi(true);
-                try {
-                  const res = await submitEphemeralUpiNotification({
-                    title: 'Google Pay',
-                    text: `Received ₹${pendingUpi.total_inr} from Resident for ${pendingUpi.order_code}`,
-                    package_name: 'com.google.android.apps.nbu.paisa.user',
-                    shop_id: shop.id,
-                  });
-                  if (res.matched) {
-                    playSuccessChime();
-                    await onRefresh();
-                    setFeedback(`Auto-confirmed UPI payment for ${res.order_code} (₹${res.amount_inr}). Notification discarded.`);
-                  } else {
-                    setFeedback('No matching pending UPI order.');
-                  }
-                } finally {
-                  setSimulatingUpi(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50"
-              style={{
-                backgroundColor: 'var(--kk-primary-soft)',
-                color: 'var(--kk-primary)',
-                border: '1px solid var(--kk-primary)',
-              }}
-            >
-              {simulatingUpi ? 'Checking...' : 'Test UPI Auto-Confirm'}
-            </button>
-          </div>
-        </div>
       </div>
 
       {/* Tabs */}
@@ -452,18 +355,31 @@ export function ShopkeeperPortal({
           ) : (
             shopOrders.map((order) => {
               const secLeft = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
+              const customerTel = order.customer_phone ? `tel:${order.customer_phone.replace(/[^\d+]/g, '')}` : '';
               return (
                 <article
                   key={order.id}
-                  className="p-5 rounded-2xl space-y-4"
+                  onClick={() => {
+                    playClickTick();
+                    setSelectedOrderId(order.id);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedOrderId(order.id);
+                    }
+                  }}
+                  className="p-4 sm:p-5 rounded-2xl space-y-3 cursor-pointer transition-colors hover:border-[var(--kk-primary)]"
                   style={{
                     backgroundColor: 'var(--kk-surface)',
-                    border: '1px solid var(--kk-border)',
+                    border: `1px solid ${order.status === 'placed' ? 'var(--kk-status-amber)' : 'var(--kk-border)'}`,
                   }}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
+                      <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
                         <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                           {order.order_code}
                         </span>
@@ -473,6 +389,16 @@ export function ShopkeeperPortal({
                         <span dir="ltr">
                           C{order.complex_id} {order.block_tower}-{order.flat_no}
                         </span>
+                        {customerTel && (
+                          <a
+                            href={customerTel}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline"
+                            style={{ color: 'var(--kk-primary)' }}
+                          >
+                            <Phone size={11} /> Call
+                          </a>
+                        )}
                       </div>
                       <p className="text-sm font-semibold mt-1" style={{ color: 'var(--kk-primary)' }}>
                         {dict.statusLabels[order.status]}
@@ -561,12 +487,13 @@ export function ShopkeeperPortal({
                         ['placed', 'accepted', 'packing'].includes(order.status) ? (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation();
                               void handleAction(
                                 () => markOrderItemOOS(order.id, item.id),
                                 `${item.title_snapshot} dropped and COD total recalculated.`
-                              )
-                            }
+                              );
+                            }}
                             className="text-xs font-semibold px-2.5 py-1 rounded-lg cursor-pointer"
                             style={{
                               backgroundColor: 'var(--kk-status-red-soft)',
@@ -584,17 +511,63 @@ export function ShopkeeperPortal({
                     ))}
                   </div>
 
+                  {/* Customer Uploaded UPI Payment Screenshot Proof */}
+                  {order.payment_screenshot_url && (
+                    <div
+                      className="p-3 rounded-xl flex items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: 'var(--kk-canvas)',
+                        border: '1px solid var(--kk-border)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPreviewProofUrl(order.payment_screenshot_url || null)}
+                        className="flex items-center gap-3 text-start cursor-pointer min-w-0"
+                      >
+                        <img
+                          src={order.payment_screenshot_url}
+                          alt={`Payment screenshot for ${order.order_code}`}
+                          className="w-12 h-12 rounded-lg object-cover shrink-0"
+                          style={{ border: '1px solid var(--kk-primary)' }}
+                        />
+                        <div className="min-w-0 text-xs">
+                          <p className="font-bold" style={{ color: 'var(--kk-ink)' }}>
+                            Payment Screenshot Uploaded
+                          </p>
+                          <p style={{ color: 'var(--kk-ink-muted)' }}>
+                            Tap to view full screenshot before marking paid
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedOrderId(order.id);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                        }}
+                      >
+                        Review &amp; Decide
+                      </button>
+                    </div>
+                  )}
+
                   {/* Order state transitions */}
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
                     {order.status === 'placed' && (
                       <>
                         <button
                           type="button"
-                          onClick={() => void handleAction(() => updateOrderStatus(order.id, 'accepted'))}
+                          onClick={() => setSelectedOrderId(order.id)}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                           style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                         >
-                          <Check size={14} /> {dict.acceptOrder}
+                          <Check size={14} /> Review &amp; Accept
                         </button>
                         <button
                           type="button"
@@ -705,16 +678,15 @@ export function ShopkeeperPortal({
               </label>
               <select
                 value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value as Exclude<ProductCategory, 'all'>)}
+                onChange={(e) => setNewCategory(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl text-sm"
                 style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
               >
-                <option value="vegetables">Vegetables</option>
-                <option value="dairy">Dairy</option>
-                <option value="staples">Staples</option>
-                <option value="spices">Spices</option>
-                <option value="breakfast">Breakfast</option>
-                <option value="combos">Combos</option>
+                {categoryList.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {getCategoryLabel(cat.id, categoryList, dict.categories)}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -752,12 +724,30 @@ export function ShopkeeperPortal({
               </div>
             )}
 
-            {/* Product Studio Image Upload + Auto Background Removal */}
+            {/* Product Photo: Camera capture OR Gallery upload */}
             <div
               className="sm:col-span-6 pt-3 mt-1 flex flex-wrap items-center justify-between gap-3"
               style={{ borderTop: '1px solid var(--kk-border)' }}
             >
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--kk-primary)',
+                    color: 'var(--kk-primary-contrast)',
+                  }}
+                >
+                  <Camera size={14} />
+                  <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => void handleNewImageSelect(e)}
+                    className="sr-only"
+                  />
+                </label>
+
                 <label
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                   style={{
@@ -767,7 +757,7 @@ export function ShopkeeperPortal({
                   }}
                 >
                   <ImagePlus size={14} />
-                  <span>{newStudioBusy ? 'Removing BG...' : 'Upload & Enhance Photo'}</span>
+                  <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -775,49 +765,22 @@ export function ShopkeeperPortal({
                     className="sr-only"
                   />
                 </label>
-                <select
-                  aria-label="Studio backdrop tone"
-                  value={studioBackdrop}
-                  onChange={(e) =>
-                    setStudioBackdrop(e.target.value as 'warm_stone' | 'pure_ivory' | 'soft_sage')
-                  }
-                  className="px-2.5 py-2 rounded-xl text-xs"
-                  style={{
-                    backgroundColor: 'var(--kk-canvas)',
-                    border: '1px solid var(--kk-border)',
-                    color: 'var(--kk-ink)',
-                  }}
-                >
-                  <option value="warm_stone">Warm Stone Backdrop</option>
-                  <option value="pure_ivory">Pure Ivory Backdrop</option>
-                  <option value="soft_sage">Soft Sage Backdrop</option>
-                </select>
-                <label className="inline-flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                  <span>BG Clean</span>
-                  <input
-                    type="range"
-                    min={18}
-                    max={65}
-                    value={studioSensitivity}
-                    onChange={(e) => setStudioSensitivity(Number(e.target.value))}
-                  />
-                </label>
               </div>
 
-              {newStudioResult && (
+              {newPhotoUrl ? (
                 <div className="flex items-center gap-2">
                   <img
-                    src={newStudioResult.dataUrl}
-                    alt="Studio enhanced product preview"
+                    src={newPhotoUrl}
+                    alt="Uploaded product preview"
                     className="w-14 h-11 rounded-xl object-cover"
                     style={{ border: '1px solid var(--kk-border)' }}
                   />
                   <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-                    {newStudioResult.removedBgPct}% BG cleared
+                    Ready to publish
                   </span>
                   <button
                     type="button"
-                    onClick={() => setNewStudioResult(null)}
+                    onClick={() => setNewPhotoUrl(null)}
                     className="p-1 rounded-lg cursor-pointer"
                     style={{ color: 'var(--kk-ink-subtle)' }}
                     aria-label="Remove uploaded preview"
@@ -825,6 +788,10 @@ export function ShopkeeperPortal({
                     <X size={14} />
                   </button>
                 </div>
+              ) : (
+                <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                  Uploaded photo shows directly to customers.
+                </span>
               )}
             </div>
           </form>
@@ -856,290 +823,70 @@ export function ShopkeeperPortal({
             </button>
           </div>
 
-          <div
-            className="rounded-2xl overflow-hidden divide-y"
-            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-          >
+          {/* Compact Multi-Item Catalog Grid — tap any item to open options popup */}
+          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+            Tap any product tile to edit price, stock, category, or upload / take a photo.
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
             {visibleCatalog.map((prod) => {
-              const isMilkItem = isMilkProduct(prod);
-              const draft = priceDrafts[prod.id] ?? {
-                price: String(prod.price_inr),
-                mrp: String(prod.mrp_inr),
-                monthly: String(getEffectiveMonthlySubPrice(prod)),
-              };
-              const isStudioOpen = editingStudioId === prod.id;
+              const title = pickText(prod.name_i18n, lang);
               return (
-                <div
+                <button
                   key={prod.id}
-                  className="p-4 space-y-3"
-                  style={{ borderColor: 'var(--kk-border)' }}
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    setSelectedProductId(prod.id);
+                  }}
+                  className="group rounded-2xl overflow-hidden text-start flex flex-col cursor-pointer kk-morph-card"
+                  style={{
+                    backgroundColor: 'var(--kk-surface)',
+                    border: `1px solid ${!prod.in_stock ? 'var(--kk-status-red)' : prod.low_stock ? 'var(--kk-status-amber)' : 'var(--kk-border)'}`,
+                  }}
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="relative aspect-[4/3] w-full overflow-hidden flex items-center justify-center"
+                    style={{ backgroundColor: 'var(--kk-studio-bg)' }}
+                  >
+                    {prod.thumb_url ? (
                       <img
                         src={prod.thumb_url}
-                        alt={pickText(prod.name_i18n, lang)}
-                        className="w-14 h-12 rounded-xl object-cover shrink-0"
-                        style={{
-                          backgroundColor: 'var(--kk-studio-bg)',
-                          border: '1px solid var(--kk-border)',
-                        }}
+                        alt={title}
+                        loading="lazy"
+                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${!prod.in_stock ? 'opacity-50 grayscale' : ''}`}
                       />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                          {pickText(prod.name_i18n, lang)}
-                        </p>
-                        <p className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
-                          {prod.category} · {prod.unit_label} · {prod.is_combo ? 'Combo bundle' : isMilkItem ? 'Monthly Milk SKU' : 'Single SKU'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div>
-                        <label
-                          htmlFor={`shop-price-${prod.id}`}
-                          className="block text-[10px] font-medium mb-0.5"
-                          style={{ color: 'var(--kk-ink-subtle)' }}
-                        >
-                          Price (₹)
-                        </label>
-                        <input
-                          id={`shop-price-${prod.id}`}
-                          type="number"
-                          min={1}
-                          dir="ltr"
-                          value={draft.price}
-                          onChange={(e) =>
-                            setPriceDrafts((prev) => ({
-                              ...prev,
-                              [prod.id]: { ...draft, price: e.target.value },
-                            }))
-                          }
-                          className="w-20 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--kk-canvas)',
-                            border: '1px solid var(--kk-border)',
-                            color: 'var(--kk-ink)',
-                          }}
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`shop-mrp-${prod.id}`}
-                          className="block text-[10px] font-medium mb-0.5"
-                          style={{ color: 'var(--kk-ink-subtle)' }}
-                        >
-                          MRP (₹)
-                        </label>
-                        <input
-                          id={`shop-mrp-${prod.id}`}
-                          type="number"
-                          min={1}
-                          dir="ltr"
-                          value={draft.mrp}
-                          onChange={(e) =>
-                            setPriceDrafts((prev) => ({
-                              ...prev,
-                              [prod.id]: { ...draft, mrp: e.target.value },
-                            }))
-                          }
-                          className="w-20 px-2 py-1.5 rounded-lg text-xs tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--kk-canvas)',
-                            border: '1px solid var(--kk-border)',
-                            color: 'var(--kk-ink)',
-                          }}
-                        />
-                      </div>
-                      {isMilkItem && (
-                        <div>
-                          <label
-                            htmlFor={`shop-monthly-${prod.id}`}
-                            className="block text-[10px] font-medium mb-0.5"
-                            style={{ color: 'var(--kk-primary)' }}
-                          >
-                            Monthly Sub (₹)
-                          </label>
-                          <input
-                            id={`shop-monthly-${prod.id}`}
-                            type="number"
-                            min={1}
-                            dir="ltr"
-                            value={draft.monthly}
-                            onChange={(e) =>
-                              setPriceDrafts((prev) => ({
-                                ...prev,
-                                [prod.id]: { ...draft, monthly: e.target.value },
-                              }))
-                            }
-                            className="w-24 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
-                            style={{
-                              backgroundColor: 'var(--kk-primary-soft)',
-                              border: '1px solid var(--kk-primary)',
-                              color: 'var(--kk-primary)',
-                            }}
-                          />
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
-                          const nextMrp = Math.max(nextPrice, Math.round(Number(draft.mrp) || nextPrice));
-                          const nextMonthly = Math.max(
-                            1,
-                            Math.round(Number(draft.monthly) || nextPrice * 30)
-                          );
-                          void handleAction(
-                            () =>
-                              patchShopProduct(prod.id, {
-                                price_inr: nextPrice,
-                                mrp_inr: nextMrp,
-                                ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
-                              }),
-                            `Saved prices for ${pickText(prod.name_i18n, lang)}.`
-                          );
-                        }}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                    ) : (
+                      <ShoppingBag size={22} style={{ color: 'var(--kk-ink-subtle)' }} />
+                    )}
+                    {!prod.in_stock && (
+                      <span
+                        className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        style={{ backgroundColor: 'var(--kk-status-red)', color: '#fff' }}
                       >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playClickTick();
-                          if (isStudioOpen) {
-                            setEditingStudioId(null);
-                            setRowStudioResult(null);
-                          } else {
-                            setEditingStudioId(prod.id);
-                            setRowStudioResult(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: isStudioOpen ? 'var(--kk-teal-soft)' : 'var(--kk-surface-muted)',
-                          color: isStudioOpen ? 'var(--kk-teal)' : 'var(--kk-ink)',
-                        }}
+                        Out
+                      </span>
+                    )}
+                    {prod.in_stock && prod.low_stock && (
+                      <span
+                        className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        style={{ backgroundColor: 'var(--kk-status-amber)', color: '#fff' }}
                       >
-                        <Camera size={13} />
-                        <span>Studio Photo</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleAction(() => patchShopProduct(prod.id, { low_stock: !prod.low_stock }))}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: prod.low_stock ? 'var(--kk-status-amber-soft)' : 'var(--kk-surface-muted)',
-                          color: prod.low_stock ? 'var(--kk-status-amber)' : 'var(--kk-ink-muted)',
-                        }}
-                      >
-                        {prod.low_stock ? 'Low Stock' : 'Mark Low'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleAction(() => patchShopProduct(prod.id, { in_stock: !prod.in_stock, low_stock: false }))}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: prod.in_stock ? 'var(--kk-status-green-soft)' : 'var(--kk-status-red-soft)',
-                          color: prod.in_stock ? 'var(--kk-status-green)' : 'var(--kk-status-red)',
-                        }}
-                      >
-                        {prod.in_stock ? 'In Stock' : 'Out of Stock'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${prod.name_i18n.en}`}
-                        onClick={() => void handleAction(() => deleteShopProduct(prod.id))}
-                        className="p-2 rounded-lg cursor-pointer"
-                        style={{ color: 'var(--kk-status-red)' }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
+                        Low
+                      </span>
+                    )}
                   </div>
-
-                  {isStudioOpen && (
-                    <div
-                      className="p-3.5 rounded-xl space-y-3"
-                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold inline-flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
-                          <Sparkles size={14} style={{ color: 'var(--kk-teal)' }} />
-                          <span>Product Studio · Remove Background &amp; Pop Color</span>
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label
-                            className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                            style={{ backgroundColor: 'var(--kk-primary)', color: '#FFFFFF' }}
-                          >
-                            <span>Upload Photo</span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) void handleRowImageProcess(file);
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            disabled={rowStudioBusy}
-                            onClick={() => void handleRowImageProcess(prod.thumb_url)}
-                            className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50"
-                            style={{ backgroundColor: 'var(--kk-surface)', color: 'var(--kk-ink)', border: '1px solid var(--kk-border)' }}
-                          >
-                            {rowStudioBusy ? 'Processing...' : 'Enhance Current Photo'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {rowStudioResult && (
-                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={rowStudioResult.originalDataUrl}
-                              alt="Original photo"
-                              className="w-16 h-12 rounded-lg object-cover opacity-75"
-                              style={{ border: '1px solid var(--kk-border)' }}
-                            />
-                            <span className="text-xs font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>→</span>
-                            <img
-                              src={rowStudioResult.dataUrl}
-                              alt="Studio enhanced photo"
-                              className="w-20 h-15 rounded-xl object-cover"
-                              style={{ border: '1.5px solid var(--kk-primary)' }}
-                            />
-                            <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-                              {rowStudioResult.removedBgPct}% BG removed
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleAction(
-                                () => patchShopProduct(prod.id, { thumb_url: rowStudioResult.dataUrl }),
-                                `Updated studio image for ${pickText(prod.name_i18n, lang)}.`
-                              ).then(() => {
-                                setEditingStudioId(null);
-                                setRowStudioResult(null);
-                              })
-                            }
-                            className="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
-                            style={{ backgroundColor: 'var(--kk-status-green)', color: '#FFFFFF' }}
-                          >
-                            Save Studio Photo
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                  <div className="p-2.5 flex flex-col gap-0.5 min-w-0">
+                    <p className="text-xs font-semibold line-clamp-2 leading-snug" style={{ color: 'var(--kk-ink)' }}>
+                      {title}
+                    </p>
+                    <p dir="ltr" className="text-[11px] font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                      {formatINR(prod.price_inr)}{' '}
+                      <span className="font-normal" style={{ color: 'var(--kk-ink-subtle)' }}>
+                        · {prod.unit_label}
+                      </span>
+                    </p>
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -1290,6 +1037,583 @@ export function ShopkeeperPortal({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* Order Detail Popup — shows customer payment screenshot FIRST before Accept/Reject */}
+      {selectedOrder && (() => {
+        const order = selectedOrder;
+        const secLeft = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
+        const isUpi = isUpiDoorMode(order.door_pay_mode);
+        const customerTel = order.customer_phone ? `tel:${order.customer_phone.replace(/[^\d+]/g, '')}` : '';
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Order ${order.order_code} details`}
+            onClick={() => setSelectedOrderId(null)}
+          >
+            <div className="absolute inset-0 backdrop-blur-xs" style={{ backgroundColor: 'var(--kk-backdrop)' }} />
+            <div
+              className="relative z-10 w-full sm:max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+              style={{
+                backgroundColor: 'var(--kk-surface)',
+                border: '1px solid var(--kk-border)',
+                boxShadow: 'var(--kk-shadow)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center justify-between gap-3 px-5 py-4"
+                style={{ borderBottom: '1px solid var(--kk-border)' }}
+              >
+                <div>
+                  <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
+                    <span dir="ltr">{order.order_code}</span>
+                    {order.status === 'placed' && (
+                      <span dir="ltr" className="text-xs font-mono tabular-nums" style={{ color: 'var(--kk-status-amber)' }}>
+                        {formatCountdown(secLeft)}
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {dict.statusLabels[order.status]} · {formatINR(order.total_inr)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close order popup"
+                  onClick={() => setSelectedOrderId(null)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+                {/* 1. Payment Screenshot FIRST */}
+                {order.payment_screenshot_url ? (
+                  <div
+                    className="rounded-2xl overflow-hidden p-3 space-y-2"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-primary)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold" style={{ color: 'var(--kk-ink)' }}>
+                        Customer Payment Confirmation Image
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewProofUrl(order.payment_screenshot_url || null)}
+                        className="text-[11px] font-semibold underline cursor-pointer"
+                        style={{ color: 'var(--kk-primary)' }}
+                      >
+                        Full screen
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewProofUrl(order.payment_screenshot_url || null)}
+                      className="block w-full rounded-xl overflow-hidden cursor-pointer"
+                    >
+                      <img
+                        src={order.payment_screenshot_url}
+                        alt={`Payment confirmation for ${order.order_code}`}
+                        className="w-full max-h-64 object-contain bg-black/5 rounded-xl"
+                      />
+                    </button>
+                    <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Verify the amount <strong dir="ltr">{formatINR(order.total_inr)}</strong> received in your UPI app before accepting.
+                    </p>
+                  </div>
+                ) : isUpi ? (
+                  <div
+                    className="p-3.5 rounded-2xl"
+                    style={{ backgroundColor: 'var(--kk-status-amber-soft)', color: 'var(--kk-status-amber)' }}
+                  >
+                    <p className="font-semibold">UPI Online Order — No payment screenshot uploaded yet</p>
+                    <p className="text-[11px] mt-0.5">
+                      {order.payment_status === 'paid'
+                        ? 'Payment already marked paid.'
+                        : 'Check your UPI app or call the customer before accepting.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div
+                    className="p-3.5 rounded-2xl flex items-center justify-between"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                  >
+                    <span className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      Cash on Delivery (COD)
+                    </span>
+                    <span dir="ltr" className="font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                      Note {formatINR(order.booked_note_inr ?? order.total_inr)}
+                    </span>
+                  </div>
+                )}
+
+                {/* 2. Customer & Address + Call button */}
+                <div
+                  className="p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-2"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <div>
+                    <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      {order.customer_name}
+                    </p>
+                    <p dir="ltr" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Complex {order.complex_id} · {order.block_tower} · Flat {order.flat_no}
+                    </p>
+                  </div>
+                  {customerTel && (
+                    <a
+                      href={customerTel}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold shrink-0"
+                      style={{
+                        backgroundColor: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-primary)',
+                        border: '1px solid var(--kk-primary)',
+                      }}
+                    >
+                      <Phone size={13} /> Call Customer
+                    </a>
+                  )}
+                </div>
+
+                {/* 3. Order Items */}
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    Items ({order.items.length})
+                  </p>
+                  <div className="divide-y rounded-2xl overflow-hidden px-3.5" style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}>
+                    {order.items.map((item) => (
+                      <div key={item.id} className="py-2.5 flex items-center justify-between gap-2" style={{ borderColor: 'var(--kk-border)' }}>
+                        <span
+                          className={item.status === 'auto_dropped_oos' ? 'line-through opacity-55' : ''}
+                          style={{ color: 'var(--kk-ink)' }}
+                        >
+                          {item.qty}× {item.title_snapshot} · <span dir="ltr" className="tabular-nums">{formatINR(item.unit_price_inr)}</span>
+                        </span>
+                        {item.status === 'active' && ['placed', 'accepted', 'packing'].includes(order.status) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleAction(
+                                () => markOrderItemOOS(order.id, item.id),
+                                `${item.title_snapshot} marked out of stock.`
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                            style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                          >
+                            Mark OOS
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sticky Footer Accept / Reject / Progress Actions */}
+              <div
+                className="px-5 py-3.5 flex flex-wrap gap-2"
+                style={{ borderTop: '1px solid var(--kk-border)', backgroundColor: 'var(--kk-surface)' }}
+              >
+                {order.status === 'placed' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleAction(
+                          () => updateOrderStatus(order.id, 'accepted'),
+                          `Order ${order.order_code} accepted.`
+                        ).then(() => setSelectedOrderId(null))
+                      }
+                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                    >
+                      <Check size={15} /> {dict.acceptOrder}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleAction(
+                          () => updateOrderStatus(order.id, 'rejected'),
+                          `Order ${order.order_code} rejected. Customer will see 24h refund info.`
+                        ).then(() => setSelectedOrderId(null))
+                      }
+                      className="flex-1 min-w-[110px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                    >
+                      <X size={15} /> {dict.rejectOrder}
+                    </button>
+                  </>
+                )}
+                {order.status === 'accepted' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAction(() => updateOrderStatus(order.id, 'packing'), 'Started packing.').then(() =>
+                        setSelectedOrderId(null)
+                      )
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                    style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                  >
+                    <Package size={15} /> {dict.markPacking}
+                  </button>
+                )}
+                {order.status === 'packing' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAction(() => updateOrderStatus(order.id, 'ready_for_pickup'), 'Order ready for pickup.').then(
+                        () => setSelectedOrderId(null)
+                      )
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                    style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                  >
+                    <Check size={15} /> {dict.markReady}
+                  </button>
+                )}
+                {isUpi &&
+                  order.payment_status !== 'paid' &&
+                  !['cancelled', 'rejected', 'auto_rejected'].includes(order.status) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleAction(
+                          () => confirmOrderUpiPayment(order.id, { upi_app: order.upi_app || 'other' }),
+                          `Confirmed UPI payment for ${order.order_code}.`
+                        )
+                      }
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-status-green-soft)',
+                        color: 'var(--kk-status-green)',
+                        border: '1px solid var(--kk-status-green)',
+                      }}
+                    >
+                      <Check size={14} /> Mark UPI Payment Received
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Product Options Popup Modal — opens when shopkeeper taps any tile in Catalog Grid */}
+      {selectedProduct && (() => {
+        const prod = selectedProduct;
+        const isMilkItem = isMilkProduct(prod);
+        const draft = priceDrafts[prod.id] ?? {
+          price: String(prod.price_inr),
+          mrp: String(prod.mrp_inr),
+          monthly: String(getEffectiveMonthlySubPrice(prod)),
+          unit: prod.unit_label,
+          category: prod.category,
+        };
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Edit ${pickText(prod.name_i18n, lang)}`}
+            onClick={() => setSelectedProductId(null)}
+          >
+            <div className="absolute inset-0 backdrop-blur-xs" style={{ backgroundColor: 'var(--kk-backdrop)' }} />
+            <div
+              className="relative z-10 w-full sm:max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+              style={{
+                backgroundColor: 'var(--kk-surface)',
+                border: '1px solid var(--kk-border)',
+                boxShadow: 'var(--kk-shadow)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center justify-between gap-3 px-5 py-4"
+                style={{ borderBottom: '1px solid var(--kk-border)' }}
+              >
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
+                    {pickText(prod.name_i18n, lang)}
+                  </h2>
+                  <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {getCategoryLabel(prod.category, categoryList, dict.categories)} · {prod.unit_label}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close item popup"
+                  onClick={() => setSelectedProductId(null)}
+                  className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0"
+                  style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                {/* Product Image + Camera & Upload buttons */}
+                <div className="flex items-center gap-3.5">
+                  <div
+                    className="w-24 h-20 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center"
+                    style={{ backgroundColor: 'var(--kk-studio-bg)', border: '1px solid var(--kk-border)' }}
+                  >
+                    {prod.thumb_url ? (
+                      <img src={prod.thumb_url} alt={pickText(prod.name_i18n, lang)} className="w-full h-full object-cover" />
+                    ) : (
+                      <ShoppingBag size={24} style={{ color: 'var(--kk-ink-subtle)' }} />
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-2 flex-1">
+                    <label
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                    >
+                      <Camera size={14} />
+                      <span>{uploadingProductId === prod.id ? 'Saving...' : 'Take Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleRowPhotoUpload(prod, file);
+                        }}
+                      />
+                    </label>
+                    <label
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-primary)',
+                        border: '1px solid var(--kk-primary)',
+                      }}
+                    >
+                      <ImagePlus size={14} />
+                      <span>{uploadingProductId === prod.id ? 'Uploading...' : 'Upload Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleRowPhotoUpload(prod, file);
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Price, MRP, Unit, Category */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="modal-item-price" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Selling Price (₹)
+                    </label>
+                    <input
+                      id="modal-item-price"
+                      type="number"
+                      min={1}
+                      dir="ltr"
+                      value={draft.price}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, price: e.target.value } }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-item-mrp" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                      MRP (₹)
+                    </label>
+                    <input
+                      id="modal-item-mrp"
+                      type="number"
+                      min={1}
+                      dir="ltr"
+                      value={draft.mrp}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, mrp: e.target.value } }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-item-unit" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Unit / Pack
+                    </label>
+                    <input
+                      id="modal-item-unit"
+                      type="text"
+                      value={draft.unit}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, unit: e.target.value } }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-sm"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-item-category" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Category
+                    </label>
+                    <select
+                      id="modal-item-category"
+                      value={draft.category}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, category: e.target.value } }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-sm"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                    >
+                      {categoryList.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {getCategoryLabel(cat.id, categoryList, dict.categories)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {isMilkItem && (
+                  <div>
+                    <label htmlFor="modal-item-monthly" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-primary)' }}>
+                      Monthly Milk Subscription Price (₹/mo)
+                    </label>
+                    <input
+                      id="modal-item-monthly"
+                      type="number"
+                      min={1}
+                      dir="ltr"
+                      value={draft.monthly}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, monthly: e.target.value } }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                      style={{ backgroundColor: 'var(--kk-primary-soft)', border: '1px solid var(--kk-primary)', color: 'var(--kk-primary)' }}
+                    />
+                  </div>
+                )}
+
+                {/* Stock Toggles */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleAction(() => patchShopProduct(prod.id, { low_stock: !prod.low_stock }))}
+                    className="py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: prod.low_stock ? 'var(--kk-status-amber-soft)' : 'var(--kk-surface-muted)',
+                      color: prod.low_stock ? 'var(--kk-status-amber)' : 'var(--kk-ink-muted)',
+                    }}
+                  >
+                    {prod.low_stock ? 'Low Stock: ON' : 'Mark Low Stock'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleAction(() => patchShopProduct(prod.id, { in_stock: !prod.in_stock, low_stock: false }))}
+                    className="py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                    style={{
+                      backgroundColor: prod.in_stock ? 'var(--kk-status-green-soft)' : 'var(--kk-status-red-soft)',
+                      color: prod.in_stock ? 'var(--kk-status-green)' : 'var(--kk-status-red)',
+                    }}
+                  >
+                    {prod.in_stock ? 'In Stock' : 'Out of Stock'}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="px-5 py-3.5 flex items-center gap-2"
+                style={{ borderTop: '1px solid var(--kk-border)', backgroundColor: 'var(--kk-surface)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
+                    const nextMrp = Math.max(nextPrice, Math.round(Number(draft.mrp) || nextPrice));
+                    const nextMonthly = Math.max(1, Math.round(Number(draft.monthly) || nextPrice * 30));
+                    void handleAction(
+                      () =>
+                        patchShopProduct(prod.id, {
+                          price_inr: nextPrice,
+                          mrp_inr: nextMrp,
+                          unit_label: draft.unit.trim() || prod.unit_label,
+                          category: draft.category,
+                          ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
+                        }),
+                      `Saved ${pickText(prod.name_i18n, lang)}.`
+                    ).then(() => setSelectedProductId(null));
+                  }}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                >
+                  Save Changes
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${prod.name_i18n.en}`}
+                  onClick={() =>
+                    void handleAction(() => deleteShopProduct(prod.id), `Deleted ${pickText(prod.name_i18n, lang)}.`).then(
+                      () => setSelectedProductId(null)
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                >
+                  <Trash2 size={14} /> Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {previewProofUrl && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer payment screenshot preview"
+          onClick={() => setPreviewProofUrl(null)}
+        >
+          <div className="absolute inset-0 bg-black/75" />
+          <div
+            className="relative z-10 max-w-sm w-full rounded-2xl overflow-hidden p-3 space-y-2"
+            style={{ backgroundColor: 'var(--kk-surface)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Customer Payment Screenshot
+              </span>
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setPreviewProofUrl(null)}
+                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <img
+              src={previewProofUrl}
+              alt="Customer UPI payment screenshot full preview"
+              className="w-full max-h-[70vh] object-contain rounded-xl"
+            />
+          </div>
         </div>
       )}
     </div>

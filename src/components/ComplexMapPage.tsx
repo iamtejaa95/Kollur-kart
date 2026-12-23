@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { MapPin, Store } from 'lucide-react';
-import { normalizeLayoutConfig } from '../lib/economics';
+import { formatShopHours, isShopCurrentlyOpen, normalizeLayoutConfig } from '../lib/economics';
 import { pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import type { ComplexId, Language, LayoutConfig, Shop } from '../types/schema';
@@ -114,6 +114,8 @@ export function ComplexMapPage({
             {filteredListShops.map((shop) => {
               const selected = selectedShopId === shop.id;
               const isUserComplex = shop.complex_id === selectedComplex;
+              const openNow = isShopCurrentlyOpen(shop);
+              const hours = formatShopHours(shop);
               return (
                 <button
                   key={shop.id}
@@ -147,7 +149,7 @@ export function ComplexMapPage({
                           color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
                         }}
                       >
-                        Complex {shop.complex_id} · {shop.category}
+                        Complex {shop.complex_id} · {hours || shop.category}
                       </p>
                     </div>
                   </div>
@@ -156,12 +158,12 @@ export function ComplexMapPage({
                     style={{
                       color: selected
                         ? 'var(--kk-primary-contrast)'
-                        : shop.is_open
+                        : openNow
                           ? 'var(--kk-status-green)'
                           : 'var(--kk-ink-subtle)',
                     }}
                   >
-                    {shop.is_open ? 'Open' : dict.shopClosed}
+                    {openNow ? 'Open' : dict.shopClosed}
                   </span>
                 </button>
               );
@@ -218,6 +220,8 @@ export function ComplexMapPage({
                 <div className="space-y-2.5">
                   {zoneShops.map((shop) => {
                     const selected = selectedShopId === shop.id;
+                    const openNow = isShopCurrentlyOpen(shop);
+                    const hours = formatShopHours(shop);
                     return (
                       <button
                         key={shop.id}
@@ -243,12 +247,12 @@ export function ComplexMapPage({
                             style={{
                               color: selected
                                 ? 'var(--kk-primary-contrast)'
-                                : shop.is_open
+                                : openNow
                                   ? 'var(--kk-status-green)'
                                   : 'var(--kk-ink-subtle)',
                             }}
                           >
-                            {shop.is_open ? 'Open' : dict.shopClosed}
+                            {openNow ? 'Open' : dict.shopClosed}
                           </span>
                         </div>
                         <span
@@ -257,7 +261,8 @@ export function ComplexMapPage({
                             color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
                           }}
                         >
-                          {shop.category} · {selected ? 'Showing this shop' : 'Tap to shop here'}
+                          {hours ? `${hours} · ` : `${shop.category} · `}
+                          {selected ? 'Showing this shop' : 'Tap to shop here'}
                         </span>
                       </button>
                     );

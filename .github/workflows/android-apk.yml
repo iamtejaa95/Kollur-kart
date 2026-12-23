@@ -156,7 +156,7 @@ jobs:
             cat <<'BGXML' > "$RES_DIR/values/ic_launcher_background.xml"
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="ic_launcher_background">#F5EFE6</color>
+              <color name="ic_launcher_background">#F3F5F4</color>
           </resources>
           BGXML
             if [ -f "$MONO_SRC" ]; then
@@ -177,6 +177,7 @@ jobs:
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.ACCESS_FINE_LOCATION",
               "android.permission.ACCESS_COARSE_LOCATION",
+              "android.permission.CAMERA",
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
               "android.permission.POST_NOTIFICATIONS",
@@ -187,16 +188,16 @@ jobs:
                 xml = xml.replace("</manifest>", `    <uses-permission android:name="${p}" />\n</manifest>`);
               }
             }
+            if (!xml.includes("android.hardware.camera")) {
+              xml = xml.replace(
+                "</manifest>",
+                "    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n</manifest>"
+              );
+            }
             if (!xml.includes("default_notification_channel_id")) {
               xml = xml.replace(
                 "</application>",
                 "        <meta-data android:name=\"com.google.firebase.messaging.default_notification_channel_id\" android:value=\"kollur_kart_orders\" />\n        <meta-data android:name=\"com.google.firebase.messaging.default_notification_icon\" android:resource=\"@drawable/ic_stat_kollur\" />\n    </application>"
-              );
-            }
-            if (!xml.includes("UpiPaymentNotificationService")) {
-              xml = xml.replace(
-                "</application>",
-                "        <service\n            android:name=\"com.kollur.kart.UpiPaymentNotificationService\"\n            android:label=\"Kollur Kart UPI Confirm\"\n            android:permission=\"android.permission.BIND_NOTIFICATION_LISTENER_SERVICE\"\n            android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.service.notification.NotificationListenerService\" />\n            </intent-filter>\n        </service>\n    </application>"
               );
             }
             if (!xml.includes("<queries>")) {
@@ -222,164 +223,6 @@ jobs:
           JAVA_PKG_DIR="android/app/src/main/java/com/kollur/kart"
           mkdir -p "$JAVA_PKG_DIR"
 
-          cat <<'JAVA' > "$JAVA_PKG_DIR/UpiPaymentNotificationService.java"
-          package com.kollur.kart;
-
-          import android.app.Notification;
-          import android.content.Intent;
-          import android.os.Bundle;
-          import android.service.notification.NotificationListenerService;
-          import android.service.notification.StatusBarNotification;
-          import java.util.Arrays;
-          import java.util.HashSet;
-          import java.util.Set;
-
-          public class UpiPaymentNotificationService extends NotificationListenerService {
-              public static final String ACTION_UPI_ALERT = "com.kollur.kart.UPI_PAYMENT_ALERT";
-
-              private static final Set<String> UPI_PACKAGES = new HashSet<>(Arrays.asList(
-                  "com.google.android.apps.nbu.paisa.user",
-                  "com.google.android.apps.nbu.paisa.merchant",
-                  "com.phonepe.app",
-                  "com.phonepe.app.business",
-                  "net.one97.paytm",
-                  "com.paytm.business",
-                  "com.fampay.in",
-                  "in.org.npci.upiapp"
-              ));
-
-              @Override
-              public void onNotificationPosted(StatusBarNotification sbn) {
-                  if (sbn == null) return;
-                  String pkg = sbn.getPackageName();
-                  if (pkg == null || !UPI_PACKAGES.contains(pkg)) return;
-
-                  Notification notification = sbn.getNotification();
-                  if (notification == null || notification.extras == null) return;
-
-                  Bundle extras = notification.extras;
-                  CharSequence titleCs = extras.getCharSequence(Notification.EXTRA_TITLE);
-                  CharSequence textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-                  if (textCs == null || textCs.length() == 0) {
-                      textCs = extras.getCharSequence(Notification.EXTRA_TEXT);
-                  }
-
-                  String title = titleCs != null ? titleCs.toString() : "";
-                  String text = textCs != null ? textCs.toString() : "";
-                  if (title.isEmpty() && text.isEmpty()) return;
-
-                  // Ephemeral in-memory broadcast only — zero disk, SharedPreferences, or log storage.
-                  Intent intent = new Intent(ACTION_UPI_ALERT);
-                  intent.setPackage(getPackageName());
-                  intent.putExtra("title", title);
-                  intent.putExtra("text", text);
-                  intent.putExtra("packageName", pkg);
-                  sendBroadcast(intent);
-              }
-          }
-          JAVA
-
-          cat <<'JAVA' > "$JAVA_PKG_DIR/KollurUpiListenerPlugin.java"
-          package com.kollur.kart;
-
-          import android.content.BroadcastReceiver;
-          import android.content.ComponentName;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.IntentFilter;
-          import android.provider.Settings;
-          import android.text.TextUtils;
-          import androidx.core.content.ContextCompat;
-          import com.getcapacitor.JSObject;
-          import com.getcapacitor.Plugin;
-          import com.getcapacitor.PluginCall;
-          import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.CapacitorPlugin;
-
-          @CapacitorPlugin(name = "KollurUpiListener")
-          public class KollurUpiListenerPlugin extends Plugin {
-              private BroadcastReceiver upiReceiver;
-
-              @Override
-              public void load() {
-                  upiReceiver = new BroadcastReceiver() {
-                      @Override
-                      public void onReceive(Context context, Intent intent) {
-                          if (intent == null) return;
-                          JSObject payload = new JSObject();
-                          String title = intent.getStringExtra("title");
-                          String text = intent.getStringExtra("text");
-                          String pkg = intent.getStringExtra("packageName");
-                          payload.put("title", title != null ? title : "");
-                          payload.put("text", text != null ? text : "");
-                          payload.put("packageName", pkg != null ? pkg : "");
-                          notifyListeners("upiPaymentReceived", payload);
-                      }
-                  };
-                  IntentFilter filter = new IntentFilter(UpiPaymentNotificationService.ACTION_UPI_ALERT);
-                  ContextCompat.registerReceiver(
-                      getContext(),
-                      upiReceiver,
-                      filter,
-                      ContextCompat.RECEIVER_NOT_EXPORTED
-                  );
-              }
-
-              @Override
-              protected void handleOnDestroy() {
-                  if (upiReceiver != null) {
-                      try {
-                          getContext().unregisterReceiver(upiReceiver);
-                      } catch (IllegalArgumentException ignored) {
-                          // Already unregistered
-                      }
-                      upiReceiver = null;
-                  }
-                  super.handleOnDestroy();
-              }
-
-              @PluginMethod
-              public void checkAccess(PluginCall call) {
-                  JSObject res = new JSObject();
-                  res.put("granted", isNotificationServiceEnabled());
-                  call.resolve(res);
-              }
-
-              @PluginMethod
-              public void openSettings(PluginCall call) {
-                  try {
-                      Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      getContext().startActivity(intent);
-                      JSObject res = new JSObject();
-                      res.put("opened", true);
-                      call.resolve(res);
-                  } catch (Exception e) {
-                      JSObject res = new JSObject();
-                      res.put("opened", false);
-                      call.resolve(res);
-                  }
-              }
-
-              private boolean isNotificationServiceEnabled() {
-                  String pkgName = getContext().getPackageName();
-                  String flat = Settings.Secure.getString(
-                      getContext().getContentResolver(),
-                      "enabled_notification_listeners"
-                  );
-                  if (TextUtils.isEmpty(flat)) return false;
-                  String[] names = flat.split(":");
-                  for (String name : names) {
-                      ComponentName cn = ComponentName.unflattenFromString(name);
-                      if (cn != null && TextUtils.equals(pkgName, cn.getPackageName())) {
-                          return true;
-                      }
-                  }
-                  return false;
-              }
-          }
-          JAVA
-
           MAIN_ACT="$JAVA_PKG_DIR/MainActivity.java"
           cat <<'JAVA' > "$MAIN_ACT"
           package com.kollur.kart;
@@ -393,26 +236,43 @@ jobs:
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
-          import androidx.core.app.ActivityCompat;
-          import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
           import java.util.ArrayList;
           import java.util.List;
 
           public class MainActivity extends BridgeActivity {
-              private static final int REQ_APP_PERMISSIONS = 1001;
               public static final String ORDER_CHANNEL_ID = "kollur_kart_orders";
+              private static final int STARTUP_PERMISSION_REQ = 1001;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
-                  registerPlugin(KollurUpiListenerPlugin.class);
                   super.onCreate(savedInstanceState);
                   createNotificationChannel();
-                  requestAppPermissions();
+                  requestEssentialStartupPermissions();
+              }
+
+              private void requestEssentialStartupPermissions() {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+                  List<String> missing = new ArrayList<>();
+                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                      missing.add(Manifest.permission.CAMERA);
+                  }
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      missing.add(Manifest.permission.RECORD_AUDIO);
+                  }
+                  if (Build.VERSION.SDK_INT >= 33
+                          && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                      missing.add(Manifest.permission.POST_NOTIFICATIONS);
+                  }
+                  if (!missing.isEmpty()) {
+                      requestPermissions(missing.toArray(new String[0]), STARTUP_PERMISSION_REQ);
+                  }
               }
 
               private void createNotificationChannel() {
@@ -483,6 +343,18 @@ jobs:
                       settings.setDomStorageEnabled(true);
                       settings.setDatabaseEnabled(true);
                       settings.setMediaPlaybackRequiresUserGesture(false);
+                      webView.setWebChromeClient(new WebChromeClient() {
+                          @Override
+                          public void onPermissionRequest(final PermissionRequest request) {
+                              runOnUiThread(() -> {
+                                  try {
+                                      request.grant(request.getResources());
+                                  } catch (Exception ignored) {
+                                      request.deny();
+                                  }
+                              });
+                          }
+                      });
                       getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                           @Override
                           public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -494,34 +366,21 @@ jobs:
                       });
                   }
               }
-
-              private void requestAppPermissions() {
-                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-                      return;
-                  }
-                  List<String> needed = new ArrayList<>();
-                  String[] perms = new String[] {
-                      Manifest.permission.ACCESS_FINE_LOCATION,
-                      Manifest.permission.ACCESS_COARSE_LOCATION,
-                      Manifest.permission.RECORD_AUDIO
-                  };
-                  for (String perm : perms) {
-                      if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
-                          needed.add(perm);
-                      }
-                  }
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                              != PackageManager.PERMISSION_GRANTED) {
-                          needed.add(Manifest.permission.POST_NOTIFICATIONS);
-                      }
-                  }
-                  if (!needed.isEmpty()) {
-                      ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_APP_PERMISSIONS);
-                  }
-              }
           }
           JAVA
+
+          # Target Android 15 (API 35) while supporting Android 7.0 (API 24) through latest Android
+          node -e '
+            const fs = require("fs");
+            const varsPath = "android/variables.gradle";
+            if (fs.existsSync(varsPath)) {
+              let g = fs.readFileSync(varsPath, "utf8");
+              g = g.replace(/minSdkVersion\s*=\s*\d+/g, "minSdkVersion = 24");
+              g = g.replace(/compileSdkVersion\s*=\s*\d+/g, "compileSdkVersion = 35");
+              g = g.replace(/targetSdkVersion\s*=\s*\d+/g, "targetSdkVersion = 35");
+              fs.writeFileSync(varsPath, g);
+            }
+          '
 
           cd android
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -570,6 +429,9 @@ jobs:
           echo "Found release apk to align: $RELEASE_SOURCE"
           "$ZIPALIGN" -f -p 4 "$RELEASE_SOURCE" app-aligned.apk
           "$APKSIGNER" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --ks release-keystore.jks \
             --ks-pass "pass:$KS_PASS" \
             --ks-key-alias "$KS_ALIAS" \

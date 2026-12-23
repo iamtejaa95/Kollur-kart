@@ -260,7 +260,7 @@ export function AddressSheet({
                   setInside(e.target.checked);
                   if (error) setError(null);
                 }}
-                className="w-4 h-4 rounded shrink-0 accent-[#1E6B47] cursor-pointer"
+                className="w-4 h-4 rounded shrink-0 accent-[#0F6240] cursor-pointer"
               />
               <span>Confirm this is inside Kollur Double Bedroom (2BHK)</span>
             </label>

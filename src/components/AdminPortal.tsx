@@ -4,7 +4,7 @@ import {
   ArrowUp,
   Ban,
   BarChart3,
-  Bell,
+  Clock,
   Download,
   Eye,
   EyeOff,
@@ -33,22 +33,21 @@ import {
   adminUpdateConfig,
   deleteMilkSubscription,
   patchShopProduct,
-  submitEphemeralUpiNotification,
   updateMilkSubscription,
 } from '../lib/api';
-import { APP_VERSION, DEFAULT_LAYOUT_CONFIG, isMilkProduct, normalizeLayoutConfig } from '../lib/economics';
+import {
+  APP_VERSION,
+  DEFAULT_LAYOUT_CONFIG,
+  formatShopHours,
+  isMilkProduct,
+  isShopCurrentlyOpen,
+  normalizeCategories,
+  normalizeLayoutConfig,
+  slugifyCategoryId,
+} from '../lib/economics';
 import { playClickTick, playSuccessChime } from '../lib/audio';
 import type { ExportFormat } from '../lib/export';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
-import {
-  getNotificationPermission,
-  requestPushPermission,
-  showSystemPushNotification,
-} from '../lib/notifications';
-import {
-  checkUpiNotificationAccess,
-  openUpiNotificationSettings,
-} from '../lib/permissions';
 import {
   clampAdvancePct,
   getEffectiveMonthlySubPrice,
@@ -105,15 +104,12 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const [shopPhone, setShopPhone] = useState('+919848055667');
   const [shopUpiIdInput, setShopUpiIdInput] = useState('');
   const [shopUpiNameInput, setShopUpiNameInput] = useState('');
+  const [shopOpenTimeInput, setShopOpenTimeInput] = useState('07:00');
+  const [shopCloseTimeInput, setShopCloseTimeInput] = useState('22:00');
   const [shopUpiDrafts, setShopUpiDrafts] = useState<Record<string, { upi_id: string; upi_name: string }>>({});
-  const [upiListenerState, setUpiListenerState] = useState<{ supported: boolean; granted: boolean }>({
-    supported: false,
-    granted: false,
-  });
-
-  useEffect(() => {
-    void checkUpiNotificationAccess().then(setUpiListenerState);
-  }, []);
+  const [shopHoursDrafts, setShopHoursDrafts] = useState<Record<string, { open_time: string; close_time: string }>>({});
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
 
   const [staffPhone, setStaffPhone] = useState('');
   const [staffRole, setStaffRole] = useState<StaffAllowlistEntry['role']>('shop');
@@ -251,12 +247,53 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
           owner_phone: shopPhone,
           ...(shopUpiIdInput.trim() ? { upi_id: shopUpiIdInput.trim() } : {}),
           ...(shopUpiNameInput.trim() ? { upi_name: shopUpiNameInput.trim() } : {}),
+          ...(shopOpenTimeInput.trim() ? { open_time: shopOpenTimeInput.trim() } : {}),
+          ...(shopCloseTimeInput.trim() ? { close_time: shopCloseTimeInput.trim() } : {}),
         }),
       'Shop added and approved.'
     ).then(() => {
       setShopName('');
       setShopUpiIdInput('');
       setShopUpiNameInput('');
+    });
+  };
+
+  const categories = normalizeCategories(state.config.categories);
+
+  const handleAddCategory = (e: FormEvent) => {
+    e.preventDefault();
+    const label = newCategoryLabel.trim();
+    if (!label) return;
+    const id = slugifyCategoryId(label);
+    if (!id) {
+      setNotice('Please enter a valid category name.');
+      return;
+    }
+    if (categories.some((c) => c.id === id)) {
+      setNotice(`Category "${label}" already exists.`);
+      return;
+    }
+    const next = [...categories, { id, label }];
+    void exec(
+      () => adminUpdateConfig({ categories: next }),
+      `Added category "${label}".`
+    ).then(() => {
+      setNewCategoryLabel('');
+    });
+  };
+
+  const handleDeleteCategory = (catId: string, catLabel: string) => {
+    if (categories.length <= 1) {
+      setNotice('At least one category must remain.');
+      setConfirmDeleteCatId(null);
+      return;
+    }
+    const next = categories.filter((c) => c.id !== catId);
+    void exec(
+      () => adminUpdateConfig({ categories: next }),
+      `Removed category "${catLabel}".`
+    ).then(() => {
+      setConfirmDeleteCatId(null);
     });
   };
 
@@ -407,7 +444,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               }}
             >
               <Trash2 size={14} />
-              <span>Clear Test Orders</span>
+              <span>Clear All Orders</span>
             </button>
           ) : (
             <div className="inline-flex items-center gap-1.5">
@@ -415,7 +452,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                 type="button"
                 onClick={() => {
                   setConfirmClear(false);
-                  void exec(() => adminClearDemoData(), 'All test orders and ledger entries cleared.');
+                  void exec(() => adminClearDemoData(), 'All orders and ledger entries cleared.');
                 }}
                 className="px-3 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
                 style={{ backgroundColor: 'var(--kk-status-red)', color: 'var(--kk-primary-contrast)' }}
@@ -928,101 +965,6 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             >
               Save App Settings
             </button>
-            <button
-              type="button"
-              onClick={async () => {
-                playClickTick();
-                const perm =
-                  getNotificationPermission() === 'granted'
-                    ? 'granted'
-                    : await requestPushPermission();
-                if (perm !== 'granted') {
-                  setNotice('Notifications are blocked or unavailable in this browser/device.');
-                  return;
-                }
-                const sent = await showSystemPushNotification({
-                  title: 'Kollur Kart Push Test',
-                  body: 'Live order push notifications are active on this device.',
-                  tag: 'kk-admin-test',
-                });
-                setNotice(sent ? 'Test push notification sent!' : 'Push permission active.');
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{
-                backgroundColor: 'var(--kk-primary-soft)',
-                color: 'var(--kk-primary)',
-                border: '1px solid var(--kk-border)',
-              }}
-            >
-              <Bell size={14} aria-hidden="true" />
-              <span>Test Push Notification</span>
-            </button>
-          </div>
-
-          {/* OpenWA WhatsApp OTP & Ephemeral UPI Auto-Confirm Card */}
-          <div
-            className="p-4 rounded-2xl space-y-2.5 text-xs"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-bold text-sm" style={{ color: 'var(--kk-ink)' }}>
-                OpenWA WhatsApp OTP &amp; UPI Notification Auto-Confirm
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                {upiListenerState.supported && (
-                  <button
-                    type="button"
-                    onClick={() => void openUpiNotificationSettings()}
-                    className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: upiListenerState.granted ? 'var(--kk-status-green-soft)' : 'var(--kk-accent)',
-                      color: upiListenerState.granted ? 'var(--kk-status-green)' : '#FFFFFF',
-                    }}
-                  >
-                    {upiListenerState.granted ? 'Payment Listener Granted ✓' : 'Enable Notification Reader'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const pendingUpi = state.orders.find(
-                      (o) =>
-                        isUpiDoorMode(o.door_pay_mode) &&
-                        o.payment_status !== 'paid' &&
-                        !['cancelled', 'rejected', 'auto_rejected'].includes(o.status)
-                    );
-                    if (!pendingUpi) {
-                      setNotice('Place a Pay via UPI order first to test ephemeral auto-confirm.');
-                      return;
-                    }
-                    const res = await submitEphemeralUpiNotification({
-                      title: 'PhonePe',
-                      text: `Received ₹${pendingUpi.total_inr} from Resident for ${pendingUpi.order_code}`,
-                      package_name: 'com.phonepe.app',
-                    });
-                    if (res.matched) {
-                      playSuccessChime();
-                      await onRefresh();
-                      setNotice(`Verified ephemeral UPI alert for ${res.order_code} (₹${res.amount_inr}). Zero notifications stored.`);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--kk-primary-soft)',
-                    color: 'var(--kk-primary)',
-                    border: '1px solid var(--kk-primary)',
-                  }}
-                >
-                  Test Ephemeral UPI Confirm
-                </button>
-              </div>
-            </div>
-            <p style={{ color: 'var(--kk-ink-muted)' }}>
-              WhatsApp OTP uses <code className="font-mono">OPENWA_BASE_URL</code>,{' '}
-              <code className="font-mono">OPENWA_SESSION_ID</code> &amp;{' '}
-              <code className="font-mono">OPENWA_API_KEY</code> on the server. Incoming GPay/PhonePe/Paytm/FamPay alerts post to{' '}
-              <code className="font-mono">/api/payments/upi-webhook</code> (<code className="font-mono">UPI_WEBHOOK_SECRET</code>) and confirm matching orders strictly in memory without saving notifications.
-            </p>
           </div>
         </section>
       )}
@@ -1840,9 +1782,97 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       {/* Shops Management */}
       {adminTab === 'shops' && (
       <>
+      {/* Manage Product Categories */}
+      <section
+        className="p-4 sm:p-5 rounded-2xl space-y-3"
+        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Product Categories
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+              Add or remove categories shown to customers and shopkeepers.
+            </p>
+          </div>
+          <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+            {categories.length} active
+          </span>
+        </div>
+
+        <form onSubmit={handleAddCategory} className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={newCategoryLabel}
+            onChange={(e) => setNewCategoryLabel(e.target.value)}
+            placeholder="New category (e.g. Fruits, Bakery, Pooja)"
+            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs sm:text-sm"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>Add Category</span>
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          {categories.map((cat) => {
+            const confirming = confirmDeleteCatId === cat.id;
+            return (
+              <div
+                key={cat.id}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--kk-canvas)',
+                  border: `1px solid ${confirming ? 'var(--kk-status-red)' : 'var(--kk-border)'}`,
+                  color: 'var(--kk-ink)',
+                }}
+              >
+                <span>{cat.label}</span>
+                {confirming ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCategory(cat.id, cat.label)}
+                      className="font-bold cursor-pointer"
+                      style={{ color: 'var(--kk-status-red)' }}
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteCatId(null)}
+                      className="cursor-pointer"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Delete category ${cat.label}`}
+                    onClick={() => setConfirmDeleteCatId(cat.id)}
+                    className="p-0.5 cursor-pointer rounded"
+                    style={{ color: 'var(--kk-ink-subtle)' }}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="space-y-3">
         <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-          Shops & SLA Miss Monitoring
+          Shops, Hours &amp; SLA Miss Monitoring
         </h2>
         <form
           onSubmit={handleAddShop}
@@ -1885,23 +1915,45 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             className="px-3 py-2 rounded-xl text-xs font-mono"
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
           />
-          <div className="flex gap-2">
+          <input
+            type="text"
+            value={shopUpiNameInput}
+            onChange={(e) => setShopUpiNameInput(e.target.value)}
+            placeholder="Payee Name"
+            className="px-3 py-2 rounded-xl text-xs"
+            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+          />
+          <div className="sm:col-span-2">
+            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+              Opening Time
+            </label>
             <input
-              type="text"
-              value={shopUpiNameInput}
-              onChange={(e) => setShopUpiNameInput(e.target.value)}
-              placeholder="Payee Name"
-              className="flex-1 min-w-[90px] px-3 py-2 rounded-xl text-xs"
+              type="time"
+              value={shopOpenTimeInput}
+              onChange={(e) => setShopOpenTimeInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-xs"
               style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
             />
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
-              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-            >
-              <Plus size={14} /> Add
-            </button>
           </div>
+          <div className="sm:col-span-2">
+            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+              Closing Time
+            </label>
+            <input
+              type="time"
+              value={shopCloseTimeInput}
+              onChange={(e) => setShopCloseTimeInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+          <button
+            type="submit"
+            className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer h-[36px]"
+            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+          >
+            <Plus size={14} /> Add Shop
+          </button>
         </form>
 
         <div
@@ -1913,6 +1965,12 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               upi_id: resolveShopUpiId(shop),
               upi_name: resolveShopUpiName(shop),
             };
+            const hoursDraft = shopHoursDrafts[shop.id] ?? {
+              open_time: shop.open_time || '',
+              close_time: shop.close_time || '',
+            };
+            const openNow = isShopCurrentlyOpen(shop);
+            const hoursLabel = formatShopHours(shop);
             return (
               <div
                 key={shop.id}
@@ -1921,11 +1979,18 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                      {pickText(shop.name_i18n, lang)}
+                    <p className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
+                      <span>{pickText(shop.name_i18n, lang)}</span>
+                      <span
+                        className="text-[11px] font-medium"
+                        style={{ color: openNow ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
+                      >
+                        {openNow ? 'Live Open' : 'Currently Closed'}
+                      </span>
                     </p>
                     <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
                       Complex {shop.complex_id} · SLA misses: {shop.sla_miss_count} · Owner {shop.owner_phone}
+                      {hoursLabel ? ` · ${hoursLabel}` : ''}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -2057,6 +2122,105 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   >
                     Save UPI
                   </button>
+                </div>
+
+                {/* Shop Auto Opening & Closing Hours */}
+                <div
+                  className="p-2.5 rounded-xl flex flex-wrap items-end gap-2"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold pb-1.5 pe-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                    <Clock size={13} aria-hidden="true" style={{ color: 'var(--kk-primary)' }} />
+                    <span>Auto Hours</span>
+                  </div>
+                  <div className="flex-1 min-w-[120px]">
+                    <label
+                      htmlFor={`admin-open-${shop.id}`}
+                      className="block text-[10px] font-semibold mb-0.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Opens At
+                    </label>
+                    <input
+                      id={`admin-open-${shop.id}`}
+                      type="time"
+                      value={hoursDraft.open_time}
+                      onChange={(e) =>
+                        setShopHoursDrafts((prev) => ({
+                          ...prev,
+                          [shop.id]: { ...hoursDraft, open_time: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                      style={{
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-[120px]">
+                    <label
+                      htmlFor={`admin-close-${shop.id}`}
+                      className="block text-[10px] font-semibold mb-0.5"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Closes At
+                    </label>
+                    <input
+                      id={`admin-close-${shop.id}`}
+                      type="time"
+                      value={hoursDraft.close_time}
+                      onChange={(e) =>
+                        setShopHoursDrafts((prev) => ({
+                          ...prev,
+                          [shop.id]: { ...hoursDraft, close_time: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                      style={{
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void exec(
+                        () =>
+                          adminPatchShop(shop.id, {
+                            open_time: hoursDraft.open_time.trim(),
+                            close_time: hoursDraft.close_time.trim(),
+                          }),
+                        `Saved shop hours for ${pickText(shop.name_i18n, lang)}.`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
+                  >
+                    Save Hours
+                  </button>
+                  {(shop.open_time || shop.close_time) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopHoursDrafts((prev) => ({
+                          ...prev,
+                          [shop.id]: { open_time: '', close_time: '' },
+                        }));
+                        void exec(
+                          () => adminPatchShop(shop.id, { open_time: '', close_time: '' }),
+                          `Cleared scheduled hours for ${pickText(shop.name_i18n, lang)}.`
+                        );
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                      style={{ color: 'var(--kk-ink-muted)' }}
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
               </div>
             );

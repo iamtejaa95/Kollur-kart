@@ -14,15 +14,22 @@ import {
   X,
 } from 'lucide-react';
 import { IMAGES } from '../data/seed';
-import { normalizeLayoutConfig, smartSearchProducts } from '../lib/economics';
+import {
+  formatShopHours,
+  getCategoryLabel,
+  isShopCurrentlyOpen,
+  normalizeCategories,
+  normalizeLayoutConfig,
+  smartSearchProducts,
+} from '../lib/economics';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { ProductCard } from './ProductCard';
 import type {
   CartEntry,
+  CategoryItem,
   Language,
   LayoutConfig,
-  ProductCategory,
   Shop,
   ShopProduct,
 } from '../types/schema';
@@ -34,6 +41,7 @@ interface SearchPageProps {
   lang: Language;
   dict: Dictionary;
   layout?: LayoutConfig;
+  categories?: CategoryItem[];
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onInspect: (product: ShopProduct) => void;
@@ -51,14 +59,23 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
 }
 
-const CATEGORY_TILES: { id: Exclude<ProductCategory, 'all'>; image: string; accentHint: string }[] = [
-  { id: 'vegetables', image: IMAGES.vegetables, accentHint: 'Farm Fresh' },
-  { id: 'dairy', image: IMAGES.dairy, accentHint: 'Morning Pure' },
-  { id: 'staples', image: IMAGES.staples, accentHint: 'Daily Pantry' },
-  { id: 'spices', image: IMAGES.spices, accentHint: 'Aromatic' },
-  { id: 'breakfast', image: IMAGES.breakfast, accentHint: 'Hot & Easy' },
-  { id: 'combos', image: IMAGES.hero, accentHint: 'Best Value' },
-];
+const CATEGORY_IMAGE_MAP: Record<string, string> = {
+  vegetables: IMAGES.vegetables,
+  dairy: IMAGES.dairy,
+  staples: IMAGES.staples,
+  spices: IMAGES.spices,
+  breakfast: IMAGES.breakfast,
+  combos: IMAGES.hero,
+};
+
+const CATEGORY_HINT_MAP: Record<string, string> = {
+  vegetables: 'Farm Fresh',
+  dairy: 'Morning Pure',
+  staples: 'Daily Pantry',
+  spices: 'Aromatic',
+  breakfast: 'Hot & Easy',
+  combos: 'Best Value',
+};
 
 const TRENDING_TERMS: string[] = [
   'Milk',
@@ -164,16 +181,20 @@ export function SearchPage({
   lang,
   dict,
   layout,
+  categories,
   onAdd,
   onDecrement,
   onInspect,
   onSelectShopOnHome,
 }: SearchPageProps) {
   const effectiveLayout = useMemo(() => normalizeLayoutConfig(layout), [layout]);
-  const [query, setQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<Exclude<ProductCategory, 'all'> | null>(
-    null
+  const categoryItems = useMemo(() => normalizeCategories(categories), [categories]);
+  const activeLangOpt = useMemo(
+    () => LANGUAGE_OPTIONS.find((l) => l.code === lang) || LANGUAGE_OPTIONS[0],
+    [lang]
   );
+  const [query, setQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -198,7 +219,7 @@ export function SearchPage({
     () =>
       products.filter((p) => {
         const shop = shopFor(p.shop_id);
-        return p.in_stock && (shop ? shop.is_open : true);
+        return p.in_stock && (shop ? isShopCurrentlyOpen(shop) : true);
       }),
     [products, shops]
   );
@@ -298,7 +319,7 @@ export function SearchPage({
     setVoiceNotice(null);
   };
 
-  const openShopsCount = shops.filter((s) => s.is_open && s.is_approved).length;
+  const openShopsCount = shops.filter((s) => isShopCurrentlyOpen(s) && s.is_approved).length;
 
   return (
     <div className="kk-page-enter space-y-6">
@@ -397,7 +418,7 @@ export function SearchPage({
         {/* Listening / Voice Feedback */}
         {listening && (
           <p className="text-xs font-medium" style={{ color: 'var(--kk-primary)' }}>
-            {dict.voiceListening}
+            {dict.voiceListening} ({activeLangOpt.nativeName})
           </p>
         )}
         {voiceNotice && (
@@ -448,7 +469,7 @@ export function SearchPage({
               {query.trim()
                 ? `Results for "${query.trim()}"`
                 : selectedCategory
-                  ? dict.categories[selectedCategory]
+                  ? getCategoryLabel(selectedCategory, categoryItems, dict.categories)
                   : 'Results'}
             </h2>
             <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
@@ -621,44 +642,48 @@ export function SearchPage({
               Shop by Category
             </h2>
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
-              {CATEGORY_TILES.map((tile) => (
-                <button
-                  key={tile.id}
-                  type="button"
-                  onClick={() => {
-                    playClickTick();
-                    setQuery('');
-                    setSelectedCategory(tile.id);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="group relative aspect-[4/4.3] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
-                  style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
-                    border: '1px solid var(--kk-border)',
-                  }}
-                >
-                  <img
-                    src={tile.image}
-                    alt={dict.categories[tile.id]}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="absolute inset-0"
-                    style={{
-                      background:
-                        'linear-gradient(180deg, rgba(22, 18, 14, 0.05) 30%, rgba(22, 18, 14, 0.76) 100%)',
+              {categoryItems.map((tile) => {
+                const label = getCategoryLabel(tile.id, categoryItems, dict.categories);
+                const img = CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
+                return (
+                  <button
+                    key={tile.id}
+                    type="button"
+                    onClick={() => {
+                      playClickTick();
+                      setQuery('');
+                      setSelectedCategory(tile.id);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                  />
-                  <div className="absolute inset-x-2 bottom-2 text-start">
-                    <p className="text-xs font-bold leading-tight truncate" style={{ color: '#F5EFE6' }}>
-                      {dict.categories[tile.id]}
-                    </p>
-                  </div>
-                </button>
-              ))}
+                    className="group relative aspect-[4/4.3] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
+                    style={{
+                      backgroundColor: 'var(--kk-surface-muted)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <img
+                      src={img}
+                      alt={label}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 30%, rgba(17, 24, 22, 0.78) 100%)',
+                      }}
+                    />
+                    <div className="absolute inset-x-2 bottom-2 text-start">
+                      <p className="text-xs font-bold leading-tight truncate" style={{ color: '#FFFFFF' }}>
+                        {label}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </section>
 
@@ -806,50 +831,55 @@ export function SearchPage({
             </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
-              {CATEGORY_TILES.map((tile) => (
-                <button
-                  key={tile.id}
-                  type="button"
-                  onClick={() => {
-                    playClickTick();
-                    setQuery('');
-                    setSelectedCategory(tile.id);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="group relative aspect-[4/4.3] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
-                  style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
-                    border: '1px solid var(--kk-border)',
-                  }}
-                >
-                  <img
-                    src={tile.image}
-                    alt={dict.categories[tile.id]}
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="absolute inset-0"
-                    style={{
-                      background:
-                        'linear-gradient(180deg, rgba(22, 18, 14, 0.05) 30%, rgba(22, 18, 14, 0.76) 100%)',
+              {categoryItems.map((tile) => {
+                const label = getCategoryLabel(tile.id, categoryItems, dict.categories);
+                const img = CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
+                const hint = CATEGORY_HINT_MAP[tile.id] || 'Explore';
+                return (
+                  <button
+                    key={tile.id}
+                    type="button"
+                    onClick={() => {
+                      playClickTick();
+                      setQuery('');
+                      setSelectedCategory(tile.id);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                  />
-                  <div className="absolute inset-x-2 bottom-2 text-start">
-                    <p
-                      className="text-xs font-bold leading-tight truncate"
-                      style={{ color: '#F5EFE6' }}
-                    >
-                      {dict.categories[tile.id]}
-                    </p>
-                    <p className="text-[10px] leading-tight truncate opacity-85" style={{ color: '#E6D5C1' }}>
-                      {tile.accentHint}
-                    </p>
-                  </div>
-                </button>
-              ))}
+                    className="group relative aspect-[4/4.3] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
+                    style={{
+                      backgroundColor: 'var(--kk-surface-muted)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <img
+                      src={img}
+                      alt={label}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 30%, rgba(17, 24, 22, 0.78) 100%)',
+                      }}
+                    />
+                    <div className="absolute inset-x-2 bottom-2 text-start">
+                      <p
+                        className="text-xs font-bold leading-tight truncate"
+                        style={{ color: '#FFFFFF' }}
+                      >
+                        {label}
+                      </p>
+                      <p className="text-[10px] leading-tight truncate" style={{ color: 'rgba(255,255,255,0.86)' }}>
+                        {hint}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </section>
 
@@ -1165,40 +1195,43 @@ export function SearchPage({
             </h2>
             <div className="flex gap-2.5 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pb-1">
               {shops
-                .filter((s) => s.is_open && s.is_approved)
-                .map((shop) => (
-                  <button
-                    key={shop.id}
-                    type="button"
-                    onClick={() => {
-                      playClickTick();
-                      onSelectShopOnHome(shop.id);
-                    }}
-                    className="shrink-0 p-3 rounded-2xl text-start flex items-center gap-2.5 cursor-pointer kk-morph-card"
-                    style={{
-                      backgroundColor: 'var(--kk-surface)',
-                      border: '1px solid var(--kk-border)',
-                    }}
-                  >
-                    <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                .filter((s) => isShopCurrentlyOpen(s) && s.is_approved)
+                .map((shop) => {
+                  const hours = formatShopHours(shop);
+                  return (
+                    <button
+                      key={shop.id}
+                      type="button"
+                      onClick={() => {
+                        playClickTick();
+                        onSelectShopOnHome(shop.id);
+                      }}
+                      className="shrink-0 p-3 rounded-2xl text-start flex items-center gap-2.5 cursor-pointer kk-morph-card"
                       style={{
-                        backgroundColor: 'var(--kk-primary-soft)',
-                        color: 'var(--kk-primary)',
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
                       }}
                     >
-                      <Store size={17} aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                        {pickText(shop.name_i18n, lang)}
-                      </p>
-                      <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        Complex {shop.complex_id} · {shop.category}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                      <div
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                        }}
+                      >
+                        <Store size={17} aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                          {pickText(shop.name_i18n, lang)}
+                        </p>
+                        <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
+                          C{shop.complex_id} · {hours || shop.category}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
             </div>
           </section>
         </div>

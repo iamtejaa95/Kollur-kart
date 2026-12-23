@@ -10,14 +10,20 @@ import {
   calculateEnhancedBill,
   compareSemver,
   formatCountdown,
+  formatShopHours,
   generateDeliveryPin,
   getBookedNoteOptions,
   getSlaRemainingSeconds,
   isMilkProduct,
   isRestrictedItemQuery,
+  isShopCurrentlyOpen,
+  isShopWithinHours,
+  isValidTimeHHMM,
   maskPhoneNumber,
+  normalizeCategories,
   normalizeLayoutConfig,
   recalculateOrderTotalAfterOOS,
+  slugifyCategoryId,
   smartSearchProducts,
   validateCoupon,
   validateKolluruAddress,
@@ -301,4 +307,47 @@ test('calculateEnhancedBill applies rain surge, coupon discount, and free delive
   assert.equal(bill2.discountInr, 20);
   assert.equal(bill2.totalInr, 300);
 });
+
+test('normalizeCategories and slugifyCategoryId deduplicate and fall back to defaults', () => {
+  assert.equal(slugifyCategoryId('Fresh Fruits & Juices!'), 'fresh-fruits-juices');
+  const defaults = normalizeCategories([]);
+  assert.ok(defaults.some((c) => c.id === 'vegetables'));
+  const custom = normalizeCategories([
+    { id: '', label: 'Bakery & Bread' },
+    { id: 'bakery-bread', label: 'Duplicate' },
+    { id: 'all', label: 'Reserved' },
+    { id: 'fruits', label: 'Fruits' },
+  ]);
+  assert.deepEqual(
+    custom.map((c) => c.id),
+    ['bakery-bread', 'fruits']
+  );
+});
+
+test('shop hours helpers handle normal daytime, overnight, unset, and manual close overrides', () => {
+  assert.equal(isValidTimeHHMM('07:30'), true);
+  assert.equal(isValidTimeHHMM('24:00'), false);
+  assert.equal(formatShopHours({ open_time: '07:00', close_time: '21:30' }), '7 AM – 9:30 PM');
+
+  const morning = new Date(2026, 11, 23, 8, 15);
+  const night = new Date(2026, 11, 23, 22, 30);
+  const late = new Date(2026, 11, 23, 1, 30);
+
+  assert.equal(isShopWithinHours({}, night), true);
+  assert.equal(isShopWithinHours({ open_time: '07:00', close_time: '21:30' }, morning), true);
+  assert.equal(isShopWithinHours({ open_time: '07:00', close_time: '21:30' }, night), false);
+  assert.equal(isShopWithinHours({ open_time: '20:00', close_time: '02:00' }, night), true);
+  assert.equal(isShopWithinHours({ open_time: '20:00', close_time: '02:00' }, late), true);
+  assert.equal(isShopWithinHours({ open_time: '20:00', close_time: '02:00' }, morning), false);
+
+  assert.equal(
+    isShopCurrentlyOpen({ is_open: false, is_approved: true, open_time: '07:00', close_time: '21:30' }, morning),
+    false
+  );
+  assert.equal(
+    isShopCurrentlyOpen({ is_open: true, is_approved: true, open_time: '07:00', close_time: '21:30' }, night),
+    false
+  );
+});
+
 

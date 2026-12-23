@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, BellRing, Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
+import { Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
   confirmOrderUpiPayment,
@@ -15,26 +15,17 @@ import {
   rateOrder,
   saveMyProfile,
   setAuthToken,
-  submitEphemeralUpiNotification,
   updateMilkSubscription,
+  uploadOrderPaymentProof,
 } from './lib/api';
 import { APP_VERSION, KOLLURU_BLOCKS, compareSemver } from './lib/economics';
 import { DICTIONARY, isRtlLanguage } from './lib/i18n';
 import { playClickTick, playSuccessChime } from './lib/audio';
 import {
   diffOrderPushAlerts,
-  getNotificationPermission,
-  isPushEnabledPref,
   registerNotificationServiceWorker,
-  requestPushPermission,
-  setPushEnabledPref,
   showSystemPushNotification,
 } from './lib/notifications';
-import {
-  isNativeCapacitorApp,
-  requestAllMobilePermissions,
-  subscribeUpiNotificationAlerts,
-} from './lib/permissions';
 import { AddressSheet } from './components/AddressSheet';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthSheet } from './components/AuthSheet';
@@ -227,6 +218,7 @@ export default function App() {
     return [];
   });
 
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [state, setState] = useState<AppStatePayload>(() => createSeedState());
   const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
   const [inspectedProduct, setInspectedProduct] = useState<ShopProduct | null>(null);
@@ -243,10 +235,6 @@ export default function App() {
   const [freeDeliveryToast, setFreeDeliveryToast] = useState(false);
   const prevSubtotalRef = useRef(0);
   const prevOrdersRef = useRef<Order[] | null>(null);
-  const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    getNotificationPermission()
-  );
-  const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushEnabledPref());
   const [authOpen, setAuthOpen] = useState(false);
   const [addressOpen, setAddressOpen] = useState(false);
   const [pendingOrderAfterAuth, setPendingOrderAfterAuth] = useState(false);
@@ -411,39 +399,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [refreshState]);
 
-  // Ephemeral Android UPI alert listener (processed strictly in memory for customer, shop, or admin)
-  useEffect(() => {
-    if (!session || (session.role !== 'customer' && session.role !== 'shop' && session.role !== 'admin')) {
-      return undefined;
-    }
-    const isCustomer = session.role === 'customer';
-    return subscribeUpiNotificationAlerts((event) => {
-      void submitEphemeralUpiNotification({
-        title: event.title,
-        text: event.text,
-        package_name: event.packageName,
-        shop_id: session.role === 'shop' ? session.shop_id : null,
-        customer_id: isCustomer ? session.phone_e164 : null,
-        direction: isCustomer ? 'debit' : 'credit',
-      })
-        .then((res) => {
-          if (res.matched) {
-            playSuccessChime();
-            void refreshState();
-            void showSystemPushNotification({
-              id: `upi-paid-${res.order_id}`,
-              title: `UPI Paid · ${res.order_code}`,
-              body: isCustomer
-                ? `Sent ₹${res.amount_inr} — confirmed for shopkeeper.`
-                : `Confirmed ₹${res.amount_inr} received.`,
-              tag: `upi-${res.order_id}`,
-            });
-          }
-        })
-        .catch(() => {});
-    });
-  }, [session, refreshState]);
-
   const triggerHomeTourIfUnseen = useCallback(() => {
     try {
       if (localStorage.getItem(STORAGE_KEYS.onboarding) !== 'true') {
@@ -478,16 +433,6 @@ export default function App() {
     if (showLoader || coldOpenPromptHandled) return;
     setColdOpenPromptHandled(true);
     if (autostart) return;
-    if (isNativeCapacitorApp()) {
-      try {
-        if (localStorage.getItem('kk_mobile_perms_v1') !== 'true') {
-          localStorage.setItem('kk_mobile_perms_v1', 'true');
-          void requestAllMobilePermissions();
-        }
-      } catch {
-        void requestAllMobilePermissions();
-      }
-    }
     if (!session) {
       setAuthOpen(true);
     } else if (session.role === 'customer' && !hasSavedAddress) {
@@ -530,6 +475,38 @@ export default function App() {
         .map((c) => (c.product_id === product.id ? { ...c, qty: c.qty - 1 } : c))
         .filter((c) => c.qty > 0)
     );
+  };
+
+  const favoritesStorageKey = `kk_favorites_${session?.phone_e164 || 'guest'}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(favoritesStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setFavoriteIds(parsed.filter((x): x is string => typeof x === 'string'));
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+    setFavoriteIds([]);
+  }, [favoritesStorageKey]);
+
+  const handleToggleFavorite = (product: ShopProduct) => {
+    setFavoriteIds((prev) => {
+      const next = prev.includes(product.id)
+        ? prev.filter((id) => id !== product.id)
+        : [product.id, ...prev];
+      try {
+        localStorage.setItem(favoritesStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
   };
 
   const handlePlaceOrder = async (payload: PlaceOrderPayload) => {
@@ -592,6 +569,12 @@ export default function App() {
 
   const handleConfirmUpiOrder = async (orderId: string, upiApp?: UpiAppId) => {
     await confirmOrderUpiPayment(orderId, { upi_app: upiApp });
+    playSuccessChime();
+    await refreshState();
+  };
+
+  const handleUploadPaymentProof = async (orderId: string, screenshotUrl: string, upiApp?: UpiAppId) => {
+    await uploadOrderPaymentProof(orderId, screenshotUrl, upiApp);
     playSuccessChime();
     await refreshState();
   };
@@ -680,6 +663,22 @@ export default function App() {
   const customerVisibleMilkSubs = (state.milk_subscriptions || []).filter((sub) =>
     Boolean(session?.phone_e164 && sub.customer_phone === session.phone_e164)
   );
+  const hasOrderedBefore = customerVisibleOrders.length > 0;
+  const lastCustomerOrder = customerVisibleOrders[0] ?? null;
+
+  const handleReorderLastOrder = () => {
+    if (!lastCustomerOrder) return;
+    const validEntries: CartEntry[] = [];
+    for (const item of lastCustomerOrder.items) {
+      const prod = state.products.find((p) => p.id === item.product_id && p.in_stock);
+      if (prod && item.qty > 0) {
+        validEntries.push({ product_id: prod.id, qty: item.qty });
+      }
+    }
+    if (validEntries.length === 0) return;
+    setCart(validEntries);
+    setCartOpen(true);
+  };
 
   const activeShopForPortal =
     state.shops.find((s) => s.id === session?.shop_id) || state.shops[0];
@@ -893,62 +892,6 @@ export default function App() {
           )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
-            {pushPerm !== 'unsupported' && (
-              <button
-                type="button"
-                aria-label={
-                  pushPerm === 'granted' && pushEnabled
-                    ? 'Notifications on — tap to mute'
-                    : 'Enable push notifications'
-                }
-                title={
-                  pushPerm === 'granted' && pushEnabled
-                    ? 'Order alerts ON'
-                    : pushPerm === 'denied'
-                      ? 'Notifications blocked in browser settings'
-                      : 'Enable order alerts'
-                }
-                onClick={async () => {
-                  playClickTick();
-                  if (pushPerm !== 'granted') {
-                    const next = await requestPushPermission();
-                    setPushPerm(next);
-                    if (next === 'granted') {
-                      setPushEnabled(true);
-                      setPushEnabledPref(true);
-                      void showSystemPushNotification({
-                        id: `welcome-push-${Date.now()}`,
-                        title: 'Kollur Kart alerts enabled',
-                        body: 'You will get instant updates when orders change status.',
-                        tag: 'kk-push-enabled',
-                      });
-                    }
-                  } else {
-                    const nextPref = !pushEnabled;
-                    setPushEnabled(nextPref);
-                    setPushEnabledPref(nextPref);
-                  }
-                }}
-                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer kk-morph-btn"
-                style={{
-                  backgroundColor:
-                    pushPerm === 'granted' && pushEnabled
-                      ? 'var(--kk-primary-soft)'
-                      : 'var(--kk-surface-muted)',
-                  color:
-                    pushPerm === 'granted' && pushEnabled
-                      ? 'var(--kk-primary)'
-                      : 'var(--kk-ink-muted)',
-                  border: '1px solid var(--kk-border)',
-                }}
-              >
-                {pushPerm === 'granted' && pushEnabled ? (
-                  <BellRing size={15} aria-hidden="true" />
-                ) : (
-                  <Bell size={15} aria-hidden="true" />
-                )}
-              </button>
-            )}
             <LanguageMorph
               value={lang}
               onChange={(nextLang) => {
@@ -1162,6 +1105,11 @@ export default function App() {
               onAdd={handleAddToCart}
               onDecrement={handleDecrement}
               onInspect={handleInspectProduct}
+              hasOrderedBefore={hasOrderedBefore}
+              lastOrder={lastCustomerOrder}
+              favoriteIds={favoriteIds}
+              onReorderLast={hasOrderedBefore ? handleReorderLastOrder : undefined}
+              onToggleFavorite={hasOrderedBefore ? handleToggleFavorite : undefined}
             />
           </div>
           </PullToRefresh>
@@ -1175,6 +1123,7 @@ export default function App() {
             lang={lang}
             dict={dict}
             layout={state.config.layout}
+            categories={state.config.categories}
             onAdd={handleAddToCart}
             onDecrement={handleDecrement}
             onInspect={handleInspectProduct}
@@ -1212,6 +1161,7 @@ export default function App() {
               onReorderOtherShop={handleReorderOtherShop}
               onOpenReceipt={(order) => setReceiptOrderId(order.id)}
               onConfirmUpi={handleConfirmUpiOrder}
+              onUploadPaymentProof={handleUploadPaymentProof}
               onToggleMilkSubscription={async (id, status) => {
                 await updateMilkSubscription(id, { status });
                 await refreshState();
@@ -1229,6 +1179,7 @@ export default function App() {
             ledger={state.ledger}
             milkSubscriptions={state.milk_subscriptions || []}
             milkSubAdvancePct={state.config.milk_sub_advance_pct}
+            categories={state.config.categories}
             lang={lang}
             dict={dict}
             onRefresh={refreshState}
@@ -1336,6 +1287,7 @@ export default function App() {
           lang={lang}
           onClose={() => setReceiptOrderId(null)}
           onConfirmUpi={handleConfirmUpiOrder}
+          onUploadPaymentProof={handleUploadPaymentProof}
           onRateOrder={handleRateOrder}
         />
       )}

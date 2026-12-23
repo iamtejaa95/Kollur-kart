@@ -1,10 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import {
+  Heart,
   Map,
   Mic,
   MicOff,
   Minus,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShoppingBasket,
@@ -22,6 +24,9 @@ import {
   KOLLURU_BLOCKS,
   KOLLURU_FLOORS,
   formatFloorDoor,
+  getCategoryLabel,
+  isShopCurrentlyOpen,
+  normalizeCategories,
   normalizeLayoutConfig,
   parseFloorDoor,
   smartSearchProducts,
@@ -35,8 +40,8 @@ import type {
   ComplexId,
   HomeSectionId,
   Language,
+  Order,
   PlatformConfig,
-  ProductCategory,
   Shop,
   ShopProduct,
 } from '../types/schema';
@@ -62,26 +67,30 @@ interface CustomerFeedProps {
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onInspect: (product: ShopProduct) => void;
+  hasOrderedBefore?: boolean;
+  lastOrder?: Order | null;
+  favoriteIds?: string[];
+  onReorderLast?: () => void;
+  onToggleFavorite?: (product: ShopProduct) => void;
 }
 
-const CATEGORIES: ProductCategory[] = [
-  'all',
-  'vegetables',
-  'dairy',
-  'staples',
-  'spices',
-  'breakfast',
-  'combos',
-];
+const CATEGORY_IMAGE_MAP: Record<string, string> = {
+  vegetables: IMAGES.vegetables,
+  dairy: IMAGES.dairy,
+  staples: IMAGES.staples,
+  spices: IMAGES.spices,
+  breakfast: IMAGES.breakfast,
+  combos: IMAGES.hero,
+};
 
-const VISUAL_CATEGORIES: { id: Exclude<ProductCategory, 'all'>; image: string; hint: string }[] = [
-  { id: 'vegetables', image: IMAGES.vegetables, hint: 'Farm Fresh' },
-  { id: 'dairy', image: IMAGES.dairy, hint: 'Pure Milk' },
-  { id: 'staples', image: IMAGES.staples, hint: 'Rice & Dal' },
-  { id: 'spices', image: IMAGES.spices, hint: 'Masala' },
-  { id: 'breakfast', image: IMAGES.breakfast, hint: 'Morning' },
-  { id: 'combos', image: IMAGES.hero, hint: 'Save More' },
-];
+const CATEGORY_HINT_MAP: Record<string, string> = {
+  vegetables: 'Farm Fresh',
+  dairy: 'Pure Milk',
+  staples: 'Rice & Dal',
+  spices: 'Masala',
+  breakfast: 'Morning',
+  combos: 'Save More',
+};
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -100,6 +109,8 @@ function ProductListRow({
   lang,
   dict,
   qty,
+  isFavorite = false,
+  onToggleFavorite,
   onAdd,
   onDecrement,
   onInspect,
@@ -109,12 +120,14 @@ function ProductListRow({
   lang: Language;
   dict: Dictionary;
   qty: number;
+  isFavorite?: boolean;
+  onToggleFavorite?: (product: ShopProduct) => void;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onInspect: (product: ShopProduct) => void;
 }) {
   const title = pickText(product.name_i18n, lang);
-  const unavailable = !product.in_stock || (shop ? !shop.is_open : false);
+  const unavailable = !product.in_stock || (shop ? !isShopCurrentlyOpen(shop) : false);
   const savings = Math.max(0, product.mrp_inr - product.price_inr);
 
   return (
@@ -173,6 +186,25 @@ function ProductListRow({
           <span style={{ color: 'var(--kk-ink-muted)' }}>· {product.unit_label}</span>
         </div>
       </button>
+
+      {onToggleFavorite && (
+        <button
+          type="button"
+          onClick={() => {
+            playClickTick();
+            onToggleFavorite(product);
+          }}
+          aria-label={isFavorite ? `Remove ${title} from saved list` : `Save ${title} to grocery list`}
+          aria-pressed={isFavorite}
+          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--kk-surface-muted)',
+            color: isFavorite ? '#B91C1C' : 'var(--kk-ink-muted)',
+          }}
+        >
+          <Heart size={14} fill={isFavorite ? '#B91C1C' : 'none'} aria-hidden="true" />
+        </button>
+      )}
 
       {unavailable ? (
         <span className="text-xs font-medium shrink-0" style={{ color: 'var(--kk-status-red)' }}>
@@ -260,13 +292,28 @@ export function CustomerFeed({
   onAdd,
   onDecrement,
   onInspect,
+  hasOrderedBefore = false,
+  lastOrder = null,
+  favoriteIds = [],
+  onReorderLast,
+  onToggleFavorite,
 }: CustomerFeedProps) {
-  const [category, setCategory] = useState<ProductCategory>('all');
+  const [category, setCategory] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
   const layout = useMemo(() => normalizeLayoutConfig(config.layout), [config.layout]);
+  const categoryItems = useMemo(() => normalizeCategories(config.categories), [config.categories]);
+  const activeLangOpt = useMemo(
+    () => LANGUAGE_OPTIONS.find((l) => l.code === lang) || LANGUAGE_OPTIONS[0],
+    [lang]
+  );
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const favoriteProducts = useMemo(
+    () => (hasOrderedBefore ? products.filter((p) => favoriteSet.has(p.id)) : []),
+    [hasOrderedBefore, products, favoriteSet]
+  );
   const isSearching = query.trim().length > 0;
   const cartShopId =
     cart.length > 0 ? products.find((p) => p.id === cart[0].product_id)?.shop_id ?? null : null;
@@ -294,7 +341,7 @@ export function CustomerFeed({
     const pool = products.filter((p) => {
       if (!isSearching && focusedShopId && p.shop_id !== focusedShopId) return false;
       const shop = shops.find((s) => s.id === p.shop_id);
-      return p.in_stock && !p.is_restricted_blocked && (shop ? shop.is_open : true);
+      return p.in_stock && !p.is_restricted_blocked && (shop ? isShopCurrentlyOpen(shop) : true);
     });
     const preferredIds = ['p-milk', 'p-tomato', 'p-eggs', 'p-rice', 'p-batter', 'p-turmeric', 'p-curd'];
     const picked = preferredIds
@@ -359,6 +406,7 @@ export function CustomerFeed({
   };
 
   const renderProductCollection = (list: ShopProduct[]) => {
+    const favHandler = hasOrderedBefore ? onToggleFavorite : undefined;
     if (layout.mobile_grid === 'list') {
       return (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
@@ -370,6 +418,8 @@ export function CustomerFeed({
               lang={lang}
               dict={dict}
               qty={qtyFor(prod.id)}
+              isFavorite={favoriteSet.has(prod.id)}
+              onToggleFavorite={favHandler}
               onAdd={onAdd}
               onDecrement={onDecrement}
               onInspect={onInspect}
@@ -389,6 +439,8 @@ export function CustomerFeed({
             dict={dict}
             qty={qtyFor(prod.id)}
             compact={useCompactCard}
+            isFavorite={favoriteSet.has(prod.id)}
+            onToggleFavorite={favHandler}
             onAdd={onAdd}
             onDecrement={onDecrement}
             onInspect={onInspect}
@@ -654,7 +706,7 @@ export function CustomerFeed({
               type="checkbox"
               checked={isInsideKolluru2Bhk}
               onChange={(e) => onInsideKolluruChange(e.target.checked)}
-              className="w-4 h-4 rounded shrink-0 accent-[#1E6B47] cursor-pointer"
+              className="w-4 h-4 rounded shrink-0 accent-[#0F6240] cursor-pointer"
             />
             <span>Kollur Double Bedroom (2BHK) flat — Complex 1, 2 or 3 only</span>
           </label>
@@ -748,7 +800,7 @@ export function CustomerFeed({
           </div>
           {listening && (
             <p className="text-xs font-medium" style={{ color: 'var(--kk-primary)' }}>
-              {dict.voiceListening}
+              {dict.voiceListening} ({activeLangOpt.nativeName})
             </p>
           )}
           {voiceNotice && (
@@ -783,15 +835,18 @@ export function CustomerFeed({
             )}
           </div>
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
-            {VISUAL_CATEGORIES.map((tile) => {
-              const active = category === tile.id;
+            {categoryItems.map((cat) => {
+              const active = category === cat.id;
+              const label = getCategoryLabel(cat.id, categoryItems, dict.categories);
+              const img = CATEGORY_IMAGE_MAP[cat.id] || IMAGES.hero;
+              const hint = CATEGORY_HINT_MAP[cat.id] || 'Explore';
               return (
                 <button
-                  key={tile.id}
+                  key={cat.id}
                   type="button"
                   onClick={() => {
                     playClickTick();
-                    setCategory(active ? 'all' : tile.id);
+                    setCategory(active ? 'all' : cat.id);
                   }}
                   className="group relative aspect-[4/3.6] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
                   style={{
@@ -800,8 +855,8 @@ export function CustomerFeed({
                   }}
                 >
                   <img
-                    src={tile.image}
-                    alt={dict.categories[tile.id]}
+                    src={img}
+                    alt={label}
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     loading="lazy"
                     referrerPolicy="no-referrer"
@@ -811,15 +866,15 @@ export function CustomerFeed({
                     className="absolute inset-0"
                     style={{
                       background:
-                        'linear-gradient(180deg, rgba(22, 18, 14, 0.04) 28%, rgba(22, 18, 14, 0.78) 100%)',
+                        'linear-gradient(180deg, rgba(17, 24, 22, 0.05) 28%, rgba(17, 24, 22, 0.78) 100%)',
                     }}
                   />
                   <div className="absolute inset-x-2 bottom-2">
-                    <p className="text-xs font-bold leading-tight truncate" style={{ color: '#F5EFE6' }}>
-                      {dict.categories[tile.id]}
+                    <p className="text-xs font-bold leading-tight truncate" style={{ color: '#FFFFFF' }}>
+                      {label}
                     </p>
-                    <p className="text-[10px] leading-tight truncate opacity-85" style={{ color: '#E6D5C1' }}>
-                      {tile.hint}
+                    <p className="text-[10px] leading-tight truncate" style={{ color: 'rgba(255,255,255,0.86)' }}>
+                      {hint}
                     </p>
                   </div>
                 </button>
@@ -1000,16 +1055,20 @@ export function CustomerFeed({
           }}
         >
           <div className="flex items-center gap-1.5 overflow-x-auto kk-no-scrollbar pb-0.5 max-w-full">
-            {CATEGORIES.map((cat) => {
-              const active = category === cat;
+            {[{ id: 'all', label: dict.categories.all || 'All' }, ...categoryItems].map((cat) => {
+              const active = category === cat.id;
+              const label =
+                cat.id === 'all'
+                  ? dict.categories.all || 'All'
+                  : getCategoryLabel(cat.id, categoryItems, dict.categories);
               return (
                 <button
-                  key={cat}
+                  key={cat.id}
                   type="button"
                   data-active={active ? 'true' : 'false'}
                   onClick={() => {
                     playClickTick();
-                    setCategory(cat);
+                    setCategory(cat.id);
                   }}
                   className="kk-morph-nav px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                   style={{
@@ -1018,7 +1077,7 @@ export function CustomerFeed({
                     border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
                   }}
                 >
-                  {dict.categories[cat]}
+                  {label}
                 </button>
               );
             })}
@@ -1124,6 +1183,132 @@ export function CustomerFeed({
           <Sparkles size={16} className="shrink-0" aria-hidden="true" />
           <span>{layout.home_banner_note.trim()}</span>
         </div>
+      )}
+
+      {hasOrderedBefore && !isSearching && (lastOrder || favoriteProducts.length > 0) && (
+        <section
+          aria-label="Quick reorder and saved grocery list"
+          className="space-y-4"
+        >
+          {lastOrder && onReorderLast && (
+            <div
+              className="p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+              style={{
+                backgroundColor: 'var(--kk-surface)',
+                border: '1px solid var(--kk-border)',
+              }}
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] font-semibold" style={{ color: 'var(--kk-primary)' }}>
+                  Reorder Last Order
+                </p>
+                <p className="text-sm font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
+                  <span dir="ltr">{lastOrder.order_code}</span> · {lastOrder.items.length} items ·{' '}
+                  <span dir="ltr" className="tabular-nums">{formatINR(lastOrder.total_inr)}</span>
+                </p>
+                <p className="text-xs truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {lastOrder.items
+                    .slice(0, 3)
+                    .map((i) => `${i.qty}× ${i.title_snapshot}`)
+                    .join(', ')}
+                  {lastOrder.items.length > 3 ? ` +${lastOrder.items.length - 3} more` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  onReorderLast();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 kk-morph-btn"
+                style={{
+                  backgroundColor: 'var(--kk-primary)',
+                  color: 'var(--kk-primary-contrast)',
+                }}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Reorder</span>
+              </button>
+            </div>
+          )}
+
+          {favoriteProducts.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-bold flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
+                  <Heart size={16} fill="#B91C1C" color="#B91C1C" aria-hidden="true" />
+                  <span>Saved Grocery List</span>
+                </h2>
+                <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                  {favoriteProducts.length} saved
+                </span>
+              </div>
+              <div className="flex gap-3 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pb-1">
+                {favoriteProducts.map((prod) => {
+                  const title = pickText(prod.name_i18n, lang);
+                  const shop = shops.find((s) => s.id === prod.shop_id);
+                  const unavailable = !prod.in_stock || (shop ? !isShopCurrentlyOpen(shop) : false);
+                  return (
+                    <div
+                      key={prod.id}
+                      className="shrink-0 w-[160px] p-2.5 rounded-2xl flex flex-col gap-2"
+                      style={{
+                        backgroundColor: 'var(--kk-surface)',
+                        border: '1px solid var(--kk-border)',
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onInspect(prod)}
+                          className="text-start min-w-0 cursor-pointer"
+                        >
+                          <p className="text-xs font-semibold line-clamp-1" style={{ color: 'var(--kk-ink)' }}>
+                            {title}
+                          </p>
+                          <p dir="ltr" className="text-[11px] font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                            {formatINR(prod.price_inr)}
+                          </p>
+                        </button>
+                        {onToggleFavorite && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavorite(prod)}
+                            aria-label={`Remove ${title} from saved list`}
+                            className="p-1 cursor-pointer shrink-0"
+                            style={{ color: '#B91C1C' }}
+                          >
+                            <Heart size={13} fill="#B91C1C" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                      {unavailable ? (
+                        <span className="text-[10px] font-medium" style={{ color: 'var(--kk-status-red)' }}>
+                          {!prod.in_stock ? dict.outOfStock : dict.shopClosed}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            onAdd(prod);
+                          }}
+                          className="w-full py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--kk-primary-soft)',
+                            color: 'var(--kk-primary)',
+                          }}
+                        >
+                          + {dict.addBtn}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {layout.home_sections

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -6,7 +6,6 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
-  Mic,
   RotateCw,
   ShieldCheck,
   UserCheck,
@@ -22,11 +21,6 @@ import {
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
-import {
-  readMobilePermissions,
-  requestAllMobilePermissions,
-  type MobilePermissionsState,
-} from '../lib/permissions';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
 
 interface AuthSheetProps {
@@ -78,21 +72,8 @@ export function AuthSheet({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [adminShortcutMode, setAdminShortcutMode] = useState(false);
-  const [perms, setPerms] = useState<MobilePermissionsState | null>(null);
-  const [requestingPerms, setRequestingPerms] = useState(false);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
-
-  useEffect(() => {
-    if (!showingSavedAccount) return;
-    let active = true;
-    void readMobilePermissions().then((state) => {
-      if (active) setPerms(state);
-    });
-    return () => {
-      active = false;
-    };
-  }, [showingSavedAccount]);
 
   const handleSendOtp = async (e?: FormEvent) => {
     if (e) e.preventDefault();
@@ -339,42 +320,6 @@ export function AuthSheet({
                   <span>{savedAddressSummary}</span>
                 </p>
               )}
-              {perms && (
-                <div
-                  className="pt-2.5 mt-2 border-t flex items-center justify-between gap-2"
-                  style={{ borderColor: 'var(--kk-border)' }}
-                >
-                  <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                    <Mic size={12} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-                    <span>
-                      Location ({perms.location}) · Mic ({perms.microphone})
-                    </span>
-                  </div>
-                  {(perms.location !== 'granted' || perms.microphone !== 'granted' || perms.notifications === 'prompt') && (
-                    <button
-                      type="button"
-                      disabled={requestingPerms}
-                      onClick={async () => {
-                        playClickTick();
-                        setRequestingPerms(true);
-                        try {
-                          const next = await requestAllMobilePermissions();
-                          setPerms(next);
-                        } finally {
-                          setRequestingPerms(false);
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--kk-primary-soft)',
-                        color: 'var(--kk-primary)',
-                      }}
-                    >
-                      {requestingPerms ? 'Allowing...' : 'Allow Permissions'}
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           ) : (
             <div className="space-y-3.5">
@@ -413,8 +358,8 @@ export function AuthSheet({
                     disabled={loading || phone.trim().length < 4}
                     className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
                     style={{
-                      backgroundColor: '#1E6B47',
-                      color: '#F5EFE6',
+                      backgroundColor: 'var(--kk-primary)',
+                      color: 'var(--kk-primary-contrast)',
                     }}
                   >
                     <MessageCircle size={18} aria-hidden="true" />

@@ -4,7 +4,9 @@ import {
   DEFAULT_COUPONS,
   calculateEnhancedBill,
   generateDeliveryPin,
+  normalizeCategories,
   recalculateOrderTotalAfterOOS,
+  slugifyCategoryId,
   validateKolluruAddress,
 } from './economics';
 import {
@@ -338,7 +340,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
       code,
       expires_at: Date.now() + 10 * 60 * 1000,
     };
-    const waMsg = `Your Kollur Kart verification code is ${code}. Enter this 4-digit code in the app to authenticate your sign-in. Valid for 10 minutes.`;
+    const waMsg = `*${code}* is your Kollur Kart login code.`;
     const waUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waTarget)}&text=${encodeURIComponent(waMsg)}`;
     return {
       success: true,
@@ -417,10 +419,9 @@ export function verifyOtpLogin(
       throw err;
     }
 
-    // Strict verification in offline APK fallback (only 1234 allowed as test code)
+    // Strict verification in offline APK fallback
     const rec = offlinePendingOtps[cleanPhone];
-    const isOfflineMatch =
-      (rec && rec.code === cleanOtp && Date.now() <= rec.expires_at) || cleanOtp === '1234';
+    const isOfflineMatch = Boolean(rec && rec.code === cleanOtp && Date.now() <= rec.expires_at);
     if (!isOfflineMatch) {
       throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
     }
@@ -793,6 +794,36 @@ export function toggleRiderNoChangeQr(orderId: string, requested: boolean): Prom
   });
 }
 
+export function uploadOrderPaymentProof(
+  orderId: string,
+  screenshotUrl: string,
+  upiApp?: UpiAppId
+): Promise<{ order: Order }> {
+  return requestJson<{ order: Order }>(`/api/orders/${orderId}/payment-proof`, {
+    method: 'POST',
+    body: JSON.stringify({ screenshot_url: screenshotUrl, ...(upiApp ? { upi_app: upiApp } : {}) }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    const uploadedAt = new Date().toISOString();
+    order.door_pay_mode = 'upi';
+    if (upiApp) order.upi_app = upiApp;
+    order.payment_screenshot_url = screenshotUrl;
+    order.payment_screenshot_at = uploadedAt;
+    order.events.push({
+      id: `ev-proof-${Date.now()}`,
+      order_id: order.id,
+      status: order.status,
+      note: 'Customer uploaded UPI payment screenshot.',
+      created_at: uploadedAt,
+    });
+    saveOfflineState(state);
+    return { order };
+  });
+}
+
 export function confirmOrderUpiPayment(
   orderId: string,
   options?: { upi_app?: UpiAppId; payment_ref?: string }
@@ -1085,7 +1116,15 @@ export function patchShopProduct(
   updates: Partial<
     Pick<
       ShopProduct,
-      'price_inr' | 'mrp_inr' | 'monthly_sub_price_inr' | 'in_stock' | 'low_stock' | 'is_milk' | 'unit_label' | 'thumb_url'
+      | 'price_inr'
+      | 'mrp_inr'
+      | 'monthly_sub_price_inr'
+      | 'in_stock'
+      | 'low_stock'
+      | 'is_milk'
+      | 'unit_label'
+      | 'thumb_url'
+      | 'category'
     >
   >
 ) {
@@ -1122,6 +1161,8 @@ export function adminAddShop(payload: {
   owner_phone: string;
   upi_id?: string;
   upi_name?: string;
+  open_time?: string;
+  close_time?: string;
 }) {
   return requestJson('/api/admin/shops', {
     method: 'POST',
@@ -1150,6 +1191,8 @@ export function adminAddShop(payload: {
       owner_phone: normalizePhone(payload.owner_phone),
       upi_id: payload.upi_id?.trim() || `${payload.name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'kollurshop'}@okicici`,
       upi_name: payload.upi_name?.trim() || payload.name,
+      ...(payload.open_time ? { open_time: payload.open_time } : {}),
+      ...(payload.close_time ? { close_time: payload.close_time } : {}),
     };
     state.shops.push(shop);
     saveOfflineState(state);
@@ -1159,7 +1202,15 @@ export function adminAddShop(payload: {
 
 export function adminPatchShop(
   id: string,
-  updates: { is_open?: boolean; is_approved?: boolean; commission_pct?: number; upi_id?: string; upi_name?: string }
+  updates: {
+    is_open?: boolean;
+    is_approved?: boolean;
+    commission_pct?: number;
+    upi_id?: string;
+    upi_name?: string;
+    open_time?: string;
+    close_time?: string;
+  }
 ) {
   return requestJson(`/api/admin/shops/${id}`, {
     method: 'PATCH',
@@ -1232,6 +1283,9 @@ export function adminUpdateConfig(config: Partial<PlatformConfig>) {
     state.config = {
       ...state.config,
       ...config,
+      categories: Array.isArray(config.categories)
+        ? normalizeCategories(config.categories)
+        : normalizeCategories(state.config.categories),
       surcharge_adjacent_inr: 0,
       surcharge_far_inr: 0,
     };

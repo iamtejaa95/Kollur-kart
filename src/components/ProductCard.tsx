@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Minus, Plus, ShoppingBasket } from 'lucide-react';
+import { Heart, Minus, Plus, ShoppingBasket } from 'lucide-react';
+import { formatShopHours, isShopCurrentlyOpen } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import type { Language, Shop, ShopProduct } from '../types/schema';
@@ -11,6 +12,8 @@ interface ProductCardProps {
   dict: Dictionary;
   qty: number;
   compact?: boolean;
+  isFavorite?: boolean;
+  onToggleFavorite?: (product: ShopProduct) => void;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onInspect: (product: ShopProduct) => void;
@@ -27,6 +30,8 @@ export function ProductCard({
   dict,
   qty,
   compact = false,
+  isFavorite = false,
+  onToggleFavorite,
   onAdd,
   onDecrement,
   onInspect,
@@ -34,7 +39,9 @@ export function ProductCard({
   const [imgFailed, setImgFailed] = useState(false);
   const title = pickText(product.name_i18n, lang);
   const shopName = shop ? pickText(shop.name_i18n, lang) : '';
-  const unavailable = !product.in_stock || (shop ? !shop.is_open : false);
+  const shopOpen = shop ? isShopCurrentlyOpen(shop) : true;
+  const shopHours = shop ? formatShopHours(shop) : null;
+  const unavailable = !product.in_stock || !shopOpen;
   const savings = Math.max(0, product.mrp_inr - product.price_inr);
 
   return (
@@ -45,34 +52,56 @@ export function ProductCard({
         border: '1px solid var(--kk-border)',
       }}
     >
-      <button
-        type="button"
-        onClick={() => {
-          playClickTick();
-          onInspect(product);
-        }}
-        aria-label={`View details for ${title}`}
-        className="relative w-full overflow-hidden text-start cursor-pointer block aspect-[4/3]"
-        style={{ backgroundColor: 'var(--kk-studio-bg)' }}
-      >
-        {!imgFailed && product.thumb_url ? (
-          <img
-            src={product.thumb_url}
-            alt={title}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-          />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 text-center">
-            <ShoppingBasket size={compact ? 22 : 28} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-            <span className="text-xs font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
-              {title}
-            </span>
-          </div>
+      <div className="relative w-full aspect-[4/3] overflow-hidden" style={{ backgroundColor: 'var(--kk-studio-bg)' }}>
+        <button
+          type="button"
+          onClick={() => {
+            playClickTick();
+            onInspect(product);
+          }}
+          aria-label={`View details for ${title}`}
+          className="w-full h-full overflow-hidden text-start cursor-pointer block"
+        >
+          {!imgFailed && product.thumb_url ? (
+            <img
+              src={product.thumb_url}
+              alt={title}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 text-center">
+              <ShoppingBasket size={compact ? 22 : 28} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+              <span className="text-xs font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                {title}
+              </span>
+            </div>
+          )}
+        </button>
+
+        {onToggleFavorite && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              playClickTick();
+              onToggleFavorite(product);
+            }}
+            aria-label={isFavorite ? `Remove ${title} from saved list` : `Save ${title} to grocery list`}
+            aria-pressed={isFavorite}
+            className="absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-90"
+            style={{
+              backgroundColor: 'rgba(255,255,255,0.92)',
+              color: isFavorite ? '#B91C1C' : '#4A5550',
+              boxShadow: '0 2px 8px rgba(17,24,22,0.16)',
+            }}
+          >
+            <Heart size={14} fill={isFavorite ? '#B91C1C' : 'none'} aria-hidden="true" />
+          </button>
         )}
-      </button>
+      </div>
 
       <div className={`flex flex-col flex-1 ${compact ? 'p-2.5 sm:p-3.5 gap-2' : 'p-3.5 sm:p-4 gap-3'}`}>
         <button
@@ -149,10 +178,15 @@ export function ProductCard({
 
           {unavailable ? (
             <span
-              className="text-[11px] font-medium whitespace-nowrap"
+              className="text-[10px] sm:text-[11px] font-medium text-end leading-tight"
               style={{ color: 'var(--kk-status-red)' }}
             >
               {!product.in_stock ? dict.outOfStock : dict.shopClosed}
+              {!shopOpen && product.in_stock && shopHours ? (
+                <span className="block text-[9px] font-normal" style={{ color: 'var(--kk-ink-subtle)' }}>
+                  {shopHours}
+                </span>
+              ) : null}
             </span>
           ) : (
             <div

@@ -5,17 +5,21 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  ImagePlus,
   Milk,
+  Phone,
   Receipt,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Star,
+  X,
 } from 'lucide-react';
 import { IMAGES } from '../data/seed';
 import { DELIVERY_SLOT_OPTIONS, formatCountdown, getSlaRemainingSeconds } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { compressImageFile } from '../lib/imageUpload';
 import { normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import {
   UPI_APPS,
@@ -24,7 +28,6 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
-import { checkUpiNotificationAccess, openUpiNotificationSettings } from '../lib/permissions';
 import type { Language, MilkSubscription, Order, OrderStatus, Shop, UpiAppId } from '../types/schema';
 
 interface OrderTrackerProps {
@@ -37,6 +40,7 @@ interface OrderTrackerProps {
   onReorderOtherShop: (order: Order) => void;
   onOpenReceipt: (order: Order) => void;
   onConfirmUpi?: (orderId: string, upiApp?: UpiAppId) => Promise<void>;
+  onUploadPaymentProof?: (orderId: string, screenshotUrl: string, upiApp?: UpiAppId) => Promise<void>;
   onToggleMilkSubscription?: (id: string, status: 'active' | 'paused') => Promise<void>;
   onBrowseHome?: () => void;
 }
@@ -63,16 +67,16 @@ export function OrderTracker({
   onReorderOtherShop,
   onOpenReceipt,
   onConfirmUpi,
+  onUploadPaymentProof,
   onToggleMilkSubscription,
   onBrowseHome,
 }: OrderTrackerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedApps, setSelectedApps] = useState<Record<string, UpiAppId>>({});
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [upiReader, setUpiReader] = useState<{ supported: boolean; granted: boolean }>({
-    supported: false,
-    granted: false,
-  });
+  const [uploadingProofId, setUploadingProofId] = useState<string | null>(null);
+  const [proofError, setProofError] = useState<Record<string, string>>({});
+  const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
 
@@ -81,20 +85,22 @@ export function OrderTracker({
     return () => window.clearInterval(id);
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const syncAccess = () => {
-      void checkUpiNotificationAccess().then((res) => {
-        if (active) setUpiReader(res);
-      });
-    };
-    syncAccess();
-    window.addEventListener('focus', syncAccess);
-    return () => {
-      active = false;
-      window.removeEventListener('focus', syncAccess);
-    };
-  }, []);
+  const handleProofFileChange = async (orderId: string, appId: UpiAppId, file?: File) => {
+    if (!file || !onUploadPaymentProof) return;
+    setUploadingProofId(orderId);
+    setProofError((prev) => ({ ...prev, [orderId]: '' }));
+    try {
+      const dataUrl = await compressImageFile(file, { maxDim: 900, quality: 0.78 });
+      await onUploadPaymentProof(orderId, dataUrl, appId);
+    } catch (err) {
+      setProofError((prev) => ({
+        ...prev,
+        [orderId]: err instanceof Error ? err.message : 'Unable to upload screenshot.',
+      }));
+    } finally {
+      setUploadingProofId(null);
+    }
+  };
 
   const visibleOrders = orders.slice(0, 10);
   const normalizedMilkSubs = milkSubscriptions.map((sub) =>
@@ -160,8 +166,10 @@ export function OrderTracker({
           {visibleOrders.map((order) => {
             const shop = shops.find((s) => s.id === order.shop_id);
             const remainingSec = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
-            const isAutoRejected = order.status === 'auto_rejected' || order.status === 'rejected';
+            const isAutoRejected = ['auto_rejected', 'rejected', 'cancelled'].includes(order.status);
             const isDelivered = order.status === 'delivered';
+            const shopPhone = shop?.owner_phone?.trim() || '';
+            const shopDialHref = shopPhone ? `tel:${shopPhone.replace(/[^\d+]/g, '')}` : '';
             const currentStepIdx = PROGRESS_STEPS.indexOf(
               order.status === 'ready_for_pickup' ? 'packing' : order.status
             );
@@ -270,25 +278,46 @@ export function OrderTracker({
                   </div>
                 ) : (
                   <div
-                    className="p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="p-3.5 rounded-xl space-y-2.5"
                     style={{
                       backgroundColor: 'var(--kk-status-red-soft)',
                       color: 'var(--kk-status-red)',
+                      border: '1px solid rgba(185, 28, 28, 0.2)',
                     }}
                   >
-                    <p className="text-xs font-medium">{dict.autoRejectedNote}</p>
-                    <button
-                      type="button"
-                      onClick={() => onReorderOtherShop(order)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                      style={{
-                        backgroundColor: 'var(--kk-primary)',
-                        color: 'var(--kk-primary-contrast)',
-                      }}
-                    >
-                      <RefreshCw size={13} aria-hidden="true" />
-                      <span>{dict.reorderOtherShop}</span>
-                    </button>
+                    <p className="text-xs font-semibold leading-relaxed">
+                      {order.status === 'auto_rejected' ? `${dict.autoRejectedNote} ` : ''}
+                      Money will be refunded within 24 hours
+                      {shopPhone ? `, or contact ${shopPhone}.` : '.'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {shopDialHref && (
+                        <a
+                          href={shopDialHref}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
+                          style={{
+                            backgroundColor: 'var(--kk-surface)',
+                            color: 'var(--kk-status-red)',
+                            border: '1px solid var(--kk-status-red)',
+                          }}
+                        >
+                          <Phone size={13} aria-hidden="true" />
+                          <span>Call Shop · <span dir="ltr">{shopPhone}</span></span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onReorderOtherShop(order)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                        style={{
+                          backgroundColor: 'var(--kk-primary)',
+                          color: 'var(--kk-primary-contrast)',
+                        }}
+                      >
+                        <RefreshCw size={13} aria-hidden="true" />
+                        <span>{dict.reorderOtherShop}</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -308,7 +337,7 @@ export function OrderTracker({
                 {!isAutoRejected && isUpiDoorMode(order.door_pay_mode) && (
                   order.payment_status === 'paid' ? (
                     <div
-                      className="px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold"
+                      className="px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs font-semibold"
                       style={{
                         backgroundColor: 'var(--kk-status-green-soft)',
                         color: 'var(--kk-status-green)',
@@ -316,17 +345,24 @@ export function OrderTracker({
                     >
                       <span className="inline-flex items-center gap-1.5">
                         <Check size={15} />
-                        <span>
-                          {order.payment_confirm_source === 'customer_alert'
-                            ? `Paid via UPI alert (${(order.upi_app || 'UPI').toUpperCase()})`
-                            : `Paid via UPI (${(order.upi_app || 'UPI').toUpperCase()})`}
-                        </span>
+                        <span>Paid via UPI ({(order.upi_app || 'UPI').toUpperCase()})</span>
                       </span>
-                      {order.payment_ref && (
-                        <span dir="ltr" className="font-mono text-[11px]">
-                          Ref: {order.payment_ref}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {order.payment_screenshot_url && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewProofUrl(order.payment_screenshot_url || null)}
+                            className="underline cursor-pointer text-[11px]"
+                          >
+                            View Screenshot
+                          </button>
+                        )}
+                        {order.payment_ref && (
+                          <span dir="ltr" className="font-mono text-[11px]">
+                            Ref: {order.payment_ref}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     (() => {
@@ -420,29 +456,88 @@ export function OrderTracker({
                               </button>
                             )}
                           </div>
-                          {upiReader.supported && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                              <span style={{ color: upiReader.granted ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)' }}>
-                                {upiReader.granted
-                                  ? 'Auto-confirm active — reads payment alert in memory only.'
-                                  : 'Auto-confirm payment for the shopkeeper (reads UPI alert only, nothing saved).'}
-                              </span>
-                              {!upiReader.granted && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    playClickTick();
-                                    void openUpiNotificationSettings();
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg font-semibold cursor-pointer shrink-0"
-                                  style={{
-                                    backgroundColor: 'var(--kk-surface)',
-                                    color: 'var(--kk-primary)',
-                                    border: '1px solid var(--kk-border-strong)',
-                                  }}
-                                >
-                                  Enable Auto-Confirm
-                                </button>
+                          {onUploadPaymentProof && (
+                            <div
+                              className="pt-2.5 mt-1 space-y-2"
+                              style={{ borderTop: '1px solid var(--kk-border)' }}
+                            >
+                              {order.payment_screenshot_url ? (
+                                <div className="flex items-center justify-between gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewProofUrl(order.payment_screenshot_url || null)}
+                                    className="flex items-center gap-2.5 text-start cursor-pointer min-w-0"
+                                  >
+                                    <img
+                                      src={order.payment_screenshot_url}
+                                      alt="Uploaded UPI payment screenshot"
+                                      className="w-11 h-11 rounded-lg object-cover shrink-0"
+                                      style={{ border: '1px solid var(--kk-status-green)' }}
+                                    />
+                                    <span className="text-[11px] leading-snug">
+                                      <strong className="block" style={{ color: 'var(--kk-status-green)' }}>
+                                        Screenshot saved ✓
+                                      </strong>
+                                      <span style={{ color: 'var(--kk-ink-muted)' }}>
+                                        Waiting for shop confirmation · tap to view
+                                      </span>
+                                    </span>
+                                  </button>
+                                  <label
+                                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0"
+                                    style={{
+                                      backgroundColor: 'var(--kk-surface)',
+                                      color: 'var(--kk-primary)',
+                                      border: '1px solid var(--kk-border-strong)',
+                                    }}
+                                  >
+                                    <span>{uploadingProofId === order.id ? 'Saving...' : 'Replace'}</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="sr-only"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = '';
+                                        void handleProofFileChange(order.id, activeApp, file);
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                                    After paying, upload your payment screenshot so the shop can confirm.
+                                  </span>
+                                  <label
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0"
+                                    style={{
+                                      backgroundColor: 'var(--kk-surface)',
+                                      color: 'var(--kk-primary)',
+                                      border: '1px solid var(--kk-primary)',
+                                    }}
+                                  >
+                                    <ImagePlus size={13} />
+                                    <span>
+                                      {uploadingProofId === order.id ? 'Uploading...' : 'Upload Screenshot'}
+                                    </span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="sr-only"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = '';
+                                        void handleProofFileChange(order.id, activeApp, file);
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              )}
+                              {proofError[order.id] && (
+                                <p className="text-[11px]" style={{ color: 'var(--kk-status-red)' }}>
+                                  {proofError[order.id]}
+                                </p>
                               )}
                             </div>
                           )}
@@ -495,18 +590,33 @@ export function OrderTracker({
                 </div>
 
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-2" style={{ borderTop: '1px solid var(--kk-border)' }}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenReceipt(order)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--kk-surface-muted)',
-                      color: 'var(--kk-ink)',
-                    }}
-                  >
-                    <Receipt size={13} />
-                    <span>View Receipt</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenReceipt(order)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-surface-muted)',
+                        color: 'var(--kk-ink)',
+                      }}
+                    >
+                      <Receipt size={13} />
+                      <span>View Receipt</span>
+                    </button>
+                    {shopDialHref && !isAutoRejected && (
+                      <a
+                        href={shopDialHref}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                        }}
+                      >
+                        <Phone size={13} aria-hidden="true" />
+                        <span>Call Shop</span>
+                      </a>
+                    )}
+                  </div>
 
                   {isDelivered && (
                     <button
@@ -645,6 +755,43 @@ export function OrderTracker({
                 </article>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {previewProofUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Payment screenshot preview"
+          onClick={() => setPreviewProofUrl(null)}
+        >
+          <div className="absolute inset-0 bg-black/75" />
+          <div
+            className="relative z-10 max-w-sm w-full rounded-2xl overflow-hidden p-3 space-y-2"
+            style={{ backgroundColor: 'var(--kk-surface)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Saved Payment Screenshot
+              </span>
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setPreviewProofUrl(null)}
+                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <img
+              src={previewProofUrl}
+              alt="UPI payment screenshot full preview"
+              className="w-full max-h-[70vh] object-contain rounded-xl"
+            />
           </div>
         </div>
       )}
