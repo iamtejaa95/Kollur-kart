@@ -4,6 +4,7 @@ import { DELIVERY_SLOT_OPTIONS, formatFullFlatLabel } from '../lib/economics';
 import { formatINR, pickText } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
 import { uploadCompressedImage } from '../lib/imageUpload';
+import { useScrollLock } from '../lib/useScrollLock';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
@@ -34,6 +35,7 @@ export function ReceiptSheet({
   onCancelOrder,
   onRateOrder,
 }: ReceiptSheetProps) {
+  useScrollLock(Boolean(order));
   const [stars, setStars] = useState(5);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);

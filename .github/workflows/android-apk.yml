@@ -170,7 +170,14 @@ jobs:
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
             if (!xml.includes("android:usesCleartextTraffic")) {
-              xml = xml.replace(/<application\b/, "<application\n        android:usesCleartextTraffic=\"true\"");
+              xml = xml.replace(/<application\b/, "<application\n        android:usesCleartextTraffic=\"false\"");
+            } else {
+              xml = xml.replace(/android:usesCleartextTraffic="[^"]*"/g, "android:usesCleartextTraffic=\"false\"");
+            }
+            if (!xml.includes("android:allowBackup")) {
+              xml = xml.replace(/<application\b/, "<application\n        android:allowBackup=\"false\"");
+            } else {
+              xml = xml.replace(/android:allowBackup="[^"]*"/g, "android:allowBackup=\"false\"");
             }
             if (!xml.includes("android:windowSoftInputMode")) {
               xml = xml.replace(/<activity\b/, "<activity\n            android:windowSoftInputMode=\"adjustResize\"");
@@ -240,6 +247,7 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.webkit.GeolocationPermissions;
+          import android.webkit.JavascriptInterface;
           import android.webkit.PermissionRequest;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceRequest;
@@ -258,6 +266,7 @@ jobs:
           public class MainActivity extends BridgeActivity {
               public static final String ORDER_CHANNEL_ID = "kollur_kart_orders";
               private static final int STARTUP_PERMISSION_REQ = 1001;
+              private static final int SHOPKEEPER_CAMERA_REQ = 1002;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
@@ -280,9 +289,8 @@ jobs:
               private void requestEssentialStartupPermissions() {
                   if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
                   List<String> missing = new ArrayList<>();
-                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                      missing.add(Manifest.permission.CAMERA);
-                  }
+                  // Never ask CAMERA on startup so customers are never prompted.
+                  // Shopkeepers request camera only when tapping Take Photo / Upload inside their portal.
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                       missing.add(Manifest.permission.RECORD_AUDIO);
                   }
@@ -298,6 +306,18 @@ jobs:
                   }
                   if (!missing.isEmpty()) {
                       requestPermissions(missing.toArray(new String[0]), STARTUP_PERMISSION_REQ);
+                  }
+              }
+
+              private class KollurNativeBridge {
+                  @JavascriptInterface
+                  public String requestCameraPermission() {
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "granted";
+                      if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                          return "granted";
+                      }
+                      runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, SHOPKEEPER_CAMERA_REQ));
+                      return "prompt";
                   }
               }
 
@@ -369,12 +389,28 @@ jobs:
                       settings.setDomStorageEnabled(true);
                       settings.setDatabaseEnabled(true);
                       settings.setMediaPlaybackRequiresUserGesture(false);
+                      webView.addJavascriptInterface(new KollurNativeBridge(), "KollurNative");
                       webView.setWebChromeClient(new WebChromeClient() {
                           @Override
                           public void onPermissionRequest(final PermissionRequest request) {
                               runOnUiThread(() -> {
                                   try {
-                                      request.grant(request.getResources());
+                                      List<String> allowed = new ArrayList<>();
+                                      for (String res : request.getResources()) {
+                                          if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                                              if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                                                      || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                  allowed.add(res);
+                                              }
+                                          } else {
+                                              allowed.add(res);
+                                          }
+                                      }
+                                      if (!allowed.isEmpty()) {
+                                          request.grant(allowed.toArray(new String[0]));
+                                      } else {
+                                          request.deny();
+                                      }
                                   } catch (Exception ignored) {
                                       request.deny();
                                   }
@@ -422,6 +458,12 @@ jobs:
               const vc = Number(process.env.BUILD_NUM || 1);
               b = b.replace(/versionCode\s+\d+/, `versionCode ${vc}`);
               b = b.replace(/versionName\s+"[^"]+"/, `versionName "2.0.${vc}"`);
+              if (/buildTypes\s*\{[\s\S]*?release\s*\{/.test(b)) {
+                b = b.replace(/minifyEnabled\s+false/g, "minifyEnabled true");
+                if (!b.includes("shrinkResources")) {
+                  b = b.replace(/minifyEnabled\s+true/, "minifyEnabled true\n            shrinkResources true");
+                }
+              }
               fs.writeFileSync(appGradle, b);
             }
           ' BUILD_NUM="$BUILD_NUM"

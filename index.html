@@ -7,7 +7,26 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#4E311F" />
+    <meta name="theme-color" content="#F5F6EC" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('kk_theme_pref_v1');
+          var done = localStorage.getItem('kk_theme_header_done_v1') === '1';
+          var mode = 'light';
+          if (pref === 'dark' || pref === 'light') {
+            mode = pref;
+          } else if (done && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            mode = 'dark';
+          }
+          document.documentElement.dataset.theme = mode;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', mode === 'dark' ? '#12170D' : '#F5F6EC');
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light';
+        }
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -32,29 +51,29 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Noto+Sans+Telugu:wght@400;600;700&family=Noto+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Baloo+Tammudu+2:wght@500;600;700;800&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Fraunces:ital,opsz,wght@1,9..144,500;1,9..144,600;1,9..144,700&family=Gulzar&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Noto+Sans+Telugu:wght@400;600;700&family=Noto+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&family=Tiro+Devanagari+Hindi:ital@0;1&family=Tiro+Telugu:ital@0;1&display=swap"
       rel="stylesheet"
     />
   </head>
-  <body style="margin:0;background-color:#F5EFE4;color:#231710;">
+  <body style="margin:0;background-color:#F5F7EA;color:#1A2013;">
     <div id="root">
       <div
         id="kk-boot-splash"
-        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background-color:#F5EFE4;color:#231710;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;"
+        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:linear-gradient(145deg,#F1F6DF 0%,#FAF8F2 55%,#F8EDE0 100%);color:#1A2013;font-family:'Bricolage Grotesque',system-ui,-apple-system,sans-serif;padding:24px;text-align:center;"
       >
         <div
-          style="width:104px;height:104px;border-radius:26px;background-color:#FCF9F2;border:1px solid rgba(78,49,31,0.14);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;box-shadow:0 14px 32px -8px rgba(46,29,17,0.12),inset 0 1px 0 rgba(255,253,249,0.92);"
+          style="width:104px;height:104px;border-radius:28px;background:linear-gradient(160deg,#FFFFFF 0%,#F2F6E4 100%);border:1px solid rgba(35,45,24,0.12);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;box-shadow:0 16px 34px -10px rgba(26,32,19,0.14);"
         >
           <svg width="46" height="46" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-            <path d="M4 14.5L16 5L28 14.5" stroke="#4E311F" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M9.5 13L16 8L22.5 13" stroke="#8B5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M12.5 18.5C12.5 16.3 14 14.8 16 14.8C18 14.8 19.5 16.3 19.5 18.5" stroke="#8B5A2B" stroke-width="2" stroke-linecap="round"/>
-            <path d="M8.5 18.5H23.5L21.7 26.2C21.5 27 20.8 27.5 20 27.5H12C11.2 27.5 10.5 27 10.3 26.2L8.5 18.5Z" stroke="#4E311F" stroke-width="2.3" stroke-linejoin="round"/>
-            <path d="M13 21.5L13.6 25M19 21.5L18.4 25M11 22.8H21" stroke="#4E311F" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.72"/>
+            <path d="M4 14.5L16 5L28 14.5" stroke="#243018" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M9.5 13L16 8L22.5 13" stroke="#7A942B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M12.5 18.5C12.5 16.3 14 14.8 16 14.8C18 14.8 19.5 16.3 19.5 18.5" stroke="#E07D42" stroke-width="2" stroke-linecap="round"/>
+            <path d="M8.5 18.5H23.5L21.7 26.2C21.5 27 20.8 27.5 20 27.5H12C11.2 27.5 10.5 27 10.3 26.2L8.5 18.5Z" stroke="#243018" stroke-width="2.3" stroke-linejoin="round"/>
+            <path d="M13 21.5L13.6 25M19 21.5L18.4 25M11 22.8H21" stroke="#243018" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.72"/>
           </svg>
-          <span style="font-size:11px;font-weight:700;letter-spacing:-0.01em;color:#231710;">Kollur Kart</span>
+          <span style="font-size:11px;font-weight:700;letter-spacing:-0.01em;color:#1A2013;">Kollur Kart</span>
         </div>
-        <span style="font-size:13px;font-weight:600;color:#5C4A3D;">Loading Kollur Kart...</span>
+        <span style="font-size:13px;font-weight:600;color:#4D5642;">Loading Kollur Kart...</span>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

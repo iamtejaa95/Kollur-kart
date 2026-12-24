@@ -1,12 +1,21 @@
 import { getAuthToken, resolveApiUrl } from './api';
+import {
+  buildDimensionLadder,
+  computeSharpDimensions,
+  enhanceProductPixels,
+} from './imageEnhance';
 
 export interface CompressImageOptions {
-  /** Maximum width or height in pixels. Defaults to 720px for crisp thumbnails. */
+  /** Maximum width or height in pixels. Defaults to 800px for crisp catalog thumbnails. */
   maxDim?: number;
-  /** Target encoding quality between 0.4 and 0.95. Defaults to 0.82. */
+  /** Minimum long-edge floor in pixels during compression (prevents blurry downscaling). */
+  minDim?: number;
+  /** Target encoding quality between 0.4 and 0.95. Defaults to 0.84. */
   quality?: number;
-  /** Target compressed payload size in bytes (~95 KB default for fast uploads). */
+  /** Target compressed payload size in bytes (~95 KB default for sharp catalog photos). */
   targetMaxBytes?: number;
+  /** Applies gentle auto-contrast, subtle vibrance, and crisp 3x3 unsharp mask after resize. */
+  enhance?: boolean;
 }
 
 export interface UploadImageOptions extends CompressImageOptions {
@@ -14,7 +23,8 @@ export interface UploadImageOptions extends CompressImageOptions {
 }
 
 const MAX_RAW_FILE_BYTES = 15 * 1024 * 1024;
-const DEFAULT_TARGET_BYTES = 55 * 1024;
+const DEFAULT_PRODUCT_TARGET_BYTES = 95 * 1024;
+const DEFAULT_PROOF_TARGET_BYTES = 65 * 1024;
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -47,8 +57,8 @@ function approxDataUrlBytes(dataUrl: string): number {
 }
 
 /**
- * Silently resizes and compresses any user-selected or camera-captured photo
- * in the browser/WebView to a compact WebP (or JPEG fallback) targeting <= 55 KB.
+ * Automatically enhances clarity/sharpness (for catalog product photos) and
+ * compresses photos to crisp exact pixel targets as compact WebP (or JPEG fallback).
  */
 export async function compressImageFile(
   file: File,
@@ -61,9 +71,14 @@ export async function compressImageFile(
     throw new Error('Image is too large (max 15 MB). Please pick a smaller photo.');
   }
 
-  const maxDim = Math.max(240, Math.min(1200, Math.round(options.maxDim ?? 600)));
-  const initialQuality = Math.max(0.35, Math.min(0.92, options.quality ?? 0.72));
-  const targetMaxBytes = Math.max(24 * 1024, options.targetMaxBytes ?? DEFAULT_TARGET_BYTES);
+  const maxDim = Math.max(240, Math.min(1200, Math.round(options.maxDim ?? 800)));
+  const minDim = Math.max(240, Math.min(maxDim, Math.round(options.minDim ?? 640)));
+  const initialQuality = Math.max(0.45, Math.min(0.95, options.quality ?? 0.84));
+  const targetMaxBytes = Math.max(
+    24 * 1024,
+    options.targetMaxBytes ?? DEFAULT_PRODUCT_TARGET_BYTES
+  );
+  const shouldEnhance = options.enhance !== false;
 
   const rawDataUrl = await readFileAsDataUrl(file);
   const img = await loadImageElement(rawDataUrl);
@@ -72,9 +87,12 @@ export async function compressImageFile(
   const srcH = img.naturalHeight || img.height || 1;
 
   const renderAtScale = (dimLimit: number) => {
-    const scale = Math.min(1, dimLimit / Math.max(srcW, srcH));
-    const targetW = Math.max(1, Math.round(srcW * scale));
-    const targetH = Math.max(1, Math.round(srcH * scale));
+    const { width: targetW, height: targetH } = computeSharpDimensions(
+      srcW,
+      srcH,
+      dimLimit,
+      minDim
+    );
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
@@ -83,7 +101,25 @@ export async function compressImageFile(
     // Paint clean white background so transparent PNGs never turn black in lossy encoding.
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    if (shouldEnhance) {
+      try {
+        const imageData = ctx.getImageData(0, 0, targetW, targetH);
+        const sharpened = enhanceProductPixels({
+          width: targetW,
+          height: targetH,
+          data: imageData.data,
+        });
+        imageData.data.set(sharpened);
+        ctx.putImageData(imageData, 0, 0);
+      } catch {
+        // Gracefully keep high-quality resized canvas if pixel readback is restricted
+      }
+    }
+
     return canvas;
   };
 
@@ -101,11 +137,13 @@ export async function compressImageFile(
     return bestUrl;
   }
 
-  for (const dimFactor of [1, 0.75, 0.56]) {
-    const canvas = dimFactor === 1 ? firstCanvas : renderAtScale(Math.round(maxDim * dimFactor));
+  const dimLadder = buildDimensionLadder(maxDim, minDim);
+  const qualitySteps = shouldEnhance ? [0.8, 0.76, 0.72] : [0.7, 0.62, 0.54];
+  for (const dim of dimLadder) {
+    const canvas = dim === maxDim ? firstCanvas : renderAtScale(dim);
     if (!canvas) continue;
-    for (const q of [0.68, 0.56, 0.45]) {
-      if (dimFactor === 1 && q >= initialQuality) continue;
+    for (const q of qualitySteps) {
+      if (dim === maxDim && q >= initialQuality) continue;
       const candidate = canvas.toDataURL(mimeType, q);
       if (candidate.startsWith(`data:${mimeType}`)) {
         bestUrl = candidate;
@@ -127,8 +165,16 @@ export async function uploadCompressedImage(
   file: File,
   options: UploadImageOptions = {}
 ): Promise<string> {
-  const dataUrl = await compressImageFile(file, options);
   const folder = options.folder || 'products';
+  const isProduct = folder === 'products';
+  const dataUrl = await compressImageFile(file, {
+    maxDim: options.maxDim ?? (isProduct ? 800 : 720),
+    minDim: options.minDim ?? (isProduct ? 640 : 540),
+    quality: options.quality ?? (isProduct ? 0.84 : 0.72),
+    targetMaxBytes:
+      options.targetMaxBytes ?? (isProduct ? DEFAULT_PRODUCT_TARGET_BYTES : DEFAULT_PROOF_TARGET_BYTES),
+    enhance: options.enhance ?? isProduct,
+  });
 
   try {
     const token = getAuthToken();

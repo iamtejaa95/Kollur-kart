@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  ImagePlus,
   KeyRound,
   LayoutGrid,
   Milk,
@@ -49,6 +50,7 @@ import {
   slugifyCategoryId,
 } from '../lib/economics';
 import { playClickTick, playSuccessChime } from '../lib/audio';
+import { uploadCompressedImage } from '../lib/imageUpload';
 import type { ExportFormat } from '../lib/export';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import {
@@ -62,6 +64,7 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
+import { WorkspaceWeeklySummaryCard } from './WorkspaceWeeklySummaryCard';
 import type {
   AppStatePayload,
   CardDensityMode,
@@ -112,6 +115,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const [shopUpiDrafts, setShopUpiDrafts] = useState<Record<string, { upi_id: string; upi_name: string }>>({});
   const [shopHoursDrafts, setShopHoursDrafts] = useState<Record<string, { open_time: string; close_time: string }>>({});
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [newCategoryImage, setNewCategoryImage] = useState('');
+  const [uploadingCategoryImg, setUploadingCategoryImg] = useState(false);
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
 
   const [staffPhone, setStaffPhone] = useState('');
@@ -275,13 +280,38 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       setNotice(`Category "${label}" already exists.`);
       return;
     }
-    const next = [...categories, { id, label }];
+    const next = [
+      ...categories,
+      { id, label, ...(newCategoryImage.trim() ? { image: newCategoryImage.trim() } : {}) },
+    ];
     void exec(
       () => adminUpdateConfig({ categories: next }),
       `Added category "${label}".`
     ).then(() => {
       setNewCategoryLabel('');
+      setNewCategoryImage('');
     });
+  };
+
+  const handleCategoryImageUpload = async (file?: File) => {
+    if (!file) return;
+    setUploadingCategoryImg(true);
+    try {
+      const url = await uploadCompressedImage(file, {
+        maxDim: 640,
+        minDim: 480,
+        quality: 0.82,
+        targetMaxBytes: 75 * 1024,
+        enhance: true,
+        folder: 'products',
+      });
+      setNewCategoryImage(url);
+      setNotice('Category image uploaded and ready.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to upload category image.');
+    } finally {
+      setUploadingCategoryImg(false);
+    }
   };
 
   const handleDeleteCategory = (catId: string, catLabel: string) => {
@@ -804,12 +834,14 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         </div>
       )}
 
-      {/* TAB: One-Click Data & Billing Downloads (files only, zero on-screen data dump) */}
+      {/* TAB: Weekly Google Sheets/Drive Summaries + One-Click Local Downloads */}
       {adminTab === 'downloads' && (
-        <section
-          className="p-5 sm:p-6 rounded-2xl space-y-4"
-          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-        >
+        <div className="space-y-4">
+          <WorkspaceWeeklySummaryCard state={state} />
+          <section
+            className="p-5 sm:p-6 rounded-2xl space-y-4"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
           <div>
             <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
               Billing &amp; Full Data Downloads
@@ -879,6 +911,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             ))}
           </div>
         </section>
+        </div>
       )}
 
       {/* TAB: App & Updates */}
@@ -1806,23 +1839,68 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
           </span>
         </div>
 
-        <form onSubmit={handleAddCategory} className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={newCategoryLabel}
-            onChange={(e) => setNewCategoryLabel(e.target.value)}
-            placeholder="New category (e.g. Fruits, Bakery, Pooja)"
-            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs sm:text-sm"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
-            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-          >
-            <Plus size={14} aria-hidden="true" />
-            <span>Add Category</span>
-          </button>
+        <form onSubmit={handleAddCategory} className="space-y-2.5">
+          <div className="flex flex-wrap gap-2 items-center">
+            <input
+              type="text"
+              value={newCategoryLabel}
+              onChange={(e) => setNewCategoryLabel(e.target.value)}
+              placeholder="New category (e.g. Fruits, Bakery, Pooja)"
+              className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs sm:text-sm"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+            <label
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'var(--kk-canvas)',
+                border: '1px solid var(--kk-border-strong)',
+                color: 'var(--kk-ink)',
+                opacity: uploadingCategoryImg ? 0.6 : 1,
+              }}
+            >
+              <ImagePlus size={14} aria-hidden="true" />
+              <span>{uploadingCategoryImg ? 'Uploading...' : newCategoryImage ? 'Change Image' : 'Upload Image'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                disabled={uploadingCategoryImg}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleCategoryImageUpload(file);
+                }}
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={uploadingCategoryImg}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
+              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>Add Category</span>
+            </button>
+          </div>
+          {newCategoryImage && (
+            <div className="flex items-center gap-2.5 text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+              <img
+                src={newCategoryImage}
+                alt="Category preview"
+                className="w-10 h-10 rounded-xl object-cover"
+                referrerPolicy="no-referrer"
+              />
+              <span>Image ready for new category</span>
+              <button
+                type="button"
+                onClick={() => setNewCategoryImage('')}
+                className="underline cursor-pointer"
+                style={{ color: 'var(--kk-status-red)' }}
+              >
+                Remove
+              </button>
+            </div>
+          )}
         </form>
 
         <div className="flex flex-wrap gap-2 pt-1">
@@ -1838,6 +1916,15 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   color: 'var(--kk-ink)',
                 }}
               >
+                {cat.image && (
+                  <img
+                    src={cat.image}
+                    alt=""
+                    aria-hidden="true"
+                    className="w-5 h-5 rounded-md object-cover shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
                 <span>{cat.label}</span>
                 {confirming ? (
                   <>

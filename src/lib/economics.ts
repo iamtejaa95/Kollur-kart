@@ -737,3 +737,97 @@ export function calculateEnhancedBill(
     totalInr,
   };
 }
+
+/** Strict 25+ visibility rule: hide like count and label until at least 25 likes. */
+export function shouldShowLikeCount(likesCount?: number | null): boolean {
+  return typeof likesCount === 'number' && Number.isFinite(likesCount) && likesCount >= 25;
+}
+
+export function formatClock12h(date: Date): string {
+  const h24 = date.getHours();
+  const mins = date.getMinutes();
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+export interface AvailableDeliverySlotOption {
+  id: DeliverySlot;
+  label: string;
+  hint: string;
+  preferred?: boolean;
+}
+
+/**
+ * Computes delivery slot choices anchored to the customer's current local time.
+ * Automatically excludes daytime slots whose delivery window has already finished today.
+ */
+export function getAvailableDeliverySlots(
+  now: Date = new Date(),
+  shop?: Pick<Shop, 'is_open' | 'is_approved' | 'open_time' | 'close_time'> | null
+): {
+  slots: AvailableDeliverySlotOption[];
+  preferredSlotId: DeliverySlot;
+  currentTimeLabel: string;
+} {
+  const currentMin = now.getHours() * 60 + now.getMinutes();
+  const shopOpenNow = shop ? isShopCurrentlyOpen(shop, now) : true;
+  const slots: AvailableDeliverySlotOption[] = [];
+
+  if (shopOpenNow) {
+    const etaDate = new Date(now.getTime() + 25 * 60000);
+    slots.push({
+      id: 'now',
+      label: 'Deliver Now',
+      hint: `Arrives ~${formatClock12h(etaDate)}`,
+      preferred: true,
+    });
+  }
+
+  // Morning 6–8 AM (hide at or after 7:45 AM when today's window is ending/finished)
+  if (currentMin < 7 * 60 + 45) {
+    slots.push({
+      id: 'morning_6_8',
+      label: 'Morning 6–8 AM',
+      hint: currentMin < 6 * 60 ? 'Today · Starts 6:00 AM' : 'Live slot · Until 8:00 AM',
+      preferred: !shopOpenNow && slots.length === 0,
+    });
+  }
+
+  // Midday 12–2 PM (hide at or after 1:45 PM)
+  if (currentMin < 13 * 60 + 45) {
+    slots.push({
+      id: 'midday_12_2',
+      label: 'Midday 12–2 PM',
+      hint: currentMin < 12 * 60 ? 'Today · 12:00–2:00 PM' : 'Live slot · Until 2:00 PM',
+      preferred: !shopOpenNow && slots.length === 0,
+    });
+  }
+
+  // Evening 5–7 PM (hide at or after 6:45 PM)
+  if (currentMin < 18 * 60 + 45) {
+    slots.push({
+      id: 'evening_5_7',
+      label: 'Evening 5–7 PM',
+      hint: currentMin < 17 * 60 ? 'Today · 5:00–7:00 PM' : 'Live slot · Until 7:00 PM',
+      preferred: !shopOpenNow && slots.length === 0,
+    });
+  }
+
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  slots.push({
+    id: 'tomorrow_6_8',
+    label: 'Tomorrow 6–8 AM',
+    hint: `${dayNames[tomorrow.getDay()]} · 6:00–8:00 AM`,
+    preferred: !shopOpenNow && slots.length === 0,
+  });
+
+  const preferredSlotId = slots.find((s) => s.preferred)?.id || slots[0].id;
+  return {
+    slots,
+    preferredSlotId,
+    currentTimeLabel: formatClock12h(now),
+  };
+}

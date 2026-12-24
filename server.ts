@@ -926,11 +926,11 @@ async function startServer() {
     const phone = resolved.phone;
     const cleanDigits = phone.replace(/\D/g, '');
 
-    // Admin shortcut (typing 9963 OR admin phone number) routes directly to private Admin PIN screen
-    if (resolved.allow && resolved.allow.role === 'admin') {
+    // Admin shortcut strictly requires the private shortcut code (9963), never a mobile number
+    if (resolved.usedCode && resolved.allow && resolved.allow.role === 'admin') {
       res.json({
         success: true,
-        phone_e164: resolved.usedCode ? 'Admin Shortcut' : phone,
+        phone_e164: 'Admin Shortcut',
         is_admin_shortcut: true,
         admin_setup_required: !isAdminCodeConfigured(),
         admin_code_required: isAdminCodeConfigured(),
@@ -966,7 +966,7 @@ async function startServer() {
     }
 
     if (cleanDigits.length < 10) {
-      res.status(400).json({ error: 'Enter a valid 10-digit WhatsApp number or assigned partner code.' });
+      res.status(400).json({ error: 'Please enter a valid 10-digit WhatsApp number.' });
       return;
     }
 
@@ -1007,8 +1007,7 @@ async function startServer() {
       openwa_sent: gatewaySent,
       waha_sent: wahaSent,
       gateway_provider: wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
-      resolved_role: resolved.allow?.role ?? 'customer',
-      resolved_label: resolved.allow?.label ?? undefined,
+      resolved_role: 'customer',
       message: wahaSent
         ? `Verification code sent via WAHA to WhatsApp (+${waPhone}).`
         : openwaSent
@@ -1026,7 +1025,7 @@ async function startServer() {
     const adminCode = String(req.body?.admin_code ?? '').trim();
     const resolved = resolveLoginIdentifier(raw);
 
-    if (!resolved.allow || resolved.allow.role !== 'admin') {
+    if (!resolved.usedCode || !resolved.allow || resolved.allow.role !== 'admin') {
       res.status(403).json({ error: 'Admin identifier not recognized.' });
       return;
     }
@@ -1094,58 +1093,20 @@ async function startServer() {
       return;
     }
 
-    const allow = resolved.allow;
-
-    if (allow && allow.role === 'admin') {
-      if (!isAdminCodeConfigured()) {
-        res.json({
-          status: 'admin_setup_required',
-          phone_e164: phone,
-        });
-        return;
-      }
-      if (!adminCode) {
-        res.json({
-          status: 'admin_code_required',
-          phone_e164: phone,
-        });
-        return;
-      }
-      if (!verifyAdminCode(adminCode)) {
-        res.status(403).json({ error: 'Incorrect admin security code. Please try again.' });
-        return;
-      }
-      delete pendingOtps[phone];
-      const token = signSessionToken(phone, 'admin');
-      const refresh = issueRefreshToken(phone, 'admin');
-      res.json({
-        status: 'authenticated',
-        phone_e164: phone,
-        role: 'admin' as PortalRole,
-        shop_id: null,
-        rider_id: null,
-        label: allow.label,
-        token,
-        refresh_token: refresh.refresh_token,
-        refresh_expires_at: refresh.refresh_expires_at,
-        using_env_code: getEnvAdminCode().length > 0,
-        profile: userProfiles[phone] ?? null,
-      });
-      return;
-    }
-
+    // Phone-number OTP logins strictly authenticate as 'customer' only.
+    // Admin, shopkeeper, and rider accounts must sign in using their assigned login code.
     delete pendingOtps[phone];
-    const role: PortalRole = allow ? allow.role : 'customer';
+    const role: PortalRole = 'customer';
     const token = signSessionToken(phone, role);
     const refresh = issueRefreshToken(phone, role);
-    const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: allow?.label ?? 'Verified Resident' });
+    const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: 'Verified Resident' });
     res.json({
       status: 'authenticated',
       phone_e164: phone,
       role,
-      shop_id: allow?.shop_id ?? null,
-      rider_id: allow?.rider_id ?? null,
-      label: allow?.label ?? savedProfile?.full_name ?? 'Verified Resident',
+      shop_id: null,
+      rider_id: null,
+      label: savedProfile?.full_name ?? 'Verified Resident',
       token,
       refresh_token: refresh.refresh_token,
       refresh_expires_at: refresh.refresh_expires_at,
@@ -1258,12 +1219,9 @@ async function startServer() {
       res.status(409).json({ error: 'Admin security code is already configured.' });
       return;
     }
-    const allow = resolved.allow && resolved.allow.role === 'admin' ? resolved.allow : null;
-    const record = pendingOtps[phone];
-    const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-    const isShortcutSetup = resolved.usedCode && allow !== null;
-    if (!allow || (!isShortcutSetup && (otp.length !== 4 || !isMatchingDispatched))) {
-      res.status(403).json({ error: 'Only the verified admin number with a valid OTP or shortcut can set the initial admin code.' });
+    const allow = resolved.usedCode && resolved.allow && resolved.allow.role === 'admin' ? resolved.allow : null;
+    if (!allow) {
+      res.status(403).json({ error: 'Only the private admin code can set the initial admin PIN.' });
       return;
     }
     if (!/^\d{4,12}$/.test(newCode)) {
@@ -2194,6 +2152,23 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/products/:id/like', (req, res) => {
+    const prod = db.products.find((p) => p.id === req.params.id);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const liked = Boolean(req.body?.liked);
+    const current =
+      typeof prod.likes_count === 'number' && Number.isFinite(prod.likes_count)
+        ? prod.likes_count
+        : 0;
+    const next = Math.max(0, current + (liked ? 1 : -1));
+    prod.likes_count = next;
+    saveDatabase(db);
+    res.json({ product_id: prod.id, likes_count: next });
+  });
+
   // Cash ledger settlement sign-off or dispute
   app.post('/api/ledger/:id/settle', (req, res) => {
     const entry = db.ledger.find((l) => l.id === req.params.id);
@@ -2250,10 +2225,93 @@ async function startServer() {
       is_milk: Boolean(payload.is_milk),
       is_restricted_blocked: false,
       thumb_url: safeThumb || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+      description:
+        typeof payload.description === 'string' && payload.description.trim()
+          ? payload.description.trim().slice(0, 400)
+          : undefined,
+      likes_count: 0,
     };
     db.products.unshift(newProduct);
     saveDatabase(db);
     res.status(201).json({ product: newProduct });
+  });
+
+  app.post('/api/products/bulk', (req, res) => {
+    const shopId = typeof req.body?.shop_id === 'string' ? req.body.shop_id.trim() : '';
+    const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Partial<ShopProduct>>) : [];
+    if (!shopId || !db.shops.some((s) => s.id === shopId)) {
+      res.status(400).json({ error: 'Valid shop_id is required for bulk catalog import.' });
+      return;
+    }
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'No items provided in bulk payload.' });
+      return;
+    }
+    if (rawItems.length > 250) {
+      res.status(400).json({ error: 'Maximum 250 products per bulk import batch.' });
+      return;
+    }
+
+    const created: ShopProduct[] = [];
+    const skipped: string[] = [];
+    const baseTs = Date.now();
+
+    rawItems.forEach((payload, idx) => {
+      const englishName = payload?.name_i18n?.en?.trim() || '';
+      if (!englishName) {
+        skipped.push(`Row ${idx + 1}: Missing item name.`);
+        return;
+      }
+      if (isRestrictedItemQuery(englishName)) {
+        skipped.push(`${englishName}: Restricted non-grocery item skipped.`);
+        return;
+      }
+
+      const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
+      const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
+      const monthlySubPrice =
+        typeof payload.monthly_sub_price_inr === 'number' && payload.monthly_sub_price_inr > 0
+          ? Math.round(payload.monthly_sub_price_inr)
+          : undefined;
+      const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
+
+      const newProduct: ShopProduct = {
+        id: `p-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        shop_id: shopId,
+        name_i18n: {
+          en: englishName.slice(0, 80),
+          te: (payload.name_i18n?.te || englishName).trim().slice(0, 80),
+          hi: (payload.name_i18n?.hi || englishName).trim().slice(0, 80),
+          ur: (payload.name_i18n?.ur || englishName).trim().slice(0, 80),
+        },
+        category: slugifyCategoryId(String(payload.category || 'staples')) || 'staples',
+        unit_label: (payload.unit_label || '1 unit').trim().slice(0, 40) || '1 unit',
+        price_inr: priceInr,
+        mrp_inr: mrpInr,
+        monthly_sub_price_inr: monthlySubPrice,
+        is_combo: Boolean(payload.is_combo),
+        combo_items: Array.isArray(payload.combo_items) ? payload.combo_items : [],
+        in_stock: payload.in_stock !== false,
+        is_milk: Boolean(payload.is_milk),
+        is_restricted_blocked: false,
+        thumb_url: safeThumb || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+        description:
+          typeof payload.description === 'string' && payload.description.trim()
+            ? payload.description.trim().slice(0, 400)
+            : undefined,
+        likes_count: 0,
+      };
+      created.push(newProduct);
+    });
+
+    if (created.length === 0) {
+      res.status(400).json({ error: skipped[0] || 'No valid grocery items found to import.' });
+      return;
+    }
+
+    db.products = [...created, ...db.products];
+    saveDatabase(db);
+    res.status(201).json({ products: created, skipped });
   });
 
   app.patch('/api/products/:id', (req, res) => {
@@ -2299,6 +2357,14 @@ async function startServer() {
     if (typeof req.body?.name === 'string' && req.body.name.trim()) {
       const cleanName = req.body.name.trim().slice(0, 80);
       prod.name_i18n = { ...prod.name_i18n, en: cleanName };
+    }
+    if (typeof req.body?.description === 'string') {
+      const cleanDesc = req.body.description.trim().slice(0, 400);
+      if (cleanDesc) {
+        prod.description = cleanDesc;
+      } else {
+        delete prod.description;
+      }
     }
     if (typeof req.body?.thumb_url === 'string') {
       const safeThumb = sanitizeProductThumbUrl(req.body.thumb_url);

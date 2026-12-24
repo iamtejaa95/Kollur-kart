@@ -12,6 +12,10 @@ export const STORAGE_KEYS = {
   session: 'kk_session_v1',
   onboarding: 'kk_has_seen_onboarding_v1',
   seenTips: 'kk_seen_tips_v1',
+  themePref: 'kk_theme_pref_v1',
+  themeHeaderDone: 'kk_theme_header_done_v1',
+  firstAddPopupDone: 'kk_first_add_popup_done_v1',
+  likedProducts: 'kk_liked_products_v1',
 } as const;
 
 export interface PersistedSession {

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import {
   ArrowRight,
   Minus,
@@ -12,8 +13,18 @@ import {
   formatFullFlatLabel,
   validateKolluruAddress,
 } from '../lib/economics';
+import {
+  SWIPE_REVEAL_WIDTH,
+  computeSwipeOffsetPx,
+  getOffsetForSide,
+  hasSeenCartSwipeHint,
+  markCartSwipeHintSeen,
+  resolveSwipeRelease,
+  type SwipeOpenSide,
+} from '../lib/cartSwipe';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { useScrollLock } from '../lib/useScrollLock';
 import type {
   CartEntry,
   ComplexId,
@@ -39,12 +50,335 @@ interface CartDockAndSheetProps {
   errorMsg: string | null;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
+  onRemoveItem: (product: ShopProduct) => void;
   onClearCart: () => void;
   onContinueToCheckout: () => void;
 }
 
+interface SwipeableCartItemProps {
+  entry: CartEntry;
+  product: ShopProduct;
+  lang: Language;
+  isOpenSide: SwipeOpenSide;
+  shouldPeekHint: boolean;
+  onOpenSideChange: (side: SwipeOpenSide) => void;
+  onAdd: (product: ShopProduct) => void;
+  onDecrement: (product: ShopProduct) => void;
+  onRemoveItem: (product: ShopProduct) => void;
+}
+
 /**
- * Bottom-right rounded-rectangle Checkout dock morphing into the full itemized Cart & Bill sheet.
+ * Tactile bidirectional swipeable cart item card:
+ * - First slide left or right snaps open to reveal a rounded red trash bin.
+ * - Second slide in the same direction or tapping the red bin deletes the item.
+ * - First-time users silently see a single gentle peek animation (no explanatory text).
+ */
+function SwipeableCartItem({
+  entry,
+  product,
+  lang,
+  isOpenSide,
+  shouldPeekHint,
+  onOpenSideChange,
+  onAdd,
+  onDecrement,
+  onRemoveItem,
+}: SwipeableCartItemProps) {
+  const title = pickText(product.name_i18n, lang);
+  const [dragOffset, setDragOffset] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const [peekOffset, setPeekOffset] = useState<number | null>(null);
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startSide: SwipeOpenSide;
+    locked: 'none' | 'horizontal' | 'vertical';
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!shouldPeekHint) return undefined;
+    const t1 = window.setTimeout(() => {
+      setPeekOffset(-72);
+    }, 480);
+    const t2 = window.setTimeout(() => {
+      setPeekOffset(0);
+    }, 1220);
+    const t3 = window.setTimeout(() => {
+      setPeekOffset(null);
+      markCartSwipeHintSeen();
+    }, 1680);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [shouldPeekHint]);
+
+  const activeOffset = isDragging
+    ? dragOffset
+    : peekOffset !== null
+      ? peekOffset
+      : isRemoving
+        ? (isOpenSide === 'right' ? 380 : -380)
+        : getOffsetForSide(isOpenSide);
+
+  const showLeftBin = activeOffset > 4;
+  const showRightBin = activeOffset < -4;
+
+  const triggerDelete = () => {
+    if (isRemoving) return;
+    playClickTick();
+    setIsRemoving(true);
+    window.setTimeout(() => {
+      onRemoveItem(product);
+    }, 210);
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startSide: isOpenSide,
+      locked: 'none',
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+
+    if (d.locked === 'none') {
+      if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        d.locked = 'vertical';
+        dragRef.current = null;
+        return;
+      }
+      if (Math.abs(dx) >= 5) {
+        d.locked = 'horizontal';
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore unsupported capture
+        }
+        setIsDragging(true);
+        setPeekOffset(null);
+      } else {
+        return;
+      }
+    }
+
+    if (d.locked === 'horizontal') {
+      d.moved = true;
+      setDragOffset(computeSwipeOffsetPx(d.startSide, dx));
+    }
+  };
+
+  const finishDrag = (e: PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const wasHorizontal = d.locked === 'horizontal';
+    dragRef.current = null;
+    setIsDragging(false);
+    setDragOffset(0);
+
+    if (wasHorizontal) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      const { nextSide, shouldDelete } = resolveSwipeRelease(d.startSide, dx);
+      if (shouldDelete) {
+        triggerDelete();
+      } else {
+        onOpenSideChange(nextSide);
+      }
+    } else if (isOpenSide !== 'closed') {
+      onOpenSideChange('closed');
+    }
+  };
+
+  return (
+    <div
+      className="relative overflow-hidden rounded-[22px] transition-all duration-300"
+      style={{
+        maxHeight: isRemoving ? 0 : 140,
+        opacity: isRemoving ? 0 : 1,
+        transform: isRemoving ? 'scale(0.92)' : 'scale(1)',
+        marginBottom: isRemoving ? 0 : 10,
+        transitionTimingFunction: 'cubic-bezier(0.22, 1.18, 0.36, 1)',
+      }}
+      data-swipe-side={isOpenSide}
+      data-testid={`cart-item-${product.id}`}
+    >
+      {/* Left-side Soft Pink Trash Bin (revealed when sliding RIGHT) */}
+      <button
+        type="button"
+        onClick={triggerDelete}
+        aria-label={`Delete ${title}`}
+        tabIndex={showLeftBin ? 0 : -1}
+        className="absolute inset-y-0 start-0 flex items-center justify-center rounded-[20px] cursor-pointer transition-opacity duration-150"
+        style={{
+          width: SWIPE_REVEAL_WIDTH - 8,
+          backgroundColor: 'var(--kk-status-red-soft)',
+          color: 'var(--kk-status-red)',
+          opacity: showLeftBin ? 1 : 0,
+          pointerEvents: showLeftBin ? 'auto' : 'none',
+        }}
+      >
+        <Trash2 size={20} strokeWidth={2.1} aria-hidden="true" />
+      </button>
+
+      {/* Right-side Soft Pink Trash Bin (revealed when sliding LEFT) */}
+      <button
+        type="button"
+        onClick={triggerDelete}
+        aria-label={`Delete ${title}`}
+        tabIndex={showRightBin ? 0 : -1}
+        className="absolute inset-y-0 end-0 flex items-center justify-center rounded-[20px] cursor-pointer transition-opacity duration-150"
+        style={{
+          width: SWIPE_REVEAL_WIDTH - 8,
+          backgroundColor: 'var(--kk-status-red-soft)',
+          color: 'var(--kk-status-red)',
+          opacity: showRightBin ? 1 : 0,
+          pointerEvents: showRightBin ? 'auto' : 'none',
+        }}
+      >
+        <Trash2 size={20} strokeWidth={2.1} aria-hidden="true" />
+      </button>
+
+      {/* Sliding opaque foreground card */}
+      <div
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        className="relative z-10 p-2.5 flex items-center gap-3 rounded-[22px] touch-pan-y select-none cursor-grab active:cursor-grabbing"
+        style={{
+          background: 'var(--kk-cart-item-bg)',
+          boxShadow: 'var(--kk-cart-item-shadow)',
+          transform: `translate3d(${activeOffset}px, 0, 0)`,
+          transition: isDragging
+            ? 'none'
+            : 'transform 340ms cubic-bezier(0.32, 1.18, 0.54, 1)',
+        }}
+      >
+        {/* Crisp rounded thumbnail */}
+        <div
+          className="w-14 h-14 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center"
+          style={{
+            backgroundColor: 'var(--kk-studio-bg)',
+            border: '1px solid var(--kk-border)',
+          }}
+        >
+          {product.thumb_url ? (
+            <img
+              src={product.thumb_url}
+              alt={title}
+              draggable={false}
+              className="w-full h-full object-cover scale-[1.12]"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <ShoppingBasket size={20} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+          )}
+        </div>
+
+        {/* Title + unit + stepper */}
+        <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p
+                className="text-[13.5px] font-semibold leading-tight line-clamp-1"
+                style={{ color: 'var(--kk-ink)' }}
+              >
+                {title}
+              </p>
+              <p className="text-[11px] tabular-nums mt-0.5 truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
+                {product.unit_label}
+              </p>
+            </div>
+            <span
+              key={`lt-${entry.qty}`}
+              dir="ltr"
+              className="kk-num-bump px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums shrink-0"
+              style={{
+                backgroundColor: 'var(--kk-surface-muted)',
+                color: 'var(--kk-ink)',
+              }}
+            >
+              {formatINR(product.price_inr * entry.qty)}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div
+              key={`cs-${entry.qty}`}
+              data-active="true"
+              className="kk-qty-stepper inline-flex items-center rounded-full"
+              style={{
+                backgroundColor: 'var(--kk-canvas)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  onDecrement(product);
+                }}
+                aria-label={`Remove one ${title}`}
+                className="w-7 h-6 flex items-center justify-center cursor-pointer active:scale-90 morph-fast"
+                style={{ color: 'var(--kk-ink)' }}
+              >
+                <Minus size={12} />
+              </button>
+              <span
+                key={`cq-${entry.qty}`}
+                dir="ltr"
+                className="kk-num-bump w-6 text-center text-xs font-bold tabular-nums"
+                style={{ color: 'var(--kk-ink)' }}
+              >
+                {entry.qty}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  onAdd(product);
+                }}
+                aria-label={`Add one ${title}`}
+                className="w-7 h-6 flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--kk-primary)' }}
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+            <span dir="ltr" className="text-[11px] tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+              {formatINR(product.price_inr)} ea
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Floating Cart dock morphing into the notched deep-olive Cart popup sheet
+ * with silent bidirectional swipe-to-delete on every item.
  */
 export function CartDockAndSheet({
   open,
@@ -62,10 +396,14 @@ export function CartDockAndSheet({
   errorMsg,
   onAdd,
   onDecrement,
+  onRemoveItem,
   onClearCart,
   onContinueToCheckout,
 }: CartDockAndSheetProps) {
+  useScrollLock(open);
   const addressCheck = validateKolluruAddress(selectedComplex, blockTower, flatNo, isInsideKolluru2Bhk);
+  const [openSwipeMap, setOpenSwipeMap] = useState<Record<string, SwipeOpenSide>>({});
+  const [hintArmed, setHintArmed] = useState(false);
 
   const lines = cart
     .map((entry) => {
@@ -75,12 +413,20 @@ export function CartDockAndSheet({
     })
     .filter((item): item is { entry: CartEntry; product: ShopProduct } => item !== null);
 
+  useEffect(() => {
+    if (open && lines.length > 0 && !hasSeenCartSwipeHint()) {
+      setHintArmed(true);
+    } else if (!open) {
+      setOpenSwipeMap({});
+      setHintArmed(false);
+    }
+  }, [open, lines.length]);
+
   const activeShop = lines.length > 0 ? shops.find((s) => s.id === lines[0].product.shop_id) : undefined;
   const subtotal = lines.reduce((sum, l) => sum + l.product.price_inr * l.entry.qty, 0);
   const itemCount = lines.reduce((sum, l) => sum + l.entry.qty, 0);
   const shopComplex = activeShop?.complex_id ?? selectedComplex;
   const bill = calculateBill(subtotal, itemCount, selectedComplex, shopComplex, config);
-
 
   const freeDeliverySuggestions =
     activeShop && bill.remainingForFreeDeliveryInr > 0
@@ -97,10 +443,11 @@ export function CartDockAndSheet({
 
   return (
     <>
-      {/* Floating Cart Card + Bottom Free-Delivery Bar (visible ONLY after adding items) */}
+      {/* Floating Cart Card + Bottom Free-Delivery Bar */}
       {!open && itemCount > 0 && (
         <div
-          className="fixed bottom-[88px] inset-x-4 md:inset-x-auto md:bottom-24 md:end-5 z-40 kk-card-morph-in"
+          className="fixed bottom-[88px] left-1/2 md:left-auto md:right-5 md:bottom-24 w-[calc(100%-2rem)] max-w-[440px] md:w-auto md:min-w-[290px] z-40 kk-cart-dock-enter"
+          style={{ transform: 'translate3d(-50%, 0, 0)' }}
           data-coach="dock"
         >
           <button
@@ -112,7 +459,7 @@ export function CartDockAndSheet({
             aria-label={`${dict.cartLabel}: ${itemCount} ${dict.itemsWord}, ${formatINR(bill.totalInr)}`}
             className="w-full md:min-w-[280px] overflow-hidden text-start cursor-pointer kk-morph-card"
             style={{
-              backgroundColor: 'var(--kk-primary)',
+              background: 'var(--kk-primary-grad)',
               color: 'var(--kk-primary-contrast)',
               boxShadow: 'var(--kk-shadow-dock)',
             }}
@@ -155,7 +502,6 @@ export function CartDockAndSheet({
               </span>
             </div>
 
-            {/* Free-delivery progress bar attached to bottom of Cart card */}
             <div
               className="px-4 pb-2.5 pt-2 space-y-1.5"
               style={{
@@ -181,14 +527,16 @@ export function CartDockAndSheet({
               </div>
               <div
                 className="h-1.5 w-full rounded-full overflow-hidden"
-                style={{ backgroundColor: 'rgba(245, 234, 222, 0.28)' }}
+                style={{ backgroundColor: 'rgba(248, 249, 244, 0.24)' }}
               >
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className="h-full w-full rounded-full kk-free-bar-fill"
                   style={{
-                    width: `${bill.freeDeliveryProgressPct}%`,
-                    backgroundColor:
-                      bill.remainingForFreeDeliveryInr === 0 ? '#72D8A6' : 'var(--kk-accent)',
+                    transform: `scaleX(${Math.max(0, Math.min(1, bill.freeDeliveryProgressPct / 100))})`,
+                    background:
+                      bill.remainingForFreeDeliveryInr === 0
+                        ? 'linear-gradient(90deg, #9EE078 0%, #D4F0A0 100%)'
+                        : 'linear-gradient(90deg, #B5D26B 0%, #E4F0A8 100%)',
                   }}
                 />
               </div>
@@ -197,7 +545,7 @@ export function CartDockAndSheet({
         </div>
       )}
 
-      {/* Expanded Cart & Bill Sheet */}
+      {/* Expanded Notched Cart Sheet */}
       {open && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-end sm:p-5"
@@ -213,34 +561,48 @@ export function CartDockAndSheet({
 
           <div
             data-coach="cart-sheet"
-            className="relative z-10 w-full sm:max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+            className="relative z-10 w-full sm:max-w-[430px] max-h-[92vh] flex flex-col overflow-hidden rounded-t-[32px] sm:rounded-[32px] kk-cart-shell kk-picker-morph-in"
             style={{
-              backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
               boxShadow: 'var(--kk-shadow)',
             }}
           >
-            {/* Header */}
-            <div
-              className="flex items-center justify-between gap-4 px-5 py-4"
-              style={{ borderBottom: '1px solid var(--kk-border)' }}
-            >
-              <div>
-                <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                  {dict.yourBillTitle}
+            {/* Cream/White Top Header Strip */}
+            <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3.5">
+              <div className="min-w-0">
+                <h2 className="font-display text-[21px] font-extrabold tracking-tight leading-tight truncate" style={{ color: 'var(--kk-ink)' }}>
+                  {(() => {
+                    const words = dict.yourBillTitle.split(/\s+/);
+                    const last = words.pop() || '';
+                    return (
+                      <>
+                        {words.join(' ')}{' '}
+                        <span className="kk-poster-word">{last}</span>
+                      </>
+                    );
+                  })()}
                 </h2>
-                {activeShop && (
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-                    {pickText(activeShop.name_i18n, lang)}
-                    <span aria-hidden="true"> · </span>
-                    <span dir="ltr">
-                      C{selectedComplex} · {blockTower}
-                      {flatNo ? ` · ${formatFullFlatLabel(flatNo)}` : ''}
-                    </span>
-                  </p>
-                )}
+                <p className="text-xs mt-1 truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <span dir="ltr">
+                    C{selectedComplex} · {blockTower}
+                    {flatNo ? ` · ${formatFullFlatLabel(flatNo)}` : ''}
+                  </span>
+                </p>
               </div>
-              <div className="flex items-center gap-2">
+
+              <div className="flex items-center gap-2 shrink-0">
+                {itemCount > 0 && (
+                  <span
+                    key={`badge-${itemCount}`}
+                    dir="ltr"
+                    className="kk-num-bump w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-extrabold tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--kk-cart-badge-bg)',
+                      color: 'var(--kk-cart-badge-ink)',
+                    }}
+                  >
+                    {itemCount}
+                  </span>
+                )}
                 {lines.length > 0 && (
                   <button
                     type="button"
@@ -251,11 +613,11 @@ export function CartDockAndSheet({
                     aria-label="Clear basket"
                     className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--kk-surface-muted)',
+                      backgroundColor: 'var(--kk-canvas)',
                       color: 'var(--kk-ink-muted)',
                     }}
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </button>
                 )}
                 <button
@@ -264,162 +626,99 @@ export function CartDockAndSheet({
                   aria-label={dict.close}
                   className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
                   style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
+                    backgroundColor: 'var(--kk-canvas)',
                     color: 'var(--kk-ink)',
                   }}
                 >
-                  <X size={18} />
+                  <X size={17} />
                 </button>
               </div>
             </div>
 
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-              {lines.length === 0 ? (
-                <div className="py-10 text-center space-y-3">
-                  <div className="flex justify-center kk-sticker-pop">
-                    <div className="kk-sticker-plate">
-                      <img
-                        src={IMAGES.artEmptyOrders}
-                        alt="Cute kitten peeking out of a grocery bag"
-                        className="h-32 w-auto object-contain kk-sticker"
-                      />
-                    </div>
+            {lines.length === 0 ? (
+              <div className="flex-1 overflow-y-auto px-6 py-12 text-center space-y-3">
+                <div className="flex justify-center kk-sticker-pop">
+                  <div className="kk-sticker-plate">
+                    <img
+                      src={IMAGES.artEmptyOrders}
+                      alt="Cute kitten peeking out of a grocery bag"
+                      className="h-32 w-auto object-contain kk-sticker"
+                    />
                   </div>
-                  <h3 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                    {dict.emptyCartTitle}
-                  </h3>
-                  <p className="text-sm max-w-xs mx-auto" style={{ color: 'var(--kk-ink-muted)' }}>
-                    {dict.emptyCartBody}
-                  </p>
                 </div>
-              ) : (
-                <>
-                  {/* Line items */}
-                  <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
-                    {lines.map(({ entry, product }) => {
-                      const title = pickText(product.name_i18n, lang);
-                      return (
-                        <div
-                          key={product.id}
-                          className="py-3 flex items-center justify-between gap-2"
-                          style={{ borderColor: 'var(--kk-border)' }}
-                        >
-                          <div className="min-w-0 flex-1 flex items-center gap-2.5">
-                            <div
-                              className="w-11 h-11 rounded-xl overflow-hidden shrink-0 flex items-center justify-center"
-                              style={{
-                                backgroundColor: 'var(--kk-surface-muted)',
-                                border: '1px solid var(--kk-border)',
-                              }}
-                            >
-                              {product.thumb_url ? (
-                                <img
-                                  src={product.thumb_url}
-                                  alt={title}
-                                  className="w-full h-full object-cover scale-[1.24] transition-transform duration-300"
-                                  referrerPolicy="no-referrer"
-                                />
-                              ) : (
-                                <ShoppingBasket size={18} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-medium leading-snug line-clamp-2" style={{ color: 'var(--kk-ink)' }}>
-                                {title}
-                              </p>
-                              <p className="text-xs tabular-nums mt-0.5" style={{ color: 'var(--kk-ink-subtle)' }}>
-                                <span dir="ltr">{formatINR(product.price_inr)}</span>
-                                <span aria-hidden="true"> · </span>
-                                <span>{product.unit_label}</span>
-                              </p>
-                            </div>
-                          </div>
+                <h3 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                  {dict.emptyCartTitle}
+                </h3>
+                <p className="text-sm max-w-xs mx-auto" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {dict.emptyCartBody}
+                </p>
+              </div>
+            ) : (
+              /* Deep Olive Notched Inner Cart Sheet */
+              <div className="flex-1 flex flex-col min-h-0 kk-cart-deep-sheet">
+                <div className="kk-cart-notch-handle shrink-0" aria-hidden="true" />
 
-                          <div
-                            className="flex items-center rounded-full shrink-0"
-                            style={{
-                              backgroundColor: 'var(--kk-surface-muted)',
-                              border: '1px solid var(--kk-border)',
-                            }}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playClickTick();
-                                onDecrement(product);
-                              }}
-                              aria-label={`Remove one ${title}`}
-                              className="w-7 h-7 flex items-center justify-center cursor-pointer"
-                              style={{ color: 'var(--kk-ink)' }}
-                            >
-                              <Minus size={13} />
-                            </button>
-                            <span
-                              dir="ltr"
-                              className="w-5 text-center text-xs font-semibold tabular-nums"
-                              style={{ color: 'var(--kk-ink)' }}
-                            >
-                              {entry.qty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playClickTick();
-                                onAdd(product);
-                              }}
-                              aria-label={`Add one ${title}`}
-                              className="w-7 h-7 flex items-center justify-center cursor-pointer"
-                              style={{ color: 'var(--kk-primary)' }}
-                            >
-                              <Plus size={13} />
-                            </button>
-                          </div>
-
-                          <span
-                            dir="ltr"
-                            className="min-w-[40px] text-end text-sm font-semibold tabular-nums shrink-0"
-                            style={{ color: 'var(--kk-ink)' }}
-                          >
-                            {formatINR(product.price_inr * entry.qty)}
-                          </span>
-                        </div>
-                      );
-                    })}
+                <div className="flex-1 overflow-y-auto px-4 pt-6 pb-4 space-y-4 kk-no-scrollbar">
+                  {/* Swipeable Line Items (zero instructional text) */}
+                  <div>
+                    {lines.map(({ entry, product }, idx) => (
+                      <SwipeableCartItem
+                        key={product.id}
+                        entry={entry}
+                        product={product}
+                        lang={lang}
+                        isOpenSide={openSwipeMap[product.id] ?? 'closed'}
+                        shouldPeekHint={hintArmed && idx === 0}
+                        onOpenSideChange={(side) => {
+                          setOpenSwipeMap((prev) => {
+                            if (side === 'closed') {
+                              const next = { ...prev };
+                              delete next[product.id];
+                              return next;
+                            }
+                            return { [product.id]: side };
+                          });
+                        }}
+                        onAdd={onAdd}
+                        onDecrement={onDecrement}
+                        onRemoveItem={onRemoveItem}
+                      />
+                    ))}
                   </div>
 
-                  {/* Transparent Bill Breakdown */}
-                  <div
-                    className="p-4 rounded-2xl space-y-2.5 text-sm"
-                    style={{
-                      backgroundColor: 'var(--kk-canvas)',
-                      border: '1px solid var(--kk-border)',
-                    }}
-                  >
-                    <div className="flex justify-between">
-                      <span style={{ color: 'var(--kk-ink-muted)' }}>{dict.subtotal}</span>
-                      <span dir="ltr" className="font-medium tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                  {/* 389 Glowing Blush-Cream Notched Bill Ticket */}
+                  <div className="kk-cart-ticket px-5 py-5 space-y-3">
+                    <div className="flex justify-between text-xs font-medium">
+                      <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.subtotal}</span>
+                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
                         {formatINR(bill.subtotalInr)}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span style={{ color: 'var(--kk-ink-muted)' }}>{dict.deliveryFee}</span>
+                    <div className="flex justify-between text-xs font-medium">
+                      <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.deliveryFee}</span>
                       <span
                         dir="ltr"
-                        className="font-medium tabular-nums"
+                        className="font-semibold tabular-nums"
                         style={{
-                          color: bill.deliveryFeeInr === 0 ? 'var(--kk-status-green)' : 'var(--kk-ink)',
+                          color: bill.deliveryFeeInr === 0 ? '#236628' : 'var(--kk-cart-ticket-ink)',
                         }}
                       >
                         {bill.deliveryFeeInr === 0 ? dict.freeLabel : formatINR(bill.deliveryFeeInr)}
                       </span>
                     </div>
                     <div
-                      className="pt-2.5 flex justify-between text-base font-semibold"
-                      style={{ borderTop: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                      className="pt-3 flex items-end justify-between"
+                      style={{ borderTop: '1px dashed rgba(34, 47, 22, 0.22)' }}
                     >
-                      <span>{dict.totalPayable}</span>
-                      <span dir="ltr" className="tabular-nums">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--kk-cart-ticket-muted)' }}>
+                        {dict.totalPayable}
+                      </span>
+                      <span
+                        key={`bill-${bill.totalInr}`}
+                        dir="ltr"
+                        className="kk-num-bump font-display text-[26px] font-extrabold tracking-tight tabular-nums leading-none"
+                        style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                      >
                         {formatINR(bill.totalInr)}
                       </span>
                     </div>
@@ -427,29 +726,28 @@ export function CartDockAndSheet({
 
                   {bill.remainingForFreeDeliveryInr === 0 && (
                     <div
-                      className="flex items-center gap-3 p-2.5 rounded-2xl kk-sticker-pop"
+                      className="flex items-center gap-3 px-3 py-2.5 rounded-2xl kk-free-unlock-glow"
                       style={{
-                        backgroundColor: 'var(--kk-status-green-soft)',
-                        border: '1px solid var(--kk-status-green)',
+                        background: 'var(--kk-sheet-wash-green)',
                       }}
                     >
                       <div className="kk-sticker-plate shrink-0">
                         <img
                           src={IMAGES.artHappyCart}
                           alt="Sparkling grocery bag celebrating free delivery"
-                          className="h-12 w-auto object-contain kk-sticker"
+                          className="h-11 w-auto object-contain kk-sticker"
                         />
                       </div>
-                      <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-status-green)' }}>
-                        {dict.freeDeliveryUnlocked}! Set delivery slot, coupons &amp; payment on the next page.
+                      <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-sheet-ink)' }}>
+                        {dict.freeDeliveryUnlocked}! Set delivery slot &amp; payment next.
                       </p>
                     </div>
                   )}
 
                   {freeDeliverySuggestions.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-xs font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
-                        Quick add from {activeShop ? pickText(activeShop.name_i18n, lang) : 'this shop'} to reach{' '}
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-medium px-1" style={{ color: 'var(--kk-sheet-muted)' }}>
+                        Quick add to reach{' '}
                         <span dir="ltr">{formatINR(config.free_delivery_threshold_inr)}</span>
                       </p>
                       <div className="flex flex-wrap gap-2">
@@ -463,14 +761,13 @@ export function CartDockAndSheet({
                             }}
                             className="ps-1.5 pe-3 py-1.5 text-xs font-medium flex items-center gap-2 cursor-pointer kk-morph-btn"
                             style={{
-                              backgroundColor: 'var(--kk-canvas)',
-                              border: '1px solid var(--kk-border)',
-                              color: 'var(--kk-ink)',
+                              background: 'var(--kk-sheet-chip-bg)',
+                              color: 'var(--kk-sheet-chip-ink)',
                             }}
                           >
                             <span
                               className="w-6 h-6 rounded-lg overflow-hidden shrink-0 inline-flex items-center justify-center"
-                              style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                              style={{ backgroundColor: 'var(--kk-surface)' }}
                             >
                               {item.thumb_url ? (
                                 <img
@@ -481,11 +778,11 @@ export function CartDockAndSheet({
                                   referrerPolicy="no-referrer"
                                 />
                               ) : (
-                                <ShoppingBasket size={12} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+                                <ShoppingBasket size={12} style={{ color: 'var(--kk-sheet-accent)' }} aria-hidden="true" />
                               )}
                             </span>
                             <span className="max-w-[130px] truncate">{pickText(item.name_i18n, lang)}</span>
-                            <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                            <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-sheet-accent)' }}>
                               +{formatINR(item.price_inr)}
                             </span>
                           </button>
@@ -493,120 +790,98 @@ export function CartDockAndSheet({
                       </div>
                     </div>
                   )}
-                </>
-              )}
-            </div>
+                </div>
 
-            {/* Footer Checkout CTA + Bottom Free-Delivery Bar */}
-            {lines.length > 0 && (
-              <div
-                className="p-4 pb-safe space-y-2.5"
-                style={{ borderTop: '1px solid var(--kk-border)', backgroundColor: 'var(--kk-surface)' }}
-              >
-                {!addressCheck.valid && (
-                  <div
-                    className="p-2.5 rounded-xl flex items-center gap-2.5 kk-sticker-pop"
-                    style={{
-                      backgroundColor: 'var(--kk-status-red-soft)',
-                      border: '1px solid var(--kk-status-red)',
-                    }}
-                  >
-                    <div className="kk-sticker-plate shrink-0">
-                      <img
-                        src={IMAGES.artCatUnserviceable}
-                        alt="Apologetic cat sitting beside an empty box"
-                        className="h-12 w-auto object-contain kk-sticker"
-                      />
-                    </div>
-                    <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-status-red)' }}>
-                      {addressCheck.error}
-                    </p>
-                  </div>
-                )}
-
-                {errorMsg && (
-                  <div
-                    className="px-3 py-2.5 rounded-xl text-xs font-medium leading-relaxed"
-                    style={{
-                      backgroundColor: 'var(--kk-status-red-soft)',
-                      color: 'var(--kk-status-red)',
-                    }}
-                  >
-                    {errorMsg}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!addressCheck.valid}
-                  onClick={() => {
-                    playClickTick();
-                    onToggle(false);
-                    onContinueToCheckout();
-                  }}
-                  className="w-full py-3.5 px-5 kk-morph-btn text-sm font-semibold flex items-center justify-between cursor-pointer disabled:opacity-50"
-                  style={{
-                    backgroundColor: 'var(--kk-primary)',
-                    color: 'var(--kk-primary-contrast)',
-                  }}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <span>Continue to Checkout</span>
-                    <ArrowRight size={16} className="rtl:rotate-180" />
-                  </span>
-                  <span dir="ltr" className="tabular-nums">
-                    {formatINR(bill.totalInr)}
-                  </span>
-                </button>
-
-                {/* ₹299 Free-Delivery Bar on Cart card bottom */}
-                <div
-                  className="px-3 py-2.5 rounded-xl"
-                  style={{
-                    backgroundColor:
-                      bill.remainingForFreeDeliveryInr === 0
-                        ? 'var(--kk-status-green-soft)'
-                        : 'var(--kk-surface-muted)',
-                  }}
-                >
-                  <div className="flex items-center justify-between text-[11px] font-semibold mb-1.5">
-                    <span
+                {/* Footer Checkout CTA Pill + Free-Delivery Progress Bar */}
+                <div className="px-4 pt-2 pb-safe space-y-2.5 shrink-0">
+                  {!addressCheck.valid && (
+                    <div
+                      className="p-2.5 rounded-2xl flex items-center gap-2.5 kk-sticker-pop"
                       style={{
-                        color:
-                          bill.remainingForFreeDeliveryInr === 0
-                            ? 'var(--kk-status-green)'
-                            : 'var(--kk-ink)',
+                        backgroundColor: 'var(--kk-cart-error-bg)',
+                        color: 'var(--kk-cart-error-ink)',
                       }}
                     >
-                      {bill.remainingForFreeDeliveryInr === 0 ? (
-                        dict.freeDeliveryUnlocked
-                      ) : (
-                        <>
-                          <span dir="ltr" className="tabular-nums">
-                            {formatINR(bill.remainingForFreeDeliveryInr)}
-                          </span>{' '}
-                          {dict.addMoreForFree}
-                        </>
-                      )}
-                    </span>
-                    <span dir="ltr" className="tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {bill.freeDeliveryProgressPct}%
-                    </span>
-                  </div>
-                  <div
-                    className="h-1.5 w-full rounded-full overflow-hidden"
-                    style={{ backgroundColor: 'var(--kk-border)' }}
-                  >
+                      <div className="kk-sticker-plate shrink-0">
+                        <img
+                          src={IMAGES.artCatUnserviceable}
+                          alt="Apologetic cat sitting beside an empty box"
+                          className="h-11 w-auto object-contain kk-sticker"
+                        />
+                      </div>
+                      <p className="text-xs font-semibold leading-snug">{addressCheck.error}</p>
+                    </div>
+                  )}
+
+                  {errorMsg && (
                     <div
-                      className="h-full rounded-full transition-all duration-300"
+                      className="px-3 py-2.5 rounded-2xl text-xs font-medium leading-relaxed"
                       style={{
-                        width: `${bill.freeDeliveryProgressPct}%`,
-                        backgroundColor:
-                          bill.remainingForFreeDeliveryInr === 0
-                            ? 'var(--kk-status-green)'
-                            : 'var(--kk-primary)',
+                        backgroundColor: 'var(--kk-cart-error-bg)',
+                        color: 'var(--kk-cart-error-ink)',
                       }}
-                    />
+                    >
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!addressCheck.valid}
+                    onClick={() => {
+                      playClickTick();
+                      onToggle(false);
+                      onContinueToCheckout();
+                    }}
+                    className="w-full py-3.5 px-6 rounded-full text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50 transition-transform active:scale-[0.98]"
+                    style={{
+                      background: 'var(--kk-cart-cta-bg)',
+                      color: 'var(--kk-cart-cta-ink)',
+                      boxShadow: 'var(--kk-shadow-btn)',
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span>Continue to Checkout</span>
+                      <ArrowRight size={16} className="rtl:rotate-180" />
+                    </span>
+                    <span key={`cta-tot-${bill.totalInr}`} dir="ltr" className="kk-num-bump font-display tabular-nums">
+                      {formatINR(bill.totalInr)}
+                    </span>
+                  </button>
+
+                  <div
+                    className="px-3.5 py-2.5 rounded-2xl mb-1"
+                    style={{ background: 'var(--kk-cart-progress-box)' }}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-medium mb-1.5" style={{ color: 'var(--kk-sheet-ink)' }}>
+                      <span>
+                        {bill.remainingForFreeDeliveryInr === 0 ? (
+                          dict.freeDeliveryUnlocked
+                        ) : (
+                          <>
+                            <span dir="ltr" className="tabular-nums font-semibold">
+                              {formatINR(bill.remainingForFreeDeliveryInr)}
+                            </span>{' '}
+                            {dict.addMoreForFree}
+                          </>
+                        )}
+                      </span>
+                      <span dir="ltr" className="tabular-nums opacity-85">
+                        {bill.freeDeliveryProgressPct}%
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full rounded-full overflow-hidden"
+                      style={{ backgroundColor: 'var(--kk-cart-progress-track)' }}
+                    >
+                      <div
+                        className="h-full w-full rounded-full kk-free-bar-fill"
+                        style={{
+                          transform: `scaleX(${Math.max(0, Math.min(1, bill.freeDeliveryProgressPct / 100))})`,
+                          background: 'var(--kk-cart-progress-fill)',
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

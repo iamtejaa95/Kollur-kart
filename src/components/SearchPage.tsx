@@ -128,13 +128,14 @@ function QtyMorphPill({
 
   return (
     <div
+      key={`sp-pill-${qty}`}
       data-active="true"
       onClick={(e) => e.stopPropagation()}
       className={`kk-qty-stepper inline-flex items-center justify-between rounded-full overflow-hidden shrink-0 ${
         compact ? 'h-8 min-w-[78px]' : 'h-9 min-w-[92px]'
       }`}
       style={{
-        backgroundColor: 'var(--kk-primary)',
+        background: 'var(--kk-primary-grad)',
         color: 'var(--kk-primary-contrast)',
       }}
     >
@@ -145,11 +146,11 @@ function QtyMorphPill({
           onDecrement();
         }}
         aria-label={`Decrease quantity of ${title}`}
-        className={`${compact ? 'w-7' : 'w-8'} h-full flex items-center justify-center cursor-pointer`}
+        className={`${compact ? 'w-7' : 'w-8'} h-full flex items-center justify-center cursor-pointer active:scale-90 morph-fast`}
       >
         <Minus size={13} aria-hidden="true" />
       </button>
-      <span dir="ltr" className="text-xs font-bold tabular-nums">
+      <span key={`sp-q-${qty}`} dir="ltr" className="kk-num-bump text-xs font-bold tabular-nums">
         {qty}
       </span>
       <button
@@ -159,7 +160,7 @@ function QtyMorphPill({
           onAdd();
         }}
         aria-label={`Increase quantity of ${title}`}
-        className={`${compact ? 'w-7' : 'w-8'} h-full flex items-center justify-center cursor-pointer`}
+        className={`${compact ? 'w-7' : 'w-8'} h-full flex items-center justify-center cursor-pointer active:scale-90 morph-fast`}
       >
         <Plus size={13} aria-hidden="true" />
       </button>
@@ -326,15 +327,12 @@ export function SearchPage({
       {/* Top Sticky Search Header with Embedded Voice Button */}
       <section
         aria-label="Search bar and quick categories"
-        className="sticky top-[68px] z-30 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 pb-3.5 space-y-3 kk-glass-canvas"
-        style={{
-          borderBottom: '1px solid var(--kk-border)',
-        }}
+        className="sticky top-[64px] z-30 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 pb-4 space-y-3 kk-glass-canvas"
       >
         <div className="flex items-end justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
-              Search &amp; Discover
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+              Search &amp; <span className="kk-poster-word">Discover</span>
             </h1>
             <p className="text-xs mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
               <span dir="ltr">{openShopsCount}</span> open neighborhood shops across Complex 1–3
@@ -606,9 +604,6 @@ export function SearchPage({
                       }}
                       className="flex-1 min-w-0 text-start cursor-pointer"
                     >
-                      <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
-                      </p>
                       <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
                         {title}
                       </p>
@@ -644,7 +639,7 @@ export function SearchPage({
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
               {categoryItems.map((tile) => {
                 const label = getCategoryLabel(tile.id, categoryItems, dict.categories);
-                const img = CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
+                const img = tile.image || CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
                 return (
                   <button
                     key={tile.id}
@@ -767,7 +762,7 @@ export function SearchPage({
                         style={{ color: 'var(--kk-primary)' }}
                       >
                         <Sparkles size={13} aria-hidden="true" />
-                        <span>Today&apos;s Top Pick · {shop ? pickText(shop.name_i18n, lang) : ''}</span>
+                        <span>Today&apos;s Top Pick</span>
                       </div>
                       <h2
                         className="text-lg sm:text-xl font-bold leading-snug cursor-pointer hover:underline underline-offset-2"
@@ -833,7 +828,7 @@ export function SearchPage({
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
               {categoryItems.map((tile) => {
                 const label = getCategoryLabel(tile.id, categoryItems, dict.categories);
-                const img = CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
+                const img = tile.image || CATEGORY_IMAGE_MAP[tile.id] || IMAGES.hero;
                 const hint = CATEGORY_HINT_MAP[tile.id] || 'Explore';
                 return (
                   <button
@@ -945,9 +940,6 @@ export function SearchPage({
                     </button>
 
                     <div className="p-2.5 flex flex-col flex-1 gap-1.5">
-                      <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
-                      </p>
                       <button
                         type="button"
                         onClick={() => {
@@ -1026,9 +1018,6 @@ export function SearchPage({
                       }}
                       className="flex-1 min-w-0 text-start cursor-pointer"
                     >
-                      <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
-                      </p>
                       <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
                         {title}
                       </p>
@@ -1128,9 +1117,6 @@ export function SearchPage({
                         </button>
                         <div className="flex-1 p-3.5 flex flex-col justify-between gap-2 min-w-0">
                           <div className="space-y-1">
-                            <p className="text-[11px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                              {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
-                            </p>
                             <h3
                               className="text-sm sm:text-base font-bold leading-snug line-clamp-2 cursor-pointer"
                               style={{ color: 'var(--kk-ink)' }}

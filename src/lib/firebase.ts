@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
+import { GoogleAuthProvider, getAuth, signInWithPopup, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -27,11 +27,68 @@ import type {
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'lharshini69@gmail.com';
 
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/drive.file',
+] as const;
+
+export const FIRESTORE_DATABASE_ID =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-kollurukart-b3aad72f-2890-4916-8fbc-0a5d78794cf7';
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Dedicated Workspace provider requesting Sheets + Drive file scopes only when connecting reports
+export const workspaceGoogleProvider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  workspaceGoogleProvider.addScope(scope);
+}
+workspaceGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Strictly in-memory OAuth access token cache (never persisted to localStorage/sessionStorage)
+let cachedWorkspaceAccessToken: string | null = null;
+let cachedWorkspaceEmail: string | null = null;
+let isWorkspaceSigningIn = false;
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedWorkspaceAccessToken;
+}
+
+export function getWorkspaceConnectedEmail(): string | null {
+  return cachedWorkspaceEmail;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  cachedWorkspaceAccessToken = null;
+  cachedWorkspaceEmail = null;
+}
+
+export function isWorkspaceSignInInProgress(): boolean {
+  return isWorkspaceSigningIn;
+}
+
+export async function connectWorkspaceAccessToken(): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  isWorkspaceSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, workspaceGoogleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Could not obtain permission from Google. Please try again.');
+    }
+    cachedWorkspaceAccessToken = credential.accessToken;
+    cachedWorkspaceEmail = result.user.email || null;
+    return { user: result.user, accessToken: credential.accessToken };
+  } finally {
+    isWorkspaceSigningIn = false;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

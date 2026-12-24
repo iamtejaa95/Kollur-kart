@@ -92,6 +92,39 @@ const CATEGORY_HINT_MAP: Record<string, string> = {
   combos: 'Save More',
 };
 
+const PASTEL_CARD_WASHES = [
+  'var(--kk-tint-peach)',
+  'var(--kk-tint-sage)',
+  'var(--kk-tint-butter)',
+  'var(--kk-tint-lav)',
+  'var(--kk-tint-rose)',
+];
+
+/**
+ * Renders an editorial poster heading with one creatively highlighted focal word
+ * in italic optical serif (Fraunces) over a soft botanical wash.
+ */
+function PosterHeading({ text, wordIndex }: { text: string; wordIndex?: number }) {
+  const words = text.trim().split(/\s+/);
+  if (words.length <= 1) {
+    return <span className="kk-poster-word">{text}</span>;
+  }
+  const idx =
+    wordIndex !== undefined && wordIndex >= 0 && wordIndex < words.length
+      ? wordIndex
+      : words.length - 1;
+  return (
+    <>
+      {words.map((word, i) => (
+        <span key={`${word}-${i}`}>
+          {i === idx ? <span className="kk-poster-word">{word}</span> : word}
+          {i < words.length - 1 ? ' ' : ''}
+        </span>
+      ))}
+    </>
+  );
+}
+
 interface SpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
@@ -132,11 +165,7 @@ function ProductListRow({
 
   return (
     <div
-      className="p-2.5 sm:p-3 kk-morph-card flex items-center gap-3"
-      style={{
-        backgroundColor: 'var(--kk-surface)',
-        border: '1px solid var(--kk-border)',
-      }}
+      className="p-2.5 sm:p-3 kk-morph-card kk-glass-card flex items-center gap-3"
     >
       <button
         type="button"
@@ -168,9 +197,6 @@ function ProductListRow({
         }}
         className="flex-1 min-w-0 text-start cursor-pointer"
       >
-        <p className="text-[11px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-          {shop ? pickText(shop.name_i18n, lang) : ''} · C{shop?.complex_id ?? 1}
-        </p>
         <h3 className="text-sm font-semibold leading-snug line-clamp-1" style={{ color: 'var(--kk-ink)' }}>
           {title}
         </h3>
@@ -212,15 +238,16 @@ function ProductListRow({
         </span>
       ) : (
         <div
+          key={`row-pill-${qty > 0 ? 'active' : 'idle'}-${qty}`}
           data-active={qty > 0 ? 'true' : 'false'}
           className="kk-qty-stepper flex items-center justify-between overflow-hidden shrink-0"
           style={{
-            height: 36,
-            minWidth: qty > 0 ? 90 : 72,
-            borderRadius: qty > 0 ? 999 : 12,
-            backgroundColor: qty > 0 ? 'var(--kk-primary)' : 'var(--kk-primary-soft)',
+            height: 34,
+            width: 88,
+            borderRadius: 999,
+            background: qty > 0 ? 'var(--kk-primary-grad)' : 'var(--kk-surface-muted)',
             color: qty > 0 ? 'var(--kk-primary-contrast)' : 'var(--kk-primary)',
-            border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-primary)',
+            border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-border-strong)',
           }}
         >
           {qty === 0 ? (
@@ -231,7 +258,7 @@ function ProductListRow({
                 onAdd(product);
               }}
               aria-label={`Add ${title} to basket`}
-              className="w-full h-full px-2.5 flex items-center justify-center gap-1 text-xs font-semibold cursor-pointer kk-morph-btn"
+              className="w-full h-full px-2.5 flex items-center justify-center gap-1 text-xs font-semibold cursor-pointer rounded-full transition-transform active:scale-95"
             >
               <Plus size={13} aria-hidden="true" />
               <span>{dict.addBtn}</span>
@@ -249,7 +276,11 @@ function ProductListRow({
               >
                 <Minus size={13} aria-hidden="true" />
               </button>
-              <span dir="ltr" className="text-xs font-bold tabular-nums min-w-[16px] text-center">
+              <span
+                key={`rq-${qty}`}
+                dir="ltr"
+                className="kk-num-bump text-xs font-bold tabular-nums min-w-[16px] text-center"
+              >
                 {qty}
               </span>
               <button
@@ -469,32 +500,30 @@ export function CustomerFeed({
         return (
           <section
             key="hero"
-            className="rounded-3xl overflow-hidden flex flex-row sm:grid sm:grid-cols-12 items-center sm:items-stretch p-3.5 sm:p-0 gap-3 sm:gap-0"
-            style={{
-              backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
-              boxShadow: 'var(--kk-shadow)',
-            }}
+            className="kk-hero-poster relative rounded-[34px] flex flex-row sm:grid sm:grid-cols-12 items-center gap-3.5 sm:gap-6 px-4 py-5 sm:p-8"
           >
-            <div className="flex-1 min-w-0 sm:col-span-7 sm:p-7 flex flex-col justify-center gap-1.5 sm:gap-3">
-              <p className="text-[10px] sm:text-[11px] font-semibold tracking-wide truncate" style={{ color: 'var(--kk-accent-ink)' }}>
+            <div className="flex-1 min-w-0 sm:col-span-7 flex flex-col justify-center gap-2 sm:gap-3.5">
+              <p
+                className="text-[10px] sm:text-xs font-semibold tracking-wide uppercase leading-snug opacity-80"
+                style={{ color: 'var(--kk-accent-ink)' }}
+              >
                 {dict.heroEyebrow}
               </p>
               <h1
-                className="text-base sm:text-3xl font-bold leading-snug sm:leading-tight tracking-tight"
+                className="font-display text-[21px] sm:text-4xl font-extrabold leading-[1.18] tracking-tight"
                 style={{ color: 'var(--kk-ink)', textWrap: 'balance' }}
               >
-                {dict.heroTitle}
+                <PosterHeading text={dict.heroTitle} wordIndex={1} />
               </h1>
-              <p className="hidden sm:block text-sm leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+              <p className="hidden sm:block text-sm leading-relaxed max-w-md" style={{ color: 'var(--kk-ink-muted)' }}>
                 {dict.heroSubtitle}
               </p>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1.5">
                 <a
                   href="#catalog-section"
-                  className="px-3.5 sm:px-5 py-1.5 sm:py-2.5 kk-morph-btn text-[11px] sm:text-sm font-semibold whitespace-nowrap"
+                  className="px-4 sm:px-6 py-2 sm:py-2.5 kk-morph-btn text-xs sm:text-sm font-semibold whitespace-nowrap"
                   style={{
-                    backgroundColor: 'var(--kk-primary)',
+                    background: 'var(--kk-primary-grad)',
                     color: 'var(--kk-primary-contrast)',
                   }}
                 >
@@ -507,11 +536,9 @@ export function CustomerFeed({
                     playClickTick();
                     onOpenMap();
                   }}
-                  className="inline-flex items-center gap-1 px-3 sm:px-4 py-1.5 sm:py-2.5 kk-morph-btn text-[11px] sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                  className="kk-glass-pill inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 sm:py-2.5 kk-morph-btn text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
                   style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
                     color: 'var(--kk-ink)',
-                    border: '1px solid var(--kk-border)',
                   }}
                 >
                   <Map size={13} aria-hidden="true" />
@@ -519,7 +546,7 @@ export function CustomerFeed({
                 </button>
               </div>
             </div>
-            <div className="w-24 h-24 sm:w-auto sm:h-auto sm:col-span-5 relative sm:min-h-[210px] rounded-2xl sm:rounded-none overflow-hidden shrink-0">
+            <div className="w-[104px] h-[126px] sm:w-full sm:h-auto sm:col-span-5 relative sm:min-h-[240px] kk-arch-photo overflow-hidden shrink-0">
               <img
                 src={IMAGES.hero}
                 alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
@@ -532,25 +559,18 @@ export function CustomerFeed({
       }
 
       return (
-        <section key="hero" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div
-            className="lg:col-span-7 flex flex-col justify-center p-6 sm:p-8 lg:p-10 rounded-3xl"
-            style={{
-              backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
-              boxShadow: 'var(--kk-shadow)',
-            }}
-          >
-            <p className="text-xs font-semibold tracking-wide mb-3" style={{ color: 'var(--kk-accent-ink)' }}>
+        <section key="hero" className="kk-hero-poster rounded-[38px] p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-7 items-center">
+          <div className="lg:col-span-7 flex flex-col justify-center">
+            <p className="text-xs font-semibold tracking-wider uppercase mb-3 opacity-80" style={{ color: 'var(--kk-accent-ink)' }}>
               {dict.heroEyebrow}
             </p>
             <h1
-              className="text-3xl sm:text-4xl lg:text-[42px] font-bold leading-[1.12] tracking-tight mb-4 max-w-xl"
+              className="font-display text-3xl sm:text-5xl lg:text-[50px] font-extrabold leading-[1.1] tracking-tight mb-4 max-w-xl"
               style={{ color: 'var(--kk-ink)', textWrap: 'balance' }}
             >
-              {dict.heroTitle}
+              <PosterHeading text={dict.heroTitle} wordIndex={1} />
             </h1>
-            <p className="text-[15px] leading-relaxed mb-6 max-w-lg" style={{ color: 'var(--kk-ink-muted)' }}>
+            <p className="text-[15px] leading-relaxed mb-7 max-w-lg" style={{ color: 'var(--kk-ink-muted)' }}>
               {dict.heroSubtitle}
             </p>
 
@@ -559,7 +579,7 @@ export function CustomerFeed({
                 href="#catalog-section"
                 className="px-6 py-3 kk-morph-btn text-sm font-semibold whitespace-nowrap"
                 style={{
-                  backgroundColor: 'var(--kk-primary)',
+                  background: 'var(--kk-primary-grad)',
                   color: 'var(--kk-primary-contrast)',
                 }}
               >
@@ -572,11 +592,9 @@ export function CustomerFeed({
                   playClickTick();
                   onOpenMap();
                 }}
-                className="inline-flex items-center gap-2 px-5 py-3 kk-morph-btn text-sm font-semibold cursor-pointer whitespace-nowrap"
+                className="kk-glass-pill inline-flex items-center gap-2 px-5 py-3 kk-morph-btn text-sm font-semibold cursor-pointer whitespace-nowrap"
                 style={{
-                  backgroundColor: 'var(--kk-surface-muted)',
                   color: 'var(--kk-ink)',
-                  border: '1px solid var(--kk-border)',
                 }}
               >
                 <Map size={16} aria-hidden="true" />
@@ -585,10 +603,7 @@ export function CustomerFeed({
             </div>
           </div>
 
-          <div
-            className="lg:col-span-5 rounded-3xl overflow-hidden min-h-[240px]"
-            style={{ border: '1px solid var(--kk-border)' }}
-          >
+          <div className="lg:col-span-5 kk-arch-photo overflow-hidden min-h-[260px]">
             <img
               src={IMAGES.hero}
               alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
@@ -604,12 +619,7 @@ export function CustomerFeed({
       <section key="address_bar" aria-label="Delivery address">
         <div
           data-coach="complex"
-          className="p-4 rounded-2xl flex flex-col gap-3"
-          style={{
-            backgroundColor: 'var(--kk-surface)',
-            border: '1px solid var(--kk-border)',
-            boxShadow: 'var(--kk-shadow-card-rest)',
-          }}
+          className="kk-address-card-dark px-4 py-3.5 rounded-[28px] flex flex-col gap-2.5"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -628,13 +638,7 @@ export function CustomerFeed({
                 Edit
               </button>
             </div>
-            <div
-              className="flex items-center gap-1 p-1 rounded-xl"
-              style={{
-                backgroundColor: 'var(--kk-canvas)',
-                border: '1px solid var(--kk-border)',
-              }}
-            >
+            <div className="kk-complex-toggle-dark flex items-center gap-0.5 p-1 rounded-full">
               {([1, 2, 3] as ComplexId[]).map((cid) => {
                 const active = selectedComplex === cid;
                 return (
@@ -645,10 +649,11 @@ export function CustomerFeed({
                       playClickTick();
                       onComplexChange(cid);
                     }}
-                    className="px-3 py-1 text-xs font-semibold rounded-lg cursor-pointer kk-morph-btn whitespace-nowrap"
+                    className="px-3 py-1 text-xs font-bold rounded-full cursor-pointer kk-morph-btn whitespace-nowrap"
                     style={{
-                      backgroundColor: active ? 'var(--kk-primary)' : 'transparent',
-                      color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                      background: active ? '#FAF2E2' : 'transparent',
+                      color: active ? '#151E0C' : '#C9D6B6',
+                      boxShadow: active ? '0 2px 8px rgba(0, 0, 0, 0.28)' : 'none',
                     }}
                   >
                     <span dir="ltr">C{cid}</span>
@@ -759,12 +764,7 @@ export function CustomerFeed({
       <section key="search_bar" aria-label="Quick voice and text search">
         <div
           data-coach="search"
-          className="p-3.5 rounded-2xl flex flex-col justify-center gap-2"
-          style={{
-            backgroundColor: 'var(--kk-surface)',
-            border: '1px solid var(--kk-border)',
-            boxShadow: 'var(--kk-shadow-card-rest)',
-          }}
+          className="kk-glass-pill px-3.5 py-2.5 rounded-full flex flex-col justify-center gap-2"
         >
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
@@ -836,10 +836,10 @@ export function CustomerFeed({
     quick_categories: () => {
       if (isSearching) return null;
       return (
-        <section key="quick_categories" className="space-y-2.5" aria-label="Shop by category">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Shop by Category
+        <section key="quick_categories" className="space-y-3" aria-label="Shop by category">
+          <div className="flex items-baseline justify-between gap-2 px-0.5">
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+              <PosterHeading text="Shop by Category" />
             </h2>
             {category !== 'all' && (
               <button
@@ -855,11 +855,11 @@ export function CustomerFeed({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
-            {categoryItems.map((cat) => {
+          <div className="flex gap-3 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pt-1 pb-3 snap-x sm:grid sm:grid-cols-6 sm:overflow-visible">
+            {categoryItems.map((cat, idx) => {
               const active = category === cat.id;
               const label = getCategoryLabel(cat.id, categoryItems, dict.categories);
-              const img = CATEGORY_IMAGE_MAP[cat.id] || IMAGES.hero;
+              const img = cat.image || CATEGORY_IMAGE_MAP[cat.id] || IMAGES.hero;
               const hint = CATEGORY_HINT_MAP[cat.id] || 'Explore';
               return (
                 <button
@@ -869,10 +869,12 @@ export function CustomerFeed({
                     playClickTick();
                     setCategory(active ? 'all' : cat.id);
                   }}
-                  className="group relative aspect-[4/3.6] rounded-2xl overflow-hidden text-start cursor-pointer kk-morph-card"
+                  className={`group relative snap-start shrink-0 w-[108px] sm:w-auto aspect-[3/3.6] kk-cat-arch overflow-hidden text-start cursor-pointer transition-transform duration-200 active:scale-95 ${
+                    idx % 2 === 1 ? 'translate-y-1.5' : ''
+                  }`}
                   style={{
-                    backgroundColor: 'var(--kk-surface-muted)',
-                    border: active ? '2px solid var(--kk-primary)' : '1px solid var(--kk-border)',
+                    outline: active ? '2.5px solid var(--kk-accent)' : 'none',
+                    outlineOffset: '3px',
                   }}
                 >
                   <img
@@ -887,14 +889,14 @@ export function CustomerFeed({
                     className="absolute inset-0"
                     style={{
                       background:
-                        'linear-gradient(180deg, rgba(36, 23, 16, 0.04) 28%, rgba(28, 17, 11, 0.80) 100%)',
+                        'linear-gradient(180deg, rgba(22, 32, 12, 0.02) 34%, rgba(18, 26, 10, 0.78) 100%)',
                     }}
                   />
-                  <div className="absolute inset-x-2 bottom-2">
-                    <p className="text-xs font-bold leading-tight truncate" style={{ color: '#FFFFFF' }}>
+                  <div className="absolute inset-x-2 bottom-2.5 px-1.5">
+                    <p className="font-display text-[13px] font-bold leading-tight truncate" style={{ color: '#FFFFFF' }}>
                       {label}
                     </p>
-                    <p className="text-[10px] leading-tight truncate" style={{ color: 'rgba(255,255,255,0.86)' }}>
+                    <p className="text-[10px] leading-tight truncate opacity-85" style={{ color: '#E8F2CE' }}>
                       {hint}
                     </p>
                   </div>
@@ -910,27 +912,27 @@ export function CustomerFeed({
       if (autoHidePromoForFocus || popularProducts.length === 0) return null;
       return (
         <section key="popular_shelf" className="space-y-3" aria-label="Popular in Kollur">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Popular in Kollur
+          <div className="flex items-baseline justify-between gap-2 px-0.5">
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+              <PosterHeading text="Popular in Kollur" />
             </h2>
             <span className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
               Swipe for more
             </span>
           </div>
-          <div className="flex gap-3 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pb-1 snap-x">
-            {popularProducts.map((prod) => {
+          <div className="flex gap-3 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pb-2 snap-x">
+            {popularProducts.map((prod, idx) => {
               const shop = shops.find((s) => s.id === prod.shop_id);
               const title = pickText(prod.name_i18n, lang);
               const qty = qtyFor(prod.id);
               const savings = Math.max(0, prod.mrp_inr - prod.price_inr);
+              const cardWash = PASTEL_CARD_WASHES[idx % PASTEL_CARD_WASHES.length];
               return (
                 <article
                   key={prod.id}
-                  className="snap-start shrink-0 w-[156px] sm:w-[178px] kk-morph-card flex flex-col overflow-hidden"
+                  className="snap-start shrink-0 w-[160px] sm:w-[180px] kk-morph-card flex flex-col overflow-hidden p-1.5"
                   style={{
-                    backgroundColor: 'var(--kk-surface)',
-                    border: '1px solid var(--kk-border)',
+                    background: cardWash,
                   }}
                 >
                   <button
@@ -939,8 +941,8 @@ export function CustomerFeed({
                       playClickTick();
                       onInspect(prod);
                     }}
-                    className="relative aspect-[4/3] w-full overflow-hidden cursor-pointer block"
-                    style={{ backgroundColor: 'var(--kk-studio-bg)' }}
+                    className="relative aspect-[4/3] w-full rounded-[20px] overflow-hidden cursor-pointer block"
+                    style={{ backgroundColor: 'var(--kk-surface)' }}
                   >
                     <img
                       src={prod.thumb_url || IMAGES.hero}
@@ -952,12 +954,6 @@ export function CustomerFeed({
                   </button>
 
                   <div className="p-2.5 flex flex-col flex-1 gap-1.5">
-                    <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {shop ? pickText(shop.name_i18n, lang) : ''} ·{' '}
-                      <span className="font-medium" style={{ color: 'var(--kk-teal)' }}>
-                        C{shop?.complex_id ?? 1}
-                      </span>
-                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -971,7 +967,7 @@ export function CustomerFeed({
                     </button>
                     <div className="mt-auto pt-1 flex items-center justify-between gap-1.5">
                       <div className="min-w-0">
-                        <span dir="ltr" className="text-xs font-bold tabular-nums block" style={{ color: 'var(--kk-ink)' }}>
+                        <span dir="ltr" className="font-display text-[13px] font-bold tabular-nums block" style={{ color: 'var(--kk-ink)' }}>
                           {formatINR(prod.price_inr)}
                         </span>
                         {savings > 0 && (
@@ -981,15 +977,16 @@ export function CustomerFeed({
                         )}
                       </div>
                       <div
+                        key={`pop-pill-${qty > 0 ? 'active' : 'idle'}-${qty}`}
                         data-active={qty > 0 ? 'true' : 'false'}
                         className="kk-qty-stepper flex items-center justify-between overflow-hidden shrink-0"
                         style={{
                           height: 30,
-                          minWidth: qty > 0 ? 74 : 58,
-                          borderRadius: qty > 0 ? 999 : 10,
-                          backgroundColor: qty > 0 ? 'var(--kk-primary)' : 'var(--kk-primary-soft)',
+                          width: 72,
+                          borderRadius: 999,
+                          background: qty > 0 ? 'var(--kk-primary-grad)' : 'var(--kk-surface)',
                           color: qty > 0 ? 'var(--kk-primary-contrast)' : 'var(--kk-primary)',
-                          border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-primary)',
+                          border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-border-strong)',
                         }}
                       >
                         {qty === 0 ? (
@@ -1000,7 +997,7 @@ export function CustomerFeed({
                               onAdd(prod);
                             }}
                             aria-label={`Add ${title}`}
-                            className="w-full h-full px-2 flex items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer"
+                            className="w-full h-full px-2 flex items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer rounded-full transition-transform active:scale-95"
                           >
                             <Plus size={11} aria-hidden="true" />
                             <span>{dict.addBtn}</span>
@@ -1018,7 +1015,11 @@ export function CustomerFeed({
                             >
                               <Minus size={11} aria-hidden="true" />
                             </button>
-                            <span dir="ltr" className="text-[11px] font-bold tabular-nums">
+                            <span
+                              key={`pq-${qty}`}
+                              dir="ltr"
+                              className="kk-num-bump text-[11px] font-bold tabular-nums"
+                            >
                               {qty}
                             </span>
                             <button
@@ -1051,9 +1052,9 @@ export function CustomerFeed({
       }
       return (
         <section key="combos" className="space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              {dict.combosTitle}
+          <div className="flex items-baseline justify-between gap-4 px-0.5">
+            <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+              <PosterHeading text={dict.combosTitle} />
             </h2>
             <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
               {combos.length} bundles
@@ -1070,10 +1071,7 @@ export function CustomerFeed({
         <div
           id="catalog-section"
           data-coach="categories"
-          className="sticky top-[68px] z-30 py-3 -mx-4 px-4 sm:-mx-6 sm:px-6 kk-glass-canvas flex flex-wrap items-center justify-between gap-3"
-          style={{
-            borderBottom: '1px solid var(--kk-border)',
-          }}
+          className="sticky top-[64px] z-30 py-3.5 -mx-4 px-4 sm:-mx-6 sm:px-6 kk-glass-canvas flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-1.5 overflow-x-auto kk-no-scrollbar pb-0.5 max-w-full">
             {[{ id: 'all', label: dict.categories.all || 'All' }, ...categoryItems].map((cat) => {
@@ -1093,9 +1091,9 @@ export function CustomerFeed({
                   }}
                   className="kk-morph-nav px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                   style={{
-                    backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                    background: active ? 'var(--kk-primary-grad)' : 'var(--kk-surface)',
                     color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
-                    border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                    border: `1px solid ${active ? 'transparent' : 'var(--kk-border)'}`,
                   }}
                 >
                   {label}
@@ -1174,9 +1172,9 @@ export function CustomerFeed({
         {/* Main Ad-Free Product Grid */}
         {!searchOutcome.blockedRestricted && (
           <section data-coach="catalog-grid" className="space-y-4">
-            <div className="flex items-baseline justify-between gap-4">
-              <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                {category === 'combos' ? dict.combosTitle : dict.catalogTitle}
+            <div className="flex items-baseline justify-between gap-4 px-0.5">
+              <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+                <PosterHeading text={category === 'combos' ? dict.combosTitle : dict.catalogTitle} />
               </h2>
               <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
                 {regularProducts.length} items

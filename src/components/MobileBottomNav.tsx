@@ -58,11 +58,10 @@ export function MobileBottomNav({
                 onSelect(item.id);
               }}
               aria-label={item.label}
-              className="kk-dock-pill relative h-11 inline-flex items-center justify-center rounded-full cursor-pointer select-none overflow-hidden whitespace-nowrap"
+              className="kk-dock-pill relative h-11 px-3.5 inline-flex items-center justify-center rounded-full cursor-pointer select-none whitespace-nowrap"
               style={{
-                backgroundColor: active ? 'var(--kk-primary)' : 'transparent',
+                background: active ? 'var(--kk-primary-grad)' : 'transparent',
                 color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
-                paddingInline: active ? '18px' : '12px',
               }}
             >
               <span className="relative inline-flex items-center justify-center shrink-0">

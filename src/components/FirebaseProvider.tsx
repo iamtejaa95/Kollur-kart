@@ -25,11 +25,16 @@ import {
 import {
   OperationType,
   auth,
+  clearWorkspaceAccessToken,
+  connectWorkspaceAccessToken,
   db,
   ensureUserAccountAndProfile,
+  getWorkspaceAccessToken,
+  getWorkspaceConnectedEmail,
   googleProvider,
   handleFirestoreError,
   isVerifiedBootstrappedAdminEmail,
+  isWorkspaceSignInInProgress,
   syncPlatformConfigToFirestore,
   syncProductToFirestore,
   syncShopToFirestore,
@@ -47,6 +52,11 @@ interface FirebaseContextValue {
   isFirebaseAdmin: boolean;
   cloudProfile: SavedUserProfile | null;
   cloudOrdersOverlay: Record<string, { status?: string; payment_status?: string }>;
+  workspaceAccessToken: string | null;
+  workspaceConnectedEmail: string | null;
+  workspaceAuthLoading: boolean;
+  connectWorkspaceGoogle: () => Promise<{ user: User; accessToken: string }>;
+  disconnectWorkspaceGoogle: () => void;
   signInWithGoogle: () => Promise<{
     user: User;
     role: PortalRole;
@@ -63,6 +73,13 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [firebaseRole, setFirebaseRole] = useState<PortalRole>('customer');
   const [cloudProfile, setCloudProfile] = useState<SavedUserProfile | null>(null);
+  const [workspaceAccessToken, setWorkspaceAccessToken] = useState<string | null>(() =>
+    getWorkspaceAccessToken()
+  );
+  const [workspaceConnectedEmail, setWorkspaceConnectedEmail] = useState<string | null>(() =>
+    getWorkspaceConnectedEmail()
+  );
+  const [workspaceAuthLoading, setWorkspaceAuthLoading] = useState(false);
   const [cloudOrdersOverlay, setCloudOrdersOverlay] = useState<
     Record<string, { status?: string; payment_status?: string }>
   >({});
@@ -78,12 +95,22 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       if (!user || !user.emailVerified) {
+        if (!isWorkspaceSignInInProgress()) {
+          clearWorkspaceAccessToken();
+          setWorkspaceAccessToken(null);
+          setWorkspaceConnectedEmail(null);
+        }
         setFirebaseRole('customer');
         setCloudProfile(null);
         setCloudOrdersOverlay({});
         adminCatalogSyncedRef.current = false;
         setAuthReady(true);
         return;
+      }
+
+      if (!getWorkspaceAccessToken() && !isWorkspaceSignInInProgress()) {
+        setWorkspaceAccessToken(null);
+        setWorkspaceConnectedEmail(null);
       }
 
       void ensureUserAccountAndProfile({
@@ -158,7 +185,43 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     return { user, role, profile };
   }, []);
 
+  const connectWorkspaceGoogle = useCallback(async () => {
+    setWorkspaceAuthLoading(true);
+    try {
+      const { user, accessToken } = await connectWorkspaceAccessToken();
+      setWorkspaceAccessToken(accessToken);
+      setWorkspaceConnectedEmail(user.email || null);
+      if (user.emailVerified) {
+        setFirebaseUser(user);
+        try {
+          const { role, profile } = await ensureUserAccountAndProfile({
+            uid: user.uid,
+            displayName: user.displayName || 'Verified Admin',
+            email: user.email,
+            emailVerified: user.emailVerified,
+          });
+          setFirebaseRole(role);
+          setCloudProfile(profile);
+        } catch {
+          // Keep Workspace token active even if profile sync hits a transient error
+        }
+      }
+      return { user, accessToken };
+    } finally {
+      setWorkspaceAuthLoading(false);
+    }
+  }, []);
+
+  const disconnectWorkspaceGoogle = useCallback(() => {
+    clearWorkspaceAccessToken();
+    setWorkspaceAccessToken(null);
+    setWorkspaceConnectedEmail(null);
+  }, []);
+
   const signOutFirebase = useCallback(async () => {
+    clearWorkspaceAccessToken();
+    setWorkspaceAccessToken(null);
+    setWorkspaceConnectedEmail(null);
     await signOut(auth);
     setFirebaseUser(null);
     setFirebaseRole('customer');
@@ -200,6 +263,11 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         isFirebaseAdmin,
         cloudProfile,
         cloudOrdersOverlay,
+        workspaceAccessToken,
+        workspaceConnectedEmail,
+        workspaceAuthLoading,
+        connectWorkspaceGoogle,
+        disconnectWorkspaceGoogle,
         signInWithGoogle,
         signOutFirebase,
         seedInitialCloudCatalogIfAdmin,

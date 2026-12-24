@@ -3,6 +3,7 @@ import { Globe } from 'lucide-react';
 import { IMAGES } from '../data/seed';
 import { LANGUAGE_OPTIONS, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { useScrollLock } from '../lib/useScrollLock';
 import type { Language } from '../types/schema';
 
 interface StepConfig {
@@ -41,6 +42,7 @@ export function CoachmarkOverlay({
   onFinish,
 }: CoachmarkOverlayProps) {
   const [choosingLanguage, setChoosingLanguage] = useState(Boolean(onSelectLanguage));
+  useScrollLock(choosingLanguage);
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
@@ -314,6 +316,7 @@ export function ContextualSpotlight({
   targetSelector,
   onDismiss,
 }: ContextualSpotlightProps) {
+  useScrollLock(true);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
   useEffect(() => {

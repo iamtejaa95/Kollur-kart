@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { playClickTick } from '../lib/audio';
+import { useScrollLock } from '../lib/useScrollLock';
 
 export interface PickerOption {
   value: string;
@@ -39,6 +41,7 @@ export function SearchableNumberPicker({
   onChange,
 }: SearchableNumberPickerProps) {
   const [open, setOpen] = useState(false);
+  useScrollLock(open);
   const [query, setQuery] = useState('');
   const [viewportBox, setViewportBox] = useState<{ top: number; height: number } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -156,41 +159,40 @@ export function SearchableNumberPicker({
         <ChevronDown size={14} className="shrink-0 opacity-70" aria-hidden="true" />
       </button>
 
-      {open && (
-        <div
-          className="fixed inset-x-0 z-[100] flex items-start sm:items-center justify-center px-3 pb-3 sm:p-4"
-          style={{
-            top: viewportBox ? `${viewportBox.top}px` : 0,
-            height: viewportBox ? `${viewportBox.height}px` : '100dvh',
-            paddingTop: 'max(0.75rem, var(--kk-safe-top, 0px))',
-          }}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Search and select ${label}`}
-        >
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="fixed inset-0 backdrop-blur-xs"
-            style={{ backgroundColor: 'var(--kk-backdrop)' }}
-            onClick={() => setOpen(false)}
-          />
-
-          <div
-            className="relative z-10 w-full sm:max-w-sm flex flex-col overflow-hidden rounded-3xl kk-sheet-in"
+            className="fixed inset-x-0 z-[120] flex items-start sm:items-center justify-center px-3 pb-3 sm:p-4"
             style={{
-              maxHeight: maxCardHeight ? `${maxCardHeight}px` : '75dvh',
-              backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
-              boxShadow: 'var(--kk-shadow)',
+              top: viewportBox ? `${viewportBox.top}px` : 0,
+              height: viewportBox ? `${viewportBox.height}px` : '100dvh',
+              paddingTop: 'max(0.75rem, var(--kk-safe-top, 0px))',
             }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Search and select ${label}`}
           >
             <div
-              className="p-3.5 sm:p-4 pb-3 space-y-2.5 shrink-0"
-              style={{ borderBottom: '1px solid var(--kk-border)' }}
+              className="fixed inset-0"
+              style={{ backgroundColor: 'rgba(10, 15, 6, 0.72)' }}
+              onClick={() => setOpen(false)}
+            />
+
+            <div
+              className="relative z-10 w-full sm:max-w-sm flex flex-col overflow-hidden rounded-[28px] kk-picker-solid kk-picker-morph-in"
+              style={{
+                maxHeight: maxCardHeight ? `${maxCardHeight}px` : '75dvh',
+              }}
             >
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                  Select {label}
-                </h3>
+              <div
+                className="p-3.5 sm:p-4 pb-3 space-y-2.5 shrink-0"
+                style={{ borderBottom: '1px solid var(--kk-border)' }}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-display text-base font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+                    Select {label}
+                  </h3>
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
@@ -232,8 +234,8 @@ export function SearchableNumberPicker({
                   placeholder={searchPlaceholder}
                   className="w-full ps-9 pe-9 py-2.5 rounded-xl text-base sm:text-sm tabular-nums"
                   style={{
-                    backgroundColor: 'var(--kk-canvas)',
-                    border: '1px solid var(--kk-border)',
+                    backgroundColor: 'var(--kk-surface)',
+                    border: '1px solid var(--kk-border-strong)',
                     color: 'var(--kk-ink)',
                   }}
                 />
@@ -325,8 +327,9 @@ export function SearchableNumberPicker({
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 }

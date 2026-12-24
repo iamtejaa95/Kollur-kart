@@ -6,7 +6,7 @@ const PARTICLES = Array.from({ length: 18 }, (_, i) => {
   const tx = Math.round(Math.cos(angle) * dist);
   const ty = Math.round(Math.sin(angle) * dist - 40);
   const rot = (i % 2 === 0 ? 1 : -1) * (160 + (i % 5) * 45);
-  const colors = ['#4E311F', '#8B5A2B', '#C89462', '#2F6A45', '#D97706', '#FCF9F2'];
+  const colors = ['#2E3F1C', '#6E8A26', '#A4C23F', '#DCEAA8', '#C8823A', '#FAFBF4'];
   return {
     id: i,
     tx,

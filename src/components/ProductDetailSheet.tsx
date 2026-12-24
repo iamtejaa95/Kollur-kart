@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { CalendarCheck, Minus, Plus, ShoppingBasket, Store, X } from 'lucide-react';
-import { isMilkProduct } from '../lib/economics';
+import { CalendarCheck, Heart, Minus, Plus, ShoppingBasket, Store, X } from 'lucide-react';
+import { isMilkProduct, shouldShowLikeCount } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
 import { PRESET_SUB_MONTHS, calculateMilkSubscriptionQuote } from '../lib/subscriptions';
+import { useScrollLock } from '../lib/useScrollLock';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
@@ -29,6 +30,8 @@ interface ProductDetailSheetProps {
   lang: Language;
   dict: Dictionary;
   qty: number;
+  isLiked?: boolean;
+  onToggleLike?: (product: ShopProduct) => void;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onSubscribeMilk?: (
@@ -53,12 +56,16 @@ export function ProductDetailSheet({
   lang,
   dict,
   qty,
+  isLiked = false,
+  onToggleLike,
   onAdd,
   onDecrement,
   onSubscribeMilk,
   onClose,
 }: ProductDetailSheetProps) {
+  useScrollLock(true);
   const [imgFailed, setImgFailed] = useState(false);
+  const [likeBurstKey, setLikeBurstKey] = useState(0);
   const [showSub, setShowSub] = useState(false);
   const [subQty, setSubQty] = useState(1);
   const [subMonths, setSubMonths] = useState(1);
@@ -71,6 +78,15 @@ export function ProductDetailSheet({
   const isSubUpi = isUpiDoorMode(subPaymentMode);
   const shopUpiId = resolveShopUpiId(shop);
   const shopUpiName = resolveShopUpiName(shop);
+  const likesCount = typeof product.likes_count === 'number' ? product.likes_count : 0;
+  const showLikeCount = shouldShowLikeCount(likesCount);
+  const SPARKS = [
+    { x: '-22px', y: '-18px', c: '#E04D4D' },
+    { x: '0px', y: '-28px', c: '#A4C23F' },
+    { x: '22px', y: '-18px', c: '#E07D42' },
+    { x: '-24px', y: '6px', c: '#F48383' },
+    { x: '24px', y: '6px', c: '#C6DF60' },
+  ];
   const title = pickText(product.name_i18n, lang);
   const shopName = shop ? pickText(shop.name_i18n, lang) : '';
   const savings = Math.max(0, product.mrp_inr - product.price_inr);
@@ -98,16 +114,13 @@ export function ProductDetailSheet({
 
       <div
         data-coach="product-sheet"
-        className="relative z-10 w-full sm:max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-card-morph-in"
+        className="relative z-10 w-full sm:max-w-lg max-h-[82dvh] sm:max-h-[88vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-picker-solid kk-card-morph-in"
         style={{
-          backgroundColor: 'var(--kk-surface)',
-          border: '1px solid var(--kk-border)',
           boxShadow: 'var(--kk-shadow)',
         }}
       >
         <div
-          className="relative aspect-[4/3] w-full overflow-hidden shrink-0"
-          style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+          className="relative w-full h-64 sm:h-76 overflow-hidden shrink-0"
         >
           {!imgFailed && product.thumb_url ? (
             <img
@@ -115,7 +128,7 @@ export function ProductDetailSheet({
               alt={title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover"
+              className="w-full h-full object-cover object-center kk-product-hero-blend"
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center">
@@ -123,57 +136,141 @@ export function ProductDetailSheet({
             </div>
           )}
 
+          {/* Smooth blend fading into the card surface */}
+          <div
+            className="absolute inset-x-0 bottom-0 h-28 pointer-events-none kk-image-card-fade"
+            aria-hidden="true"
+          />
+
           <button
             type="button"
             onClick={onClose}
             aria-label={dict.close}
-            className="absolute top-3 end-3 w-10 h-10 rounded-full flex items-center justify-center cursor-pointer kk-morph-btn"
+            className="absolute top-3 end-3 w-9 h-9 rounded-full flex items-center justify-center cursor-pointer kk-morph-btn backdrop-blur-md shadow-md z-10"
             style={{
               backgroundColor: 'var(--kk-surface)',
               color: 'var(--kk-ink)',
-              boxShadow: 'var(--kk-shadow)',
             }}
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
-              <Store size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-              <span>{shopName}</span>
-              {shop && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span dir="ltr">Complex {shop.complex_id}</span>
-                </>
-              )}
+        <div className="px-4 pb-4 sm:px-6 sm:pb-6 -mt-6 relative z-10 overflow-y-auto space-y-3 sm:space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
+                <Store size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+                <span className="truncate">{shopName}</span>
+                {shop && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span dir="ltr" className="shrink-0">Complex {shop.complex_id}</span>
+                  </>
+                )}
+              </div>
+
+              <h2 className="text-xl font-bold leading-snug" style={{ color: 'var(--kk-ink)' }}>
+                {title}
+              </h2>
+
+              <p className="text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
+                {product.unit_label}
+                {savings > 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span style={{ color: 'var(--kk-status-green)' }}>
+                      Save <span dir="ltr">{formatINR(savings)}</span>
+                    </span>
+                  </>
+                )}
+              </p>
             </div>
 
-            <h2 className="text-xl font-bold leading-snug" style={{ color: 'var(--kk-ink)' }}>
-              {title}
-            </h2>
-
-            <p className="text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
-              {product.unit_label}
-              {savings > 0 && (
-                <>
-                  <span aria-hidden="true"> · </span>
-                  <span style={{ color: 'var(--kk-status-green)' }}>
-                    Save <span dir="ltr">{formatINR(savings)}</span>
+            {onToggleLike && (
+              <button
+                type="button"
+                data-testid="product-like-btn"
+                aria-pressed={isLiked}
+                aria-label={showLikeCount ? `${likesCount}` : 'Toggle heart'}
+                onClick={() => {
+                  playClickTick();
+                  if (!isLiked) {
+                    setLikeBurstKey((k) => k + 1);
+                  }
+                  onToggleLike(product);
+                }}
+                className="relative shrink-0 inline-flex items-center gap-1.5 h-10 px-3 rounded-full cursor-pointer morph-spring active:scale-90"
+                style={{
+                  background: isLiked
+                    ? 'var(--kk-status-red-soft)'
+                    : 'var(--kk-surface-muted)',
+                  color: isLiked ? 'var(--kk-status-red)' : 'var(--kk-ink-muted)',
+                }}
+              >
+                {likeBurstKey > 0 && (
+                  <span
+                    key={`burst-${likeBurstKey}`}
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    <span
+                      className="kk-like-ring absolute w-8 h-8 rounded-full"
+                      style={{ border: '2px solid rgba(224, 77, 77, 0.65)' }}
+                    />
+                    {SPARKS.map((sp, i) => (
+                      <span
+                        key={i}
+                        className="kk-like-spark absolute left-1/2 top-1/2 w-1.5 h-1.5 rounded-full"
+                        style={
+                          {
+                            backgroundColor: sp.c,
+                            '--lx': sp.x,
+                            '--ly': sp.y,
+                          } as React.CSSProperties
+                        }
+                      />
+                    ))}
                   </span>
-                </>
-              )}
-            </p>
+                )}
+                <Heart
+                  key={likeBurstKey > 0 ? `h-${likeBurstKey}-${isLiked}` : `h-${isLiked}`}
+                  size={18}
+                  fill={isLiked ? 'currentColor' : 'none'}
+                  className={isLiked && likeBurstKey > 0 ? 'kk-like-pop relative z-10' : 'relative z-10'}
+                  aria-hidden="true"
+                />
+                {showLikeCount && (
+                  <span
+                    key={`lc-${likesCount}`}
+                    dir="ltr"
+                    data-testid="product-like-count"
+                    className="kk-num-bump text-xs font-bold tabular-nums relative z-10"
+                  >
+                    {likesCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
+
+          {product.description?.trim() && (
+            <div
+              className="p-3.5 rounded-2xl text-sm leading-relaxed"
+              style={{
+                backgroundColor: 'var(--kk-surface-muted)',
+                color: 'var(--kk-ink)',
+              }}
+            >
+              {product.description.trim()}
+            </div>
+          )}
 
           {product.is_combo && product.combo_items.length > 0 && (
             <div
               className="p-4 rounded-2xl space-y-1.5"
               style={{
-                backgroundColor: 'var(--kk-canvas)',
-                border: '1px solid var(--kk-border)',
+                backgroundColor: 'var(--kk-surface-muted)',
               }}
             >
               <p className="text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
@@ -198,7 +295,7 @@ export function ProductDetailSheet({
             <div
               className="p-3.5 rounded-2xl space-y-3"
               style={{
-                backgroundColor: 'var(--kk-primary-soft)',
+                backgroundColor: 'var(--kk-surface-muted)',
                 border: '1px solid var(--kk-primary)',
               }}
             >
@@ -227,7 +324,7 @@ export function ProductDetailSheet({
                   className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
                   style={{
                     backgroundColor: showSub ? 'var(--kk-surface)' : 'var(--kk-primary)',
-                    color: showSub ? 'var(--kk-primary)' : '#fff',
+                    color: showSub ? 'var(--kk-primary)' : 'var(--kk-primary-contrast)',
                   }}
                 >
                   {showSub ? 'Hide' : 'Subscribe'}
@@ -254,7 +351,7 @@ export function ProductDetailSheet({
                         }).primaryUrl
                       }
                       className="inline-flex items-center justify-center w-full py-2.5 px-4 rounded-xl text-xs font-bold"
-                      style={{ backgroundColor: 'var(--kk-primary)', color: '#FFFFFF' }}
+                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                     >
                       Open {UPI_APPS.find((a) => a.id === subUpiApp)?.label || 'UPI App'} · Pay{' '}
                       {formatINR(quote.upfrontAmountInr)}
@@ -316,7 +413,7 @@ export function ProductDetailSheet({
                             className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer tabular-nums"
                             style={{
                               backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
-                              color: active ? '#fff' : 'var(--kk-ink)',
+                              color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
                               border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
                             }}
                           >
@@ -339,7 +436,7 @@ export function ProductDetailSheet({
                         className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                         style={{
                           backgroundColor: subSlot === 'morning_6_8' ? 'var(--kk-primary)' : 'var(--kk-surface)',
-                          color: subSlot === 'morning_6_8' ? '#fff' : 'var(--kk-ink)',
+                          color: subSlot === 'morning_6_8' ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
                         }}
                       >
                         Morning 6–8 AM
@@ -353,7 +450,7 @@ export function ProductDetailSheet({
                         className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                         style={{
                           backgroundColor: subSlot === 'evening_5_7' ? 'var(--kk-primary)' : 'var(--kk-surface)',
-                          color: subSlot === 'evening_5_7' ? '#fff' : 'var(--kk-ink)',
+                          color: subSlot === 'evening_5_7' ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
                         }}
                       >
                         Evening 5–7 PM
@@ -442,7 +539,7 @@ export function ProductDetailSheet({
                           className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
                           style={{
                             backgroundColor: !isSubUpi ? 'var(--kk-ink)' : 'var(--kk-surface)',
-                            color: !isSubUpi ? '#fff' : 'var(--kk-ink)',
+                            color: !isSubUpi ? 'var(--kk-canvas)' : 'var(--kk-ink)',
                           }}
                         >
                           Cash at Door
@@ -456,7 +553,7 @@ export function ProductDetailSheet({
                           className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
                           style={{
                             backgroundColor: isSubUpi ? 'var(--kk-ink)' : 'var(--kk-surface)',
-                            color: isSubUpi ? '#fff' : 'var(--kk-ink)',
+                            color: isSubUpi ? 'var(--kk-canvas)' : 'var(--kk-ink)',
                           }}
                         >
                           Pay via UPI (Online)
@@ -487,7 +584,7 @@ export function ProductDetailSheet({
                           }
                         }}
                         className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--kk-primary)', color: '#fff' }}
+                        style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                       >
                         {subSaving ? 'Starting...' : `Pay ${formatINR(quote.upfrontAmountInr)} & Start`}
                       </button>

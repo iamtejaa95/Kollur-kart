@@ -278,7 +278,7 @@ export async function checkServerHealth(): Promise<boolean> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 3500)
+      ? window.setTimeout(() => controller.abort(), 12000)
       : null;
   try {
     const res = await fetch(resolveApiUrl('/api/health'), {
@@ -287,6 +287,34 @@ export async function checkServerHealth(): Promise<boolean> {
       ...(controller ? { signal: controller.signal } : {}),
     });
     return res.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Lightweight no-cors connectivity check to confirm whether the device truly has internet
+ * (used to distinguish a sleeping app server from an offline phone).
+ */
+export async function probeRealInternet(): Promise<boolean> {
+  if (isStrictBrowserOffline()) return false;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 3500)
+      : null;
+  try {
+    await fetch('https://connectivitycheck.gstatic.com/generate_204', {
+      method: 'GET',
+      mode: 'no-cors',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return true;
   } catch {
     return false;
   } finally {
@@ -382,7 +410,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
   const lowered = trimmed.toLowerCase();
   const resolved = resolveOfflineLogin(trimmed);
   const digits = resolved.phone.replace(/\D/g, '');
-  const isShortcutAdmin = lowered === '9963' || Boolean(resolved.allow && resolved.allow.role === 'admin');
+  const isShortcutAdmin = Boolean(resolved.usedCode && resolved.allow && resolved.allow.role === 'admin');
   const isPartnerCodeMatch = Boolean(
     resolved.usedCode && resolved.allow && (resolved.allow.role === 'shop' || resolved.allow.role === 'delivery')
   );
@@ -392,7 +420,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
     (trimmed.length >= 4 && trimmed.length <= 16 && /^[a-z0-9_-]+$/i.test(trimmed) && !/^\d{10,12}$/.test(trimmed));
 
   if (!isShortCodeCandidate && digits.length < 10) {
-    return Promise.reject(new Error('Please enter a valid 10-digit mobile number or assigned partner code.'));
+    return Promise.reject(new Error('Please enter a valid 10-digit mobile number.'));
   }
 
   return requestJson<SendWhatsAppOtpResponse>('/api/auth/otp/send', {
@@ -446,7 +474,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
     }
 
     if (digits.length < 10) {
-      throw new Error('Please enter a valid 10-digit mobile number or assigned partner code.');
+      throw new Error('Please enter a valid 10-digit mobile number.');
     }
 
     const cleanPhone = resolved.phone.startsWith('+') ? resolved.phone : `+91${digits.slice(-10)}`;
@@ -461,8 +489,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
     return {
       success: true,
       phone_e164: cleanPhone,
-      resolved_role: resolved.allow?.role ?? 'customer',
-      resolved_label: resolved.allow?.label ?? undefined,
+      resolved_role: 'customer',
       message: `Verification code sent to WhatsApp (+${waTarget}). Enter code to sign in.`,
       whatsapp_url: waUrl,
       expires_in_seconds: 600,
@@ -478,7 +505,7 @@ export function verifyAdminDirect(identifier: string, adminCode?: string): Promi
   }).catch((err) => {
     if (isHttpBusinessError(err)) throw err;
     const resolved = resolveOfflineLogin(identifier);
-    if (!resolved.allow || resolved.allow.role !== 'admin') {
+    if (!resolved.usedCode || !resolved.allow || resolved.allow.role !== 'admin') {
       throw new Error('Admin identifier not recognized.');
     }
     const storedCode = getOfflineAdminCode();
@@ -545,51 +572,24 @@ export function verifyOtpLogin(
       throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
     }
 
-    const allow = resolved.allow;
-    if (allow && allow.role === 'admin') {
-      const storedCode = getOfflineAdminCode();
-      if (!storedCode) {
-        return { status: 'admin_setup_required', phone_e164: cleanPhone };
-      }
-      if (!adminCode?.trim()) {
-        return { status: 'admin_code_required', phone_e164: cleanPhone };
-      }
-      if (adminCode.trim() !== storedCode) {
-        throw new Error('Incorrect admin security code. Please try again.');
-      }
-      delete offlinePendingOtps[cleanPhone];
-      const adminExp = Date.now() + 90 * 24 * 3600 * 1000;
-      return {
-        status: 'authenticated',
-        phone_e164: cleanPhone,
-        role: 'admin' as PortalRole,
-        shop_id: null,
-        rider_id: null,
-        label: allow.label,
-        token: `kk_offline_admin_${Date.now()}`,
-        refresh_token: `kk_rt_${btoa(`${cleanPhone}|admin|${adminExp}`)}`,
-        refresh_expires_at: adminExp,
-        profile: null,
-      };
-    }
-
+    // Phone-number OTP logins strictly authenticate as 'customer' only.
     delete offlinePendingOtps[cleanPhone];
-    const role: PortalRole = allow ? allow.role : 'customer';
+    const role: PortalRole = 'customer';
     const localToken = `kk_offline_token_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const refreshExp = Date.now() + 90 * 24 * 3600 * 1000;
     return {
       status: 'authenticated',
       phone_e164: cleanPhone,
       role,
-      shop_id: allow?.shop_id ?? null,
-      rider_id: allow?.rider_id ?? null,
-      label: allow?.label ?? 'Verified Resident',
+      shop_id: null,
+      rider_id: null,
+      label: 'Verified Resident',
       token: localToken,
       refresh_token: `kk_rt_${btoa(`${cleanPhone}|${role}|${refreshExp}`)}`,
       refresh_expires_at: refreshExp,
       profile: {
         phone_e164: cleanPhone,
-        full_name: allow?.label ?? 'Verified Resident',
+        full_name: 'Verified Resident',
         complex_id: 1 as ComplexId,
         block_tower: 'Block 1',
         flat_no: '',
@@ -1252,6 +1252,25 @@ export function deleteMilkSubscription(id: string) {
   });
 }
 
+export function toggleProductLike(productId: string, liked: boolean) {
+  return requestJson<{ product_id: string; likes_count: number }>(
+    `/api/products/${encodeURIComponent(productId)}/like`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ liked }),
+    }
+  ).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const prod = state.products.find((p) => p.id === productId);
+    if (!prod) throw new Error('Product not found.');
+    const next = Math.max(0, (prod.likes_count ?? 0) + (liked ? 1 : -1));
+    prod.likes_count = next;
+    saveOfflineState(state);
+    return { product_id: productId, likes_count: next };
+  });
+}
+
 export function settleLedgerEntry(ledgerId: string, status: SettlementStatus) {
   return requestJson(`/api/ledger/${ledgerId}/settle`, {
     method: 'POST',
@@ -1297,10 +1316,71 @@ export function createShopProduct(product: Partial<ShopProduct>) {
       is_milk: Boolean(product.is_milk),
       is_restricted_blocked: false,
       thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+      description: product.description?.trim() || undefined,
+      likes_count: 0,
     };
     state.products.unshift(newProduct);
     saveOfflineState(state);
     return { product: newProduct };
+  });
+}
+
+export function bulkCreateShopProducts(
+  shopId: string,
+  items: Partial<ShopProduct>[]
+): Promise<{ products: ShopProduct[]; skipped: string[] }> {
+  return requestJson<{ products: ShopProduct[]; skipped: string[] }>('/api/products/bulk', {
+    method: 'POST',
+    body: JSON.stringify({ shop_id: shopId, items }),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const created: ShopProduct[] = [];
+    const skipped: string[] = [];
+    const baseTs = Date.now();
+    items.forEach((product, idx) => {
+      const en = product.name_i18n?.en?.trim() || '';
+      if (!en) {
+        skipped.push(`Row ${idx + 1}: Missing item name.`);
+        return;
+      }
+      const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
+      const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
+      const newProduct: ShopProduct = {
+        id: `p-${baseTs}-${idx}`,
+        shop_id: shopId || state.shops[0]?.id || 'shop-c1-fresh',
+        name_i18n: {
+          en,
+          te: product.name_i18n?.te || en,
+          hi: product.name_i18n?.hi || en,
+          ur: product.name_i18n?.ur || en,
+        },
+        category: product.category || 'staples',
+        unit_label: product.unit_label || '1 unit',
+        price_inr: priceInr,
+        mrp_inr: mrpInr,
+        monthly_sub_price_inr:
+          typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
+            ? Math.round(product.monthly_sub_price_inr)
+            : undefined,
+        is_combo: Boolean(product.is_combo),
+        combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
+        in_stock: product.in_stock !== false,
+        low_stock: Boolean(product.low_stock),
+        is_milk: Boolean(product.is_milk),
+        is_restricted_blocked: false,
+        thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+        description: product.description?.trim() || undefined,
+        likes_count: 0,
+      };
+      created.push(newProduct);
+    });
+    if (created.length === 0) {
+      throw new Error(skipped[0] || 'No valid items found to import.');
+    }
+    state.products = [...created, ...state.products];
+    saveOfflineState(state);
+    return { products: created, skipped };
   });
 }
 
@@ -1318,6 +1398,7 @@ export function patchShopProduct(
       | 'unit_label'
       | 'thumb_url'
       | 'category'
+      | 'description'
     >
   >
 ) {

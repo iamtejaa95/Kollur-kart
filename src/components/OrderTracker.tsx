@@ -22,6 +22,7 @@ import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { uploadCompressedImage } from '../lib/imageUpload';
 import { normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
+import { useScrollLock } from '../lib/useScrollLock';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
@@ -30,6 +31,7 @@ import {
   resolveShopUpiName,
 } from '../lib/upi';
 import { LiveKollurMap } from './LiveKollurMap';
+import { ThemeMorphToggle } from './ThemeMorphToggle';
 import type {
   Language,
   MilkSubscription,
@@ -49,6 +51,8 @@ interface OrderTrackerProps {
   advancePctFallback?: number;
   lang: Language;
   dict: Dictionary;
+  themeMode?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onReorderOtherShop: (order: Order) => void;
   onOpenReceipt: (order: Order) => void;
   onConfirmUpi?: (orderId: string, upiApp?: UpiAppId) => Promise<void>;
@@ -78,6 +82,8 @@ export function OrderTracker({
   advancePctFallback,
   lang,
   dict,
+  themeMode,
+  onToggleTheme,
   onReorderOtherShop,
   onOpenReceipt,
   onConfirmUpi,
@@ -93,6 +99,7 @@ export function OrderTracker({
   const [uploadingProofId, setUploadingProofId] = useState<string | null>(null);
   const [proofError, setProofError] = useState<Record<string, string>>({});
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
+  useScrollLock(Boolean(previewProofUrl));
   const [expandedMapOrderId, setExpandedMapOrderId] = useState<string | null>(null);
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
@@ -109,8 +116,10 @@ export function OrderTracker({
     try {
       const uploadedUrl = await uploadCompressedImage(file, {
         maxDim: 720,
-        quality: 0.68,
-        targetMaxBytes: 55 * 1024,
+        minDim: 540,
+        quality: 0.72,
+        targetMaxBytes: 65 * 1024,
+        enhance: false,
         folder: 'proofs',
       });
       await onUploadPaymentProof(orderId, uploadedUrl, appId);
@@ -136,8 +145,8 @@ export function OrderTracker({
       className="kk-page-enter space-y-6"
       aria-label={dict.orderTrackerTitle}
     >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
             {dict.orderTrackerTitle}
           </h1>
@@ -145,17 +154,20 @@ export function OrderTracker({
             Live 3-minute shop confirmation &amp; doorstep delivery updates
           </p>
         </div>
-        <span className="text-xs tabular-nums pb-0.5" style={{ color: 'var(--kk-ink-subtle)' }}>
-          <span dir="ltr">{visibleOrders.length}</span> recent
-        </span>
+        <div className="flex items-center gap-2.5 shrink-0 pt-0.5">
+          <span className="text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--kk-ink-subtle)' }}>
+            <span dir="ltr">{visibleOrders.length}</span> recent
+          </span>
+          {themeMode && onToggleTheme && (
+            <ThemeMorphToggle mode={themeMode} onToggle={onToggleTheme} />
+          )}
+        </div>
       </div>
 
       {visibleOrders.length === 0 && normalizedMilkSubs.length === 0 ? (
         <div
-          className="p-8 sm:p-10 rounded-3xl text-center space-y-4"
+          className="p-8 sm:p-10 rounded-3xl text-center space-y-4 kk-glass-card"
           style={{
-            backgroundColor: 'var(--kk-surface)',
-            border: '1px solid var(--kk-border)',
             color: 'var(--kk-ink-muted)',
           }}
         >
@@ -203,25 +215,29 @@ export function OrderTracker({
             return (
               <article
                 key={order.id}
-                className="p-5 rounded-2xl flex flex-col gap-4"
-                style={{
-                  backgroundColor: 'var(--kk-surface)',
-                  border: '1px solid var(--kk-border)',
-                }}
+                className="p-5 rounded-3xl flex flex-col gap-4 kk-glass-card"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
                       <span dir="ltr" className="font-semibold tabular-nums whitespace-nowrap shrink-0" style={{ color: 'var(--kk-ink)' }}>
                         {order.order_code}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">{shop ? pickText(shop.name_i18n, lang) : 'Shop'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span dir="ltr">
-                        C{order.complex_id} {order.block_tower}-{order.flat_no}
+                      <span className="truncate font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                        {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
                       </span>
                     </div>
+                    <p
+                      className="text-[11px] font-semibold mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full"
+                      style={{
+                        background: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-accent-ink)',
+                      }}
+                    >
+                      <MapPin size={11} aria-hidden="true" />
+                      <span>Coming from Complex {shop?.complex_id ?? order.complex_id}</span>
+                    </p>
                     <h3
                       className="text-base font-semibold mt-1 flex items-center gap-2"
                       style={{

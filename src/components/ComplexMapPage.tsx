@@ -134,12 +134,12 @@ export function ComplexMapPage({
         </div>
       </div>
 
-      {/* Zone Pills + Block 1-118 Quick Locator */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 overflow-x-auto kk-no-scrollbar pb-0.5">
+      {/* Zone Filter Pills (shown cleanly for browsing Complex 1-3 Directory) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto kk-no-scrollbar pb-0.5">
           {(
             [
-              { id: 'all' as const, label: 'All Complexes' },
+              { id: 'all' as const, label: 'All' },
               { id: 1 as const, label: 'Complex 1' },
               { id: 2 as const, label: 'Complex 2' },
               { id: 3 as const, label: 'Complex 3' },
@@ -154,7 +154,7 @@ export function ComplexMapPage({
                   playClickTick();
                   setZoneFilter(tab.id);
                 }}
-                className="px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 kk-morph-chip"
+                className="px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 kk-morph-chip"
                 style={{
                   backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
                   color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
@@ -167,44 +167,48 @@ export function ComplexMapPage({
           })}
         </div>
 
-        <div className="relative flex items-center w-full sm:w-52">
-          <Search
-            size={14}
-            className="absolute start-3 pointer-events-none"
-            style={{ color: 'var(--kk-ink-subtle)' }}
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={blockQuery}
-            onChange={(e) => setBlockQuery(e.target.value.replace(/[^\d\sa-zA-Z]/g, '').slice(0, 10))}
-            placeholder="Find Block (1–118)"
-            aria-label="Find Block number 1 to 118 on map"
-            className="w-full ps-8 pe-3 py-2 rounded-xl text-xs font-medium"
-            style={{
-              backgroundColor: 'var(--kk-surface)',
-              border: '1px solid var(--kk-border)',
-              color: 'var(--kk-ink)',
-            }}
-          />
-        </div>
+        {effectiveActiveOrder && (
+          <div className="relative flex items-center w-full sm:w-52">
+            <Search
+              size={14}
+              className="absolute start-3 pointer-events-none"
+              style={{ color: 'var(--kk-ink-subtle)' }}
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              value={blockQuery}
+              onChange={(e) => setBlockQuery(e.target.value.replace(/[^\d\sa-zA-Z]/g, '').slice(0, 10))}
+              placeholder="Find Block (1–118)"
+              aria-label="Find Block number 1 to 118 on map"
+              className="w-full ps-8 pe-3 py-2 rounded-xl text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--kk-surface)',
+                border: '1px solid var(--kk-border)',
+                color: 'var(--kk-ink)',
+              }}
+            />
+          </div>
+        )}
       </div>
 
-      {/* Live Interactive OpenStreetMap + Complex 1-3 Pins */}
-      <LiveKollurMap
-        shops={shops}
-        selectedComplex={selectedComplex}
-        blockTower={blockTower}
-        flatNo={flatNo}
-        selectedShopId={selectedShopId}
-        focusZone={zoneFilter}
-        focusBlockNumber={focusBlockNumber}
-        riderLocation={activeRiderLocation}
-        activeOrder={effectiveActiveOrder}
-        lang={lang}
-        onSelectShop={onSelectShop}
-      />
+      {/* Live Delivery Map appears only once a shop confirms the customer's order */}
+      {effectiveActiveOrder && (
+        <LiveKollurMap
+          shops={shops}
+          selectedComplex={selectedComplex}
+          blockTower={blockTower}
+          flatNo={flatNo}
+          selectedShopId={selectedShopId}
+          focusZone={zoneFilter}
+          focusBlockNumber={focusBlockNumber}
+          riderLocation={activeRiderLocation}
+          activeOrder={effectiveActiveOrder}
+          lang={lang}
+          onSelectShop={onSelectShop}
+        />
+      )}
 
       {effectiveLayout.map_layout === 'list' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -370,7 +374,9 @@ export function ComplexMapPage({
       )}
 
       <p className="text-xs text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-        Tap any pin on the map or shop card below to open its storefront. Zero complex delivery charges across Blocks 1–118.
+        {effectiveActiveOrder
+          ? 'Tap any pin on the map or shop card above to open its storefront. Zero complex delivery charges across Blocks 1–118.'
+          : 'Tap any shop card above to browse its catalog. Zero complex delivery charges across Blocks 1–118.'}
       </p>
     </section>
   );

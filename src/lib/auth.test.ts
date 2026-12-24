@@ -118,6 +118,18 @@ test('shopkeeper and rider assigned login codes authenticate directly with 90-da
   assert.ok(riderRes.token && riderRes.refresh_token?.startsWith('kk_rt_'));
 });
 
+test('mobile number OTP authenticates strictly as customer even for admin phone number', async () => {
+  const sent = await sendWhatsAppOtp('+919030197951');
+  assert.equal(sent.is_admin_shortcut, undefined);
+  assert.equal(sent.resolved_role, 'customer');
+  assert.ok(sent.offline_code);
+  const session = await verifyOtpLogin('+919030197951', sent.offline_code!);
+  assert.equal(session.status, 'authenticated');
+  assert.equal(session.role, 'customer');
+  assert.equal(session.shop_id, null);
+  assert.equal(session.rider_id, null);
+});
+
 test('payment proof screenshot is automatically deleted once order reaches delivered or cancelled', async () => {
   const state = await fetchAppState();
   const shop = state.shops[0];

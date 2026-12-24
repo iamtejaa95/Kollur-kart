@@ -164,16 +164,16 @@ export function LiveKollurMap({
       const isHighlighted = focusZone === zone.id || (focusZone === 'all' && zone.id === selectedComplex);
       L.circle([zone.center.lat, zone.center.lng], {
         radius: zone.radiusMeters,
-        color: isHighlighted ? '#4E311F' : '#8B5A2B',
+        color: isHighlighted ? '#334320' : '#5C7235',
         weight: isHighlighted ? 2 : 1.2,
         dashArray: isHighlighted ? undefined : '4 6',
-        fillColor: isHighlighted ? '#8B5A2B' : '#C89462',
-        fillOpacity: isHighlighted ? 0.1 : 0.05,
+        fillColor: isHighlighted ? '#5C7235' : '#9CB66B',
+        fillOpacity: isHighlighted ? 0.12 : 0.06,
       }).addTo(zonesLayer);
 
       const zoneIcon = L.divIcon({
         className: 'kk-leaflet-div-icon',
-        html: `<div style="transform:translate(-50%,-50%);padding:2px 8px;border-radius:999px;background:rgba(252,249,242,0.92);border:1px solid rgba(78,49,31,0.2);color:#4E311F;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(46,29,17,0.08);">${escapeHtml(zone.label)} · ${escapeHtml(zone.blocksRangeLabel)}</div>`,
+        html: `<div style="transform:translate(-50%,-50%);padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.92);border:1px solid rgba(51,67,32,0.22);color:#334320;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(24,34,16,0.09);">${escapeHtml(zone.label)} · ${escapeHtml(zone.blocksRangeLabel)}</div>`,
         iconSize: [0, 0],
       });
       L.marker([zone.center.lat + 0.00145, zone.center.lng], {
@@ -193,8 +193,8 @@ export function LiveKollurMap({
 
       const shopIcon = L.divIcon({
         className: 'kk-leaflet-div-icon',
-        html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:14px;background:${isSelected ? '#4E311F' : '#FCF9F2'};color:${isSelected ? '#FCF7EE' : '#231710'};border:1.5px solid ${isSelected ? '#FCF7EE' : '#4E311F'};box-shadow:0 6px 14px rgba(46,29,17,0.18);white-space:nowrap;font-size:11px;font-weight:700;">
-          <span style="width:7px;height:7px;border-radius:999px;background:${openNow ? '#2F6A45' : '#A8322D'};flex-shrink:0;"></span>
+        html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:14px;background:${isSelected ? '#334320' : '#FFFFFF'};color:${isSelected ? '#F8F9F4' : '#181F12'};border:1.5px solid ${isSelected ? '#F8F9F4' : '#334320'};box-shadow:0 6px 14px rgba(24,34,16,0.18);white-space:nowrap;font-size:11px;font-weight:700;">
+          <span style="width:7px;height:7px;border-radius:999px;background:${openNow ? '#2C6429' : '#C83A3A'};flex-shrink:0;"></span>
           <span>${escapeHtml(shopName)}</span>
         </div>`,
         iconSize: [0, 0],
@@ -231,8 +231,8 @@ export function LiveKollurMap({
         btnEl.style.cursor = 'pointer';
         btnEl.style.fontSize = '11px';
         btnEl.style.fontWeight = '700';
-        btnEl.style.background = '#4E311F';
-        btnEl.style.color = '#FCF7EE';
+        btnEl.style.background = '#334320';
+        btnEl.style.color = '#F8F9F4';
         btnEl.addEventListener('click', () => {
           onSelectShopRef.current?.(isSelected ? null : shop.id);
         });
@@ -297,7 +297,7 @@ export function LiveKollurMap({
 
     const destIcon = L.divIcon({
       className: 'kk-leaflet-div-icon',
-      html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;background:#8B5A2B;color:#FCF7EE;border:1.5px solid #FCF9F2;box-shadow:0 6px 16px rgba(78,49,31,0.28);white-space:nowrap;font-size:11px;font-weight:700;">
+      html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;background:#5C7235;color:#F8F9F4;border:1.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(51,67,32,0.28);white-space:nowrap;font-size:11px;font-weight:700;">
         <span>🏠</span>
         <span>${escapeHtml(destination.label)}</span>
       </div>`,
@@ -307,10 +307,10 @@ export function LiveKollurMap({
 
     if (routeState && routeState.coords.length >= 2) {
       L.polyline(routeState.coords, {
-        color: '#4E311F',
+        color: '#334320',
         weight: 3.5,
         dashArray: '6, 8',
-        opacity: 0.88,
+        opacity: 0.9,
       }).addTo(deliveryLayer);
     } else if (effectiveRiderLocation) {
       L.polyline(
@@ -319,10 +319,10 @@ export function LiveKollurMap({
           [destination.point.lat, destination.point.lng],
         ],
         {
-          color: '#4E311F',
+          color: '#334320',
           weight: 3,
           dashArray: '6, 8',
-          opacity: 0.85,
+          opacity: 0.86,
         }
       ).addTo(deliveryLayer);
     }
@@ -331,8 +331,8 @@ export function LiveKollurMap({
       const riderIcon = L.divIcon({
         className: 'kk-leaflet-div-icon',
         html: `<div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;">
-          <div class="kk-rider-pulse" style="width:28px;height:28px;border-radius:999px;background:#4E311F;color:#FCF7EE;border:2.5px solid #FCF9F2;display:flex;align-items:center;justify-content:center;font-size:14px;">🛵</div>
-          <span style="padding:1px 7px;border-radius:999px;background:#2F6A45;color:#FFFFFF;font-size:9.5px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">Rider Live</span>
+          <div class="kk-rider-pulse" style="width:28px;height:28px;border-radius:999px;background:#334320;color:#F8F9F4;border:2.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;font-size:14px;">🛵</div>
+          <span style="padding:1px 7px;border-radius:999px;background:#2C6429;color:#FFFFFF;font-size:9.5px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">Rider Live</span>
         </div>`,
         iconSize: [0, 0],
       });

@@ -9,9 +9,11 @@ import {
   calculateDeliveryFee,
   calculateEnhancedBill,
   compareSemver,
+  formatClock12h,
   formatCountdown,
   formatShopHours,
   generateDeliveryPin,
+  getAvailableDeliverySlots,
   getBookedNoteOptions,
   getSlaRemainingSeconds,
   isMilkProduct,
@@ -23,6 +25,7 @@ import {
   normalizeCategories,
   normalizeLayoutConfig,
   recalculateOrderTotalAfterOOS,
+  shouldShowLikeCount,
   slugifyCategoryId,
   smartSearchProducts,
   validateCoupon,
@@ -349,5 +352,63 @@ test('shop hours helpers handle normal daytime, overnight, unset, and manual clo
     false
   );
 });
+
+test('shouldShowLikeCount enforces strict 25+ threshold before displaying count or label', () => {
+  assert.equal(shouldShowLikeCount(undefined), false);
+  assert.equal(shouldShowLikeCount(null), false);
+  assert.equal(shouldShowLikeCount(0), false);
+  assert.equal(shouldShowLikeCount(1), false);
+  assert.equal(shouldShowLikeCount(24), false);
+  assert.equal(shouldShowLikeCount(25), true);
+  assert.equal(shouldShowLikeCount(26), true);
+  assert.equal(shouldShowLikeCount(120), true);
+});
+
+test('getAvailableDeliverySlots hides finished daytime slots and adapts hints to current user clock', () => {
+  // 5:26 AM -> all today slots still upcoming + Deliver Now with ~5:51 AM arrival
+  const early = new Date(2026, 11, 24, 5, 26);
+  const earlyRes = getAvailableDeliverySlots(early);
+  assert.deepEqual(
+    earlyRes.slots.map((s) => s.id),
+    ['now', 'morning_6_8', 'midday_12_2', 'evening_5_7', 'tomorrow_6_8']
+  );
+  assert.equal(earlyRes.preferredSlotId, 'now');
+  assert.match(earlyRes.slots[0].hint, /5:51 AM/);
+
+  // 10:15 AM -> Morning 6-8 AM already finished, must NOT appear
+  const midMorning = new Date(2026, 11, 24, 10, 15);
+  assert.deepEqual(
+    getAvailableDeliverySlots(midMorning).slots.map((s) => s.id),
+    ['now', 'midday_12_2', 'evening_5_7', 'tomorrow_6_8']
+  );
+
+  // 3:00 PM -> Morning and Midday finished, must NOT appear
+  const afternoon = new Date(2026, 11, 24, 15, 0);
+  assert.deepEqual(
+    getAvailableDeliverySlots(afternoon).slots.map((s) => s.id),
+    ['now', 'evening_5_7', 'tomorrow_6_8']
+  );
+
+  // 8:30 PM -> all daytime slots finished, only Deliver Now (when open) + Tomorrow 6-8 AM
+  const night = new Date(2026, 11, 24, 20, 30);
+  assert.deepEqual(
+    getAvailableDeliverySlots(night).slots.map((s) => s.id),
+    ['now', 'tomorrow_6_8']
+  );
+
+  // If shop is closed at 10:00 PM, Deliver Now is omitted and Tomorrow 6-8 AM is preferred
+  const lateClosed = getAvailableDeliverySlots(new Date(2026, 11, 24, 22, 0), {
+    is_open: true,
+    is_approved: true,
+    open_time: '06:00',
+    close_time: '21:30',
+  });
+  assert.deepEqual(
+    lateClosed.slots.map((s) => s.id),
+    ['tomorrow_6_8']
+  );
+  assert.equal(lateClosed.preferredSlotId, 'tomorrow_6_8');
+});
+
 
 

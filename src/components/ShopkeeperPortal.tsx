@@ -1,10 +1,12 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Bell,
   BellOff,
   Camera,
   Check,
   Clock,
+  Copy,
+  FileSpreadsheet,
   ImagePlus,
   Milk,
   Package,
@@ -12,9 +14,11 @@ import {
   Plus,
   ShoppingBag,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
+  bulkCreateShopProducts,
   confirmOrderUpiPayment,
   createShopProduct,
   deleteShopProduct,
@@ -27,6 +31,11 @@ import {
 } from '../lib/api';
 import { playClickTick, playOrderChime, playSuccessChime } from '../lib/audio';
 import {
+  AI_CATALOG_PROMPT_TEMPLATE,
+  buildDraftProductPayload,
+  parseBulkCatalogInput,
+} from '../lib/bulkCatalog';
+import {
   DELIVERY_SLOT_OPTIONS,
   formatCountdown,
   formatShopHours,
@@ -37,7 +46,9 @@ import {
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { uploadCompressedImage } from '../lib/imageUpload';
+import { requestShopkeeperCameraPermission } from '../lib/permissions';
 import { getEffectiveMonthlySubPrice, normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
+import { useScrollLock } from '../lib/useScrollLock';
 import { isUpiDoorMode } from '../lib/upi';
 import type {
   CashLedgerEntry,
@@ -77,17 +88,18 @@ export function ShopkeeperPortal({
   const categoryList = normalizeCategories(categories);
   const [chimeEnabled, setChimeEnabled] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [tab, setTab] = useState<'orders' | 'catalog' | 'milk' | 'cash'>('orders');
+  const [tab, setTab] = useState<'orders' | 'catalog' | 'import' | 'milk' | 'cash'>('orders');
   const [newName, setNewName] = useState('');
   const [newUnit, setNewUnit] = useState('500 g');
   const [newPrice, setNewPrice] = useState('65');
+  const [newDescription, setNewDescription] = useState('');
   const [newMonthlySubPrice, setNewMonthlySubPrice] = useState('');
   const [newCategory, setNewCategory] = useState<string>(categoryList[0]?.id || 'vegetables');
   const [isCombo, setIsCombo] = useState(false);
   const [isMilk, setIsMilk] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'low_or_oos'>('all');
   const [priceDrafts, setPriceDrafts] = useState<
-    Record<string, { price: string; mrp: string; monthly: string; unit: string; category: string }>
+    Record<string, { price: string; mrp: string; monthly: string; unit: string; category: string; description: string }>
   >({});
   const [holidayNote, setHolidayNote] = useState(shop.holiday_note || '');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -99,6 +111,10 @@ export function ShopkeeperPortal({
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
+  const [showAddSingleForm, setShowAddSingleForm] = useState(false);
+  const [bulkRawText, setBulkRawText] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
 
   const selectedProduct = selectedProductId
     ? products.find((p) => p.id === selectedProductId) ?? null
@@ -106,6 +122,13 @@ export function ShopkeeperPortal({
   const selectedOrder = selectedOrderId
     ? orders.find((o) => o.id === selectedOrderId) ?? null
     : null;
+  useScrollLock(Boolean(selectedProduct || selectedOrder || previewProofUrl));
+
+  const parsedBulk = useMemo(
+    () => parseBulkCatalogInput(bulkRawText, categoryList),
+    [bulkRawText, categoryList]
+  );
+
   const hoursLabel = formatShopHours(shop);
 
   const shopMilkSubs = milkSubscriptions
@@ -168,9 +191,11 @@ export function ShopkeeperPortal({
     setFeedback(null);
     try {
       const uploadedUrl = await uploadCompressedImage(file, {
-        maxDim: 600,
-        quality: 0.72,
-        targetMaxBytes: 55 * 1024,
+        maxDim: 800,
+        minDim: 640,
+        quality: 0.84,
+        targetMaxBytes: 95 * 1024,
+        enhance: true,
         folder: 'products',
       });
       setNewPhotoUrl(uploadedUrl);
@@ -189,9 +214,11 @@ export function ShopkeeperPortal({
     setFeedback(null);
     try {
       const uploadedUrl = await uploadCompressedImage(file, {
-        maxDim: 600,
-        quality: 0.72,
-        targetMaxBytes: 55 * 1024,
+        maxDim: 800,
+        minDim: 640,
+        quality: 0.84,
+        targetMaxBytes: 95 * 1024,
+        enhance: true,
         folder: 'products',
       });
       await patchShopProduct(prod.id, { thumb_url: uploadedUrl });
@@ -227,16 +254,68 @@ export function ShopkeeperPortal({
           is_milk: isMilk,
           combo_items: isCombo ? [{ title: newName.trim(), qty: 1 }] : [],
           in_stock: true,
+          ...(newDescription.trim() ? { description: newDescription.trim() } : {}),
           ...(newPhotoUrl ? { thumb_url: newPhotoUrl } : {}),
         }),
       'Product saved — now visible to customers.'
     ).then(() => {
       setNewName('');
+      setNewDescription('');
       setNewMonthlySubPrice('');
       setIsCombo(false);
       setIsMilk(false);
       setNewPhotoUrl(null);
+      setShowAddSingleForm(false);
     });
+  };
+
+  const handleBulkFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setBulkRawText(text);
+      setFeedback(`Loaded ${file.name} — review items below and tap Import.`);
+    } catch {
+      setFeedback('Could not read catalog file. Please select a .json or .csv file.');
+    }
+  };
+
+  const handleCopyAiPrompt = async () => {
+    playClickTick();
+    try {
+      await navigator.clipboard.writeText(AI_CATALOG_PROMPT_TEMPLATE);
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 2400);
+    } catch {
+      setBulkRawText(AI_CATALOG_PROMPT_TEMPLATE);
+      setFeedback('AI prompt placed in the box below so you can copy it.');
+    }
+  };
+
+  const handleBulkImportSubmit = async () => {
+    if (parsedBulk.items.length === 0 || bulkBusy) return;
+    playClickTick();
+    setBulkBusy(true);
+    setFeedback(null);
+    try {
+      const payloads = parsedBulk.items.map((item) => buildDraftProductPayload(shop.id, item));
+      const res = await bulkCreateShopProducts(shop.id, payloads);
+      await onRefresh();
+      playSuccessChime();
+      setBulkRawText('');
+      setTab('catalog');
+      setFeedback(
+        `Imported ${res.products.length} item${res.products.length === 1 ? '' : 's'} into catalog${
+          res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : ''
+        }.`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Bulk import failed.');
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   return (
@@ -355,7 +434,7 @@ export function ShopkeeperPortal({
 
       {/* Single-Row Scrollable Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-        {(['orders', 'catalog', 'milk', 'cash'] as const).map((t) => (
+        {(['orders', 'catalog', 'import', 'milk', 'cash'] as const).map((t) => (
           <button
             key={t}
             type="button"
@@ -374,9 +453,11 @@ export function ShopkeeperPortal({
               ? `Orders (${shopOrders.length})`
               : t === 'catalog'
                 ? `Catalog (${shopProducts.length})`
-                : t === 'milk'
-                  ? `Milk Plans (${shopMilkSubs.length})`
-                  : `Cash (${pendingLedger.length} due)`}
+                : t === 'import'
+                  ? 'Import File'
+                  : t === 'milk'
+                    ? `Milk Plans (${shopMilkSubs.length})`
+                    : `Cash (${pendingLedger.length} due)`}
           </button>
         ))}
       </div>
@@ -680,220 +761,261 @@ export function ShopkeeperPortal({
       )}
 
       {tab === 'catalog' && (
-        <div className="space-y-5">
-          <form
-            onSubmit={handleCreateProduct}
-            className="p-4 sm:p-5 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
-            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-          >
-            <div className="sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pb-2" style={{ borderBottom: '1px solid var(--kk-border)' }}>
-              <div>
-                <h2 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
-                  Add New Item
-                </h2>
-                <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Fill name, pack size, price, and snap or upload a product photo.
-                </p>
-              </div>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Item name
-              </label>
-              <input
-                type="text"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Fresh Mint Bunch"
-                className="w-full px-3 py-2 rounded-xl text-sm"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Unit
-              </label>
-              <input
-                type="text"
-                value={newUnit}
-                onChange={(e) => setNewUnit(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-sm"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Price (₹)
-              </label>
-              <input
-                type="number"
-                value={newPrice}
-                onChange={(e) => setNewPrice(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Category
-              </label>
-              <select
-                value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-sm"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              >
-                {categoryList.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {getCategoryLabel(cat.id, categoryList, dict.categories)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
-                <input type="checkbox" checked={isCombo} onChange={(e) => setIsCombo(e.target.checked)} />
-                Combo
-              </label>
-              <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
-                <input type="checkbox" checked={isMilk} onChange={(e) => setIsMilk(e.target.checked)} />
-                Milk
-              </label>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <button
-                type="submit"
-                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                type="button"
+                onClick={() => setCatalogFilter('all')}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: catalogFilter === 'all' ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                  color: catalogFilter === 'all' ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
+                  border: '1px solid var(--kk-border)',
+                }}
               >
-                <Plus size={14} /> Add
+                All ({shopProducts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCatalogFilter('low_or_oos')}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: catalogFilter === 'low_or_oos' ? 'var(--kk-accent)' : 'var(--kk-surface)',
+                  color: catalogFilter === 'low_or_oos' ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
+                  border: '1px solid var(--kk-border)',
+                }}
+              >
+                Low / Out ({shopProducts.filter((p) => !p.in_stock || p.low_stock).length})
               </button>
             </div>
-            {isMilk && (
-              <div className="sm:col-span-6 pt-1 flex flex-wrap items-center gap-3">
-                <label className="text-xs font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Monthly Subscription Price (₹/mo):
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={newMonthlySubPrice}
-                  onChange={(e) => setNewMonthlySubPrice(e.target.value)}
-                  placeholder={`Default ${Math.max(1, (Number(newPrice) || 50) * 30)}`}
-                  dir="ltr"
-                  className="w-40 px-3 py-1.5 rounded-xl text-xs tabular-nums"
-                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-                />
-              </div>
-            )}
 
-            {/* Product Photo: Camera capture OR Gallery upload with explicit size guidance */}
-            <div
-              className="sm:col-span-6 pt-3 mt-1 space-y-2.5"
-              style={{ borderTop: '1px solid var(--kk-border)' }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--kk-primary)',
-                      color: 'var(--kk-primary-contrast)',
-                    }}
-                  >
-                    <Camera size={14} />
-                    <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={(e) => void handleNewImageSelect(e)}
-                      className="sr-only"
-                    />
-                  </label>
-
-                  <label
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--kk-primary-soft)',
-                      color: 'var(--kk-primary)',
-                      border: '1px solid var(--kk-primary)',
-                    }}
-                  >
-                    <ImagePlus size={14} />
-                    <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => void handleNewImageSelect(e)}
-                      className="sr-only"
-                    />
-                  </label>
-                </div>
-
-                {newPhotoUrl ? (
-                  <div className="flex items-center gap-2">
-                    <img
-                      src={newPhotoUrl}
-                      alt="Uploaded product preview"
-                      className="w-14 h-11 rounded-xl object-cover"
-                      style={{ border: '1px solid var(--kk-border)' }}
-                    />
-                    <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-                      Ready to publish
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setNewPhotoUrl(null)}
-                      className="p-1 rounded-lg cursor-pointer"
-                      style={{ color: 'var(--kk-ink-subtle)' }}
-                      aria-label="Remove uploaded preview"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                    Shows immediately to customers.
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Larger photos are auto-resized cleanly.
-              </p>
-            </div>
-          </form>
-
-          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setCatalogFilter('all')}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+              onClick={() => {
+                playClickTick();
+                setShowAddSingleForm((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer morph-fast"
               style={{
-                backgroundColor: catalogFilter === 'all' ? 'var(--kk-primary)' : 'var(--kk-surface)',
-                color: catalogFilter === 'all' ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
+                backgroundColor: showAddSingleForm ? 'var(--kk-surface-muted)' : 'var(--kk-primary)',
+                color: showAddSingleForm ? 'var(--kk-ink)' : 'var(--kk-primary-contrast)',
                 border: '1px solid var(--kk-border)',
               }}
             >
-              All ({shopProducts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setCatalogFilter('low_or_oos')}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-              style={{
-                backgroundColor: catalogFilter === 'low_or_oos' ? 'var(--kk-accent)' : 'var(--kk-surface)',
-                color: catalogFilter === 'low_or_oos' ? '#fff' : 'var(--kk-ink-muted)',
-                border: '1px solid var(--kk-border)',
-              }}
-            >
-              Low / Out ({shopProducts.filter((p) => !p.in_stock || p.low_stock).length})
+              {showAddSingleForm ? <X size={14} /> : <Plus size={14} />}
+              <span>{showAddSingleForm ? 'Close Form' : 'Add Item'}</span>
             </button>
           </div>
 
-          {/* Compact Multi-Item Catalog Grid — tap any item to open options popup */}
+          {showAddSingleForm && (
+            <form
+              onSubmit={handleCreateProduct}
+              className="p-4 sm:p-5 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              <div className="sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pb-2" style={{ borderBottom: '1px solid var(--kk-border)' }}>
+                <div>
+                  <h2 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+                    Add New Item
+                  </h2>
+                  <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Fill name, pack size, price, and snap or upload a product photo.
+                  </p>
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Item name
+                </label>
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Fresh Mint Bunch"
+                  className="w-full px-3 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Unit
+                </label>
+                <input
+                  type="text"
+                  value={newUnit}
+                  onChange={(e) => setNewUnit(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Price (₹)
+                </label>
+                <input
+                  type="number"
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Category
+                </label>
+                <select
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                >
+                  {categoryList.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {getCategoryLabel(cat.id, categoryList, dict.categories)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <input type="checkbox" checked={isCombo} onChange={(e) => setIsCombo(e.target.checked)} />
+                  Combo
+                </label>
+                <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <input type="checkbox" checked={isMilk} onChange={(e) => setIsMilk(e.target.checked)} />
+                  Milk
+                </label>
+                <button
+                  type="submit"
+                  className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                >
+                  <Plus size={14} /> Add
+                </button>
+              </div>
+              <div className="sm:col-span-6">
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Description (shown to customers when they open this item)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="e.g. Farm-fresh morning harvest, crisp & naturally sweet..."
+                  className="w-full px-3 py-2 rounded-xl text-xs"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              {isMilk && (
+                <div className="sm:col-span-6 pt-1 flex flex-wrap items-center gap-3">
+                  <label className="text-xs font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Monthly Subscription Price (₹/mo):
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={newMonthlySubPrice}
+                    onChange={(e) => setNewMonthlySubPrice(e.target.value)}
+                    placeholder={`Default ${Math.max(1, (Number(newPrice) || 50) * 30)}`}
+                    dir="ltr"
+                    className="w-40 px-3 py-1.5 rounded-xl text-xs tabular-nums"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                  />
+                </div>
+              )}
+
+              {/* Product Photo: Camera capture OR Gallery upload with explicit size guidance */}
+              <div
+                className="sm:col-span-6 pt-3 mt-1 space-y-2.5"
+                style={{ borderTop: '1px solid var(--kk-border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      onClick={() => {
+                        requestShopkeeperCameraPermission();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-primary)',
+                        color: 'var(--kk-primary-contrast)',
+                      }}
+                    >
+                      <Camera size={14} />
+                      <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={(e) => void handleNewImageSelect(e)}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    <label
+                      onClick={() => {
+                        requestShopkeeperCameraPermission();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-primary)',
+                        border: '1px solid var(--kk-primary)',
+                      }}
+                    >
+                      <ImagePlus size={14} />
+                      <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleNewImageSelect(e)}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {newPhotoUrl ? (
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={newPhotoUrl}
+                        alt="Uploaded product preview"
+                        className="w-14 h-11 rounded-xl object-cover"
+                        style={{ border: '1px solid var(--kk-border)' }}
+                      />
+                      <span className="text-[11px] font-semibold" style={{ color: 'var(--kk-status-green)' }}>
+                        Ready to publish
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNewPhotoUrl(null)}
+                        className="p-1 rounded-lg cursor-pointer"
+                        style={{ color: 'var(--kk-ink-subtle)' }}
+                        aria-label="Remove uploaded preview"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                      Shows immediately to customers.
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Larger photos are auto-resized cleanly.
+                </p>
+              </div>
+            </form>
+          )}
+
+          {/* Multi-Item Catalog Grid — shows more items at a glance, tap any item for options popup */}
           <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            Tap any product tile to edit price, stock, category, or upload / take a photo.
+            Tap any product to edit price, stock, description, category, or photo.
           </p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3">
             {visibleCatalog.map((prod) => {
               const title = pickText(prod.name_i18n, lang);
               return (
@@ -911,7 +1033,7 @@ export function ShopkeeperPortal({
                   }}
                 >
                   <div
-                    className="relative aspect-[4/3] w-full overflow-hidden flex items-center justify-center"
+                    className="relative aspect-square sm:aspect-[4/3] w-full overflow-hidden flex items-center justify-center"
                     style={{ backgroundColor: 'var(--kk-studio-bg)' }}
                   >
                     {prod.thumb_url ? (
@@ -922,32 +1044,32 @@ export function ShopkeeperPortal({
                         className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${!prod.in_stock ? 'opacity-50 grayscale' : ''}`}
                       />
                     ) : (
-                      <ShoppingBag size={22} style={{ color: 'var(--kk-ink-subtle)' }} />
+                      <ShoppingBag size={20} style={{ color: 'var(--kk-ink-subtle)' }} />
                     )}
                     {!prod.in_stock && (
                       <span
-                        className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold"
-                        style={{ backgroundColor: 'var(--kk-status-red)', color: '#fff' }}
+                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold"
+                        style={{ backgroundColor: 'var(--kk-status-red)', color: '#FAF4E6' }}
                       >
                         Out
                       </span>
                     )}
                     {prod.in_stock && prod.low_stock && (
                       <span
-                        className="absolute bottom-1.5 start-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold"
-                        style={{ backgroundColor: 'var(--kk-status-amber)', color: '#fff' }}
+                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold"
+                        style={{ backgroundColor: 'var(--kk-status-amber)', color: '#FAF4E6' }}
                       >
                         Low
                       </span>
                     )}
                   </div>
-                  <div className="p-2.5 flex flex-col gap-0.5 min-w-0">
-                    <p className="text-xs font-semibold line-clamp-2 leading-snug" style={{ color: 'var(--kk-ink)' }}>
+                  <div className="p-2 flex flex-col gap-0.5 min-w-0">
+                    <p className="text-[11px] sm:text-xs font-semibold line-clamp-2 leading-tight" style={{ color: 'var(--kk-ink)' }}>
                       {title}
                     </p>
-                    <p dir="ltr" className="text-[11px] font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                    <p dir="ltr" className="text-[11px] font-bold tabular-nums truncate" style={{ color: 'var(--kk-primary)' }}>
                       {formatINR(prod.price_inr)}{' '}
-                      <span className="font-normal" style={{ color: 'var(--kk-ink-subtle)' }}>
+                      <span className="font-normal text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
                         · {prod.unit_label}
                       </span>
                     </p>
@@ -956,6 +1078,148 @@ export function ShopkeeperPortal({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {tab === 'import' && (
+        <div
+          className="p-4 sm:p-5 rounded-2xl space-y-4"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 pb-3" style={{ borderBottom: '1px solid var(--kk-border)' }}>
+            <div className="space-y-1 max-w-xl">
+              <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
+                <FileSpreadsheet size={15} style={{ color: 'var(--kk-primary)' }} />
+                <span>Bulk File / AI Catalog Import</span>
+              </h2>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+                Send your product photos and price list to an AI with our prompt below, then upload the{' '}
+                <strong>.json</strong> or <strong>.csv</strong> file (or paste it) to add items in bulk.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyAiPrompt()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0"
+              style={{
+                backgroundColor: promptCopied ? 'var(--kk-status-green-soft)' : 'var(--kk-primary)',
+                color: promptCopied ? 'var(--kk-status-green)' : 'var(--kk-primary-contrast)',
+              }}
+            >
+              {promptCopied ? <Check size={14} /> : <Copy size={14} />}
+              <span>{promptCopied ? 'AI Prompt Copied!' : 'Copy AI Prompt'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)', border: '1px solid var(--kk-primary)' }}
+            >
+              <Upload size={14} />
+              <span>Upload .JSON / .CSV File</span>
+              <input
+                type="file"
+                accept=".json,.csv,.tsv,.txt,application/json,text/csv"
+                onChange={(e) => void handleBulkFileUpload(e)}
+                className="sr-only"
+              />
+            </label>
+
+            {bulkRawText && (
+              <button
+                type="button"
+                onClick={() => setBulkRawText('')}
+                className="px-2.5 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                style={{ color: 'var(--kk-ink-muted)' }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="bulk-catalog-textarea" className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+              Paste JSON or CSV catalog data (<code>name</code>, <code>unit</code>, <code>price_inr</code>, <code>mrp_inr</code>, <code>category</code>, <code>description</code>, <code>image_url</code>):
+            </label>
+            <textarea
+              id="bulk-catalog-textarea"
+              rows={7}
+              value={bulkRawText}
+              onChange={(e) => setBulkRawText(e.target.value)}
+              placeholder="Paste JSON array or CSV rows here..."
+              className="w-full px-3 py-2.5 rounded-xl text-xs font-mono leading-relaxed"
+              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+
+          {parsedBulk.errors.length > 0 && (
+            <div
+              className="p-3 rounded-xl text-xs space-y-1"
+              style={{ backgroundColor: 'var(--kk-status-amber-soft)', color: 'var(--kk-status-amber)' }}
+            >
+              {parsedBulk.errors.slice(0, 5).map((err, i) => (
+                <p key={i}>• {err}</p>
+              ))}
+              {parsedBulk.errors.length > 5 && (
+                <p>...and {parsedBulk.errors.length - 5} more warning(s).</p>
+              )}
+            </div>
+          )}
+
+          {parsedBulk.items.length > 0 && (
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--kk-status-green)' }}>
+                  Ready to import: {parsedBulk.items.length} valid item{parsedBulk.items.length === 1 ? '' : 's'} ({parsedBulk.format.toUpperCase()})
+                </span>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => void handleBulkImportSubmit()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                >
+                  <Check size={14} />
+                  <span>{bulkBusy ? 'Importing...' : `Import ${parsedBulk.items.length} Item${parsedBulk.items.length === 1 ? '' : 's'}`}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                {parsedBulk.items.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="p-2.5 rounded-xl flex items-center gap-2.5 text-xs"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                  >
+                    <div
+                      className="w-11 h-11 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+                      style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                    >
+                      {item.thumb_url ? (
+                        <img src={item.thumb_url} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <ShoppingBag size={16} style={{ color: 'var(--kk-ink-subtle)' }} />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                        {item.name_i18n.en}
+                      </p>
+                      <p dir="ltr" className="text-[11px] tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                        {formatINR(item.price_inr)} · {item.unit_label} · {item.category}
+                      </p>
+                      {item.description && (
+                        <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                          {item.description}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1439,6 +1703,7 @@ export function ShopkeeperPortal({
           monthly: String(getEffectiveMonthlySubPrice(prod)),
           unit: prod.unit_label,
           category: prod.category,
+          description: prod.description || '',
         };
         return (
           <div
@@ -1483,20 +1748,29 @@ export function ShopkeeperPortal({
 
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
                 {/* Product Image + Camera & Upload buttons */}
-                <div className="flex items-center gap-3.5">
+                <div className="space-y-3">
                   <div
-                    className="w-24 h-20 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center"
-                    style={{ backgroundColor: 'var(--kk-studio-bg)', border: '1px solid var(--kk-border)' }}
+                    className="relative w-full h-48 sm:h-56 rounded-2xl overflow-hidden shrink-0"
+                    style={{ backgroundColor: 'var(--kk-studio-bg)' }}
                   >
                     {prod.thumb_url ? (
-                      <img src={prod.thumb_url} alt={pickText(prod.name_i18n, lang)} className="w-full h-full object-cover" />
+                      <img
+                        src={prod.thumb_url}
+                        alt={pickText(prod.name_i18n, lang)}
+                        className="w-full h-full object-cover object-center"
+                      />
                     ) : (
-                      <ShoppingBag size={24} style={{ color: 'var(--kk-ink-subtle)' }} />
+                      <div className="w-full h-full flex items-center justify-center">
+                        <ShoppingBag size={32} style={{ color: 'var(--kk-ink-subtle)' }} />
+                      </div>
                     )}
                   </div>
-                  <div className="flex flex-col gap-2 flex-1">
+                  <div className="flex items-center gap-2">
                     <label
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      onClick={() => {
+                        requestShopkeeperCameraPermission();
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                     >
                       <Camera size={14} />
@@ -1514,7 +1788,10 @@ export function ShopkeeperPortal({
                       />
                     </label>
                     <label
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      onClick={() => {
+                        requestShopkeeperCameraPermission();
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{
                         backgroundColor: 'var(--kk-primary-soft)',
                         color: 'var(--kk-primary)',
@@ -1536,7 +1813,7 @@ export function ShopkeeperPortal({
                     </label>
                   </div>
                 </div>
-                <p className="text-[11px] -mt-2" style={{ color: 'var(--kk-ink-muted)' }}>
+                <p className="text-[11px] -mt-1.5" style={{ color: 'var(--kk-ink-muted)' }}>
                   Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Auto-resized cleanly.
                 </p>
 
@@ -1613,6 +1890,24 @@ export function ShopkeeperPortal({
                   </div>
                 </div>
 
+                <div>
+                  <label htmlFor="modal-item-desc" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Description
+                  </label>
+                  <textarea
+                    id="modal-item-desc"
+                    rows={3}
+                    maxLength={400}
+                    value={draft.description}
+                    onChange={(e) =>
+                      setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, description: e.target.value } }))
+                    }
+                    placeholder="Add freshness details, origin, or pack notes..."
+                    className="w-full px-3 py-2 rounded-xl text-xs leading-relaxed"
+                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                  />
+                </div>
+
                 {isMilkItem && (
                   <div>
                     <label htmlFor="modal-item-monthly" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-primary)' }}>
@@ -1677,6 +1972,7 @@ export function ShopkeeperPortal({
                           mrp_inr: nextMrp,
                           unit_label: draft.unit.trim() || prod.unit_label,
                           category: draft.category,
+                          description: draft.description.trim(),
                           ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
                         }),
                       `Saved ${pickText(prod.name_i18n, lang)}.`

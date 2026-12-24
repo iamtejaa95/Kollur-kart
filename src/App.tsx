@@ -15,17 +15,21 @@ import {
   fetchCurrentSession,
   logoutSession,
   placeOrderAtomic,
+  probeRealInternet,
   rateOrder,
   refreshSessionToken,
   saveMyProfile,
   setAuthRefreshHandler,
   setAuthToken,
+  toggleProductLike,
   updateMilkSubscription,
   uploadOrderPaymentProof,
 } from './lib/api';
+import { classifyConnectivityState } from './lib/connectivity';
 import { APP_VERSION, KOLLURU_BLOCKS, compareSemver } from './lib/economics';
 import { DICTIONARY, isRtlLanguage } from './lib/i18n';
 import { playClickTick, playSuccessChime } from './lib/audio';
+import { useScrollLock } from './lib/useScrollLock';
 import {
   diffOrderPushAlerts,
   registerNotificationServiceWorker,
@@ -45,13 +49,16 @@ import { KolluruLogo } from './components/KolluruLogo';
 import { LanguageMorph } from './components/LanguageMorph';
 import { MobileBottomNav, type MobileNavTab } from './components/MobileBottomNav';
 import { NoInternetGate } from './components/NoInternetGate';
+import { OrderProgressBar } from './components/OrderProgressBar';
 import { OrderTracker } from './components/OrderTracker';
+import { selectPrimaryConfirmedOrder } from './lib/orderProgress';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { PullToRefresh } from './components/PullToRefresh';
 import { ReceiptSheet } from './components/ReceiptSheet';
 import { RiderPortal } from './components/RiderPortal';
 import { SearchPage } from './components/SearchPage';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
+import { ThemeMorphToggle } from './components/ThemeMorphToggle';
 import { UpdateBanner } from './components/UpdateBanner';
 import { useFirebase } from './components/FirebaseProvider';
 import {
@@ -120,9 +127,7 @@ export default function App() {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [serverOffline, setServerOffline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false
-  );
+  const [serverWaking, setServerWaking] = useState<boolean>(false);
   const [retryingNet, setRetryingNet] = useState(false);
   const consecutiveNetErrRef = useRef(0);
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
@@ -244,9 +249,85 @@ export default function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [shopConflictProduct, setShopConflictProduct] = useState<ShopProduct | null>(null);
+  const [dismissedProgressKey, setDismissedProgressKey] = useState<string | null>(null);
+
+  const [showHeaderThemeToggle] = useState<boolean>(() => {
+    try {
+      const done = localStorage.getItem(STORAGE_KEYS.themeHeaderDone) === '1';
+      if (!done) {
+        localStorage.setItem(STORAGE_KEYS.themeHeaderDone, '1');
+        return true;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return false;
+  });
+
+  const [themePref, setThemePref] = useState<'light' | 'dark' | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.themePref);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // Ignore storage error
+    }
+    return null;
+  });
+
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  const [likedIds, setLikedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.likedProducts);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string');
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
+
+  useScrollLock(Boolean(shopConflictProduct));
+
+  // First start strictly uses light mode unless user explicitly toggles; later visits honor saved choice or device default
+  const effectiveTheme: 'light' | 'dark' =
+    themePref ?? (showHeaderThemeToggle ? 'light' : systemPrefersDark ? 'dark' : 'light');
 
   const dict = DICTIONARY[lang];
   const rtl = isRtlLanguage(lang);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (ev: MediaQueryListEvent) => setSystemPrefersDark(ev.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', effectiveTheme === 'dark' ? '#12170D' : '#EFE5D4');
+    }
+  }, [effectiveTheme]);
+
+  const handleToggleTheme = () => {
+    playClickTick();
+    const next: 'light' | 'dark' = effectiveTheme === 'dark' ? 'light' : 'dark';
+    setThemePref(next);
+    try {
+      localStorage.setItem(STORAGE_KEYS.themePref, next);
+      localStorage.setItem(STORAGE_KEYS.themeHeaderDone, '1');
+    } catch {
+      // Ignore storage error
+    }
+  };
 
   useEffect(() => {
     document.documentElement.dir = rtl ? 'rtl' : 'ltr';
@@ -371,7 +452,7 @@ export default function App() {
           void sb.setStyle({ style: darkMode ? 'DARK' : 'LIGHT' }).catch(() => {});
         }
         if (sb?.setBackgroundColor) {
-          void sb.setBackgroundColor({ color: darkMode ? '#211914' : '#FCF9F2' }).catch(() => {});
+          void sb.setBackgroundColor({ color: darkMode ? '#161B11' : '#FAF8F2' }).catch(() => {});
         }
       }
     } catch {
@@ -461,7 +542,8 @@ export default function App() {
         Array.isArray(latest.orders)
       ) {
         consecutiveNetErrRef.current = 0;
-        setServerOffline(false);
+        setIsOnline(true);
+        setServerWaking(false);
         if (prevOrdersRef.current !== null && session) {
           const alerts = diffOrderPushAlerts(prevOrdersRef.current, latest.orders, portal, {
             myOrderIds,
@@ -481,12 +563,25 @@ export default function App() {
       }
     } catch {
       consecutiveNetErrRef.current += 1;
-      const browserDown = typeof navigator !== 'undefined' && navigator.onLine === false;
-      if (browserDown) {
+      const navOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+      if (!navOnline) {
         setIsOnline(false);
-        setServerOffline(true);
-      } else if (consecutiveNetErrRef.current >= 2) {
-        setServerOffline(true);
+        setServerWaking(false);
+      } else {
+        const hasRealInternet = await probeRealInternet();
+        const nextStatus = classifyConnectivityState({
+          navigatorOnline: navOnline,
+          serverReachable: false,
+          internetProbeReachable: hasRealInternet,
+          consecutiveServerErrors: consecutiveNetErrRef.current,
+        });
+        if (nextStatus === 'offline') {
+          setIsOnline(false);
+          setServerWaking(false);
+        } else {
+          setIsOnline(true);
+          setServerWaking(true);
+        }
       }
     } finally {
       setInitialLoadDone(true);
@@ -494,10 +589,10 @@ export default function App() {
   }, [session, portal, myOrderIds, isFirebaseAdmin, seedInitialCloudCatalogIfAdmin]);
 
   const handleRetryConnection = useCallback(async () => {
-    const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-    setIsOnline(navOnline);
+    const navOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
     if (!navOnline) {
-      setServerOffline(true);
+      setIsOnline(false);
+      setServerWaking(false);
       return;
     }
     setRetryingNet(true);
@@ -505,10 +600,19 @@ export default function App() {
       const healthy = await checkServerHealth();
       if (healthy) {
         consecutiveNetErrRef.current = 0;
-        setServerOffline(false);
+        setIsOnline(true);
+        setServerWaking(false);
         await refreshState();
       } else {
-        setServerOffline(true);
+        const hasRealInternet = await probeRealInternet();
+        const nextStatus = classifyConnectivityState({
+          navigatorOnline: navOnline,
+          serverReachable: false,
+          internetProbeReachable: hasRealInternet,
+          consecutiveServerErrors: Math.max(2, consecutiveNetErrRef.current),
+        });
+        setIsOnline(nextStatus !== 'offline');
+        setServerWaking(nextStatus === 'server_waking');
       }
     } finally {
       setRetryingNet(false);
@@ -522,7 +626,7 @@ export default function App() {
     };
     const handleOffline = () => {
       setIsOnline(false);
-      setServerOffline(true);
+      setServerWaking(false);
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -533,12 +637,12 @@ export default function App() {
   }, [handleRetryConnection]);
 
   useEffect(() => {
-    if (isOnline && !serverOffline) return;
+    if (isOnline && !serverWaking) return;
     const id = window.setInterval(() => {
       void handleRetryConnection();
     }, 3500);
     return () => window.clearInterval(id);
-  }, [isOnline, serverOffline, handleRetryConnection]);
+  }, [isOnline, serverWaking, handleRetryConnection]);
 
   useEffect(() => {
     if (showLoader || !initialLoadDone || !skeletonHold || forceSkeleton) return;
@@ -627,6 +731,7 @@ export default function App() {
         return;
       }
     }
+    const isEmptyBeforeAdd = cart.length === 0;
     setCart((prev) => {
       const existing = prev.find((c) => c.product_id === product.id);
       if (existing) {
@@ -634,6 +739,17 @@ export default function App() {
       }
       return [...prev, { product_id: product.id, qty: 1 }];
     });
+
+    if (isEmptyBeforeAdd) {
+      try {
+        if (localStorage.getItem(STORAGE_KEYS.firstAddPopupDone) !== '1') {
+          localStorage.setItem(STORAGE_KEYS.firstAddPopupDone, '1');
+          setInspectedProduct(product);
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
   };
 
   const handleDecrement = (product: ShopProduct) => {
@@ -642,6 +758,10 @@ export default function App() {
         .map((c) => (c.product_id === product.id ? { ...c, qty: c.qty - 1 } : c))
         .filter((c) => c.qty > 0)
     );
+  };
+
+  const handleRemoveCartItem = (product: ShopProduct) => {
+    setCart((prev) => prev.filter((c) => c.product_id !== product.id));
   };
 
   const favoritesStorageKey = `kk_favorites_${session?.phone_e164 || 'guest'}`;
@@ -674,6 +794,38 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleToggleLike = (product: ShopProduct) => {
+    const currentlyLiked = likedIds.includes(product.id);
+    const willLike = !currentlyLiked;
+    const nextLikedIds = willLike
+      ? [product.id, ...likedIds]
+      : likedIds.filter((id) => id !== product.id);
+    setLikedIds(nextLikedIds);
+    try {
+      localStorage.setItem(STORAGE_KEYS.likedProducts, JSON.stringify(nextLikedIds));
+    } catch {
+      // Ignore storage error
+    }
+    setState((prev) => ({
+      ...prev,
+      products: prev.products.map((p) =>
+        p.id === product.id
+          ? { ...p, likes_count: Math.max(0, (p.likes_count ?? 0) + (willLike ? 1 : -1)) }
+          : p
+      ),
+    }));
+    void toggleProductLike(product.id, willLike)
+      .then((res) => {
+        setState((prev) => ({
+          ...prev,
+          products: prev.products.map((p) =>
+            p.id === res.product_id ? { ...p, likes_count: res.likes_count } : p
+          ),
+        }));
+      })
+      .catch(() => {});
   };
 
   const handlePlaceOrder = async (payload: PlaceOrderPayload) => {
@@ -866,6 +1018,18 @@ export default function App() {
   );
   const hasOrderedBefore = customerVisibleOrders.length > 0;
   const lastCustomerOrder = customerVisibleOrders[0] ?? null;
+  const confirmedActiveOrder = selectPrimaryConfirmedOrder(customerVisibleOrders);
+  const progressKey = confirmedActiveOrder
+    ? `${confirmedActiveOrder.id}:${confirmedActiveOrder.status}`
+    : null;
+  const showOrderProgressBar = Boolean(
+    portal === 'customer' &&
+      !checkoutOpen &&
+      mobileTab !== 'orders' &&
+      confirmedActiveOrder &&
+      progressKey &&
+      dismissedProgressKey !== progressKey
+  );
 
   const handleReorderLastOrder = () => {
     if (!lastCustomerOrder) return;
@@ -1040,25 +1204,45 @@ export default function App() {
       {showLoader && (
         <ColdStartLoader
           isDataReady={initialLoadDone}
-          isOnline={isOnline && !serverOffline}
+          isOnline={isOnline}
           onRetryConnection={() => void handleRetryConnection()}
           onDone={() => setShowLoader(false)}
         />
       )}
 
-      {!showLoader && (!isOnline || serverOffline) && (
+      {!showLoader && !isOnline && (
         <NoInternetGate
           onRetry={() => void handleRetryConnection()}
           checking={retryingNet}
         />
       )}
 
+      {!showLoader && isOnline && serverWaking && (
+        <div
+          className="fixed inset-x-4 flex justify-center z-50 pointer-events-none kk-toast-pop-static"
+          style={{ top: 'calc(var(--kk-safe-top, 0px) + 70px)' }}
+          role="status"
+          aria-live="polite"
+        >
+          <button
+            type="button"
+            onClick={() => void handleRetryConnection()}
+            className="pointer-events-auto px-3.5 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-2 shadow-md cursor-pointer"
+            style={{
+              backgroundColor: 'var(--kk-surface)',
+              color: 'var(--kk-ink)',
+              border: '1px solid var(--kk-border-strong)',
+            }}
+          >
+            <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: 'var(--kk-status-amber)' }} />
+            <span>{retryingNet ? 'Reconnecting to store…' : 'Store server waking up · Tap to retry'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Clean Top Bar with full status-bar safe-area padding */}
       <header
         className="sticky top-0 z-40 pt-safe kk-glass-bar"
-        style={{
-          borderBottom: '1px solid var(--kk-border)',
-        }}
       >
         <div className="max-w-7xl mx-auto min-h-[64px] py-2 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
           <button
@@ -1123,6 +1307,9 @@ export default function App() {
                 }
               }}
             />
+            {showHeaderThemeToggle && (
+              <ThemeMorphToggle mode={effectiveTheme} onToggle={handleToggleTheme} />
+            )}
             {session?.role === 'admin' && portal !== 'admin' && (
               <button
                 type="button"
@@ -1369,11 +1556,7 @@ export default function App() {
             flatNo={flatNo}
             selectedShopId={selectedShopId}
             riders={state.riders}
-            activeDeliveryOrder={
-              customerVisibleOrders.find((o) =>
-                ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
-              ) || null
-            }
+            activeDeliveryOrder={confirmedActiveOrder}
             lang={lang}
             dict={dict}
             layout={state.config.layout}
@@ -1394,6 +1577,8 @@ export default function App() {
               advancePctFallback={state.config.milk_sub_advance_pct}
               lang={lang}
               dict={dict}
+              themeMode={effectiveTheme}
+              onToggleTheme={handleToggleTheme}
               onReorderOtherShop={handleReorderOtherShop}
               onOpenReceipt={(order) => setReceiptOrderId(order.id)}
               onConfirmUpi={handleConfirmUpiOrder}
@@ -1452,10 +1637,9 @@ export default function App() {
 
       {/* Clean Minimal Footer — zero backend or portal clutter */}
       <footer
-        className={`mt-auto py-5 px-4 sm:px-6 ${
+        className={`mt-auto py-5 px-4 sm:px-6 kk-footer-fade ${
           cartLinesCount > 0 ? 'pb-44 md:pb-28' : 'pb-24 md:pb-24'
         }`}
-        style={{ backgroundColor: 'var(--kk-canvas)' }}
       >
         <div
           className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-xs"
@@ -1507,12 +1691,26 @@ export default function App() {
           errorMsg={checkoutError}
           onAdd={handleAddToCart}
           onDecrement={handleDecrement}
+          onRemoveItem={handleRemoveCartItem}
           onClearCart={() => setCart([])}
           onContinueToCheckout={() => {
             setCartOpen(false);
             setCheckoutOpen(true);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
+        />
+      )}
+
+      {/* Minimal E-Commerce Rectangular Confirmed Order Progress Bar */}
+      {showOrderProgressBar && confirmedActiveOrder && progressKey && (
+        <OrderProgressBar
+          order={confirmedActiveOrder}
+          shop={state.shops.find((s) => s.id === confirmedActiveOrder.shop_id)}
+          lang={lang}
+          hasCartBar={!cartOpen && cartLinesCount > 0}
+          onOpenTracker={() => handleNavigatePage('orders')}
+          onOpenMap={() => handleNavigatePage('map')}
+          onDismiss={() => setDismissedProgressKey(progressKey)}
         />
       )}
 
@@ -1531,21 +1729,29 @@ export default function App() {
       )}
 
       {/* Morphing Product Detail Sheet */}
-      {inspectedProduct && (
-        <ProductDetailSheet
-          product={inspectedProduct}
-          shop={state.shops.find((s) => s.id === inspectedProduct.shop_id)}
-          selectedComplex={selectedComplex}
-          config={state.config}
-          lang={lang}
-          dict={dict}
-          qty={cart.find((c) => c.product_id === inspectedProduct.id)?.qty ?? 0}
-          onAdd={handleAddToCart}
-          onDecrement={handleDecrement}
-          onSubscribeMilk={handleSubscribeMilk}
-          onClose={() => setInspectedProduct(null)}
-        />
-      )}
+      {(() => {
+        const activeInspectedProduct = inspectedProduct
+          ? state.products.find((p) => p.id === inspectedProduct.id) ?? inspectedProduct
+          : null;
+        if (!activeInspectedProduct) return null;
+        return (
+          <ProductDetailSheet
+            product={activeInspectedProduct}
+            shop={state.shops.find((s) => s.id === activeInspectedProduct.shop_id)}
+            selectedComplex={selectedComplex}
+            config={state.config}
+            lang={lang}
+            dict={dict}
+            qty={cart.find((c) => c.product_id === activeInspectedProduct.id)?.qty ?? 0}
+            isLiked={likedIds.includes(activeInspectedProduct.id)}
+            onToggleLike={handleToggleLike}
+            onAdd={handleAddToCart}
+            onDecrement={handleDecrement}
+            onSubscribeMilk={handleSubscribeMilk}
+            onClose={() => setInspectedProduct(null)}
+          />
+        );
+      })()}
 
 
 
@@ -1639,7 +1845,6 @@ export default function App() {
       {/* First-Time Storefront Spotlight Tour (asks OK to continue; pauses while modals are open) */}
       {!showLoader &&
         isOnline &&
-        !serverOffline &&
         !authOpen &&
         !addressOpen &&
         !cartOpen &&
@@ -1664,7 +1869,6 @@ export default function App() {
       {/* Contextual First-Time Spotlight for Map, Product, Cart, and Orders */}
       {!showLoader &&
         isOnline &&
-        !serverOffline &&
         !authOpen &&
         !addressOpen &&
         (!showCoachmark || mobileTab === 'map' || mobileTab === 'orders' || cartOpen || Boolean(inspectedProduct)) &&

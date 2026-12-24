@@ -179,6 +179,8 @@ export interface ShopProduct {
   monthly_sub_price_inr?: number;
   is_restricted_blocked: boolean;
   thumb_url: string;
+  description?: string;
+  likes_count?: number;
 }
 
 export interface OrderItemSnapshot {

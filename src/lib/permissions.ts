@@ -84,6 +84,26 @@ export async function requestAllMobilePermissions(): Promise<MobilePermissionsSt
   return readMobilePermissions();
 }
 
+/**
+ * Requests Android camera permission strictly on demand when an authenticated
+ * shopkeeper taps Take Photo / Upload inside the Shopkeeper Portal.
+ * Never called on customer startup or browsing.
+ */
+export function requestShopkeeperCameraPermission(): 'granted' | 'prompt' | 'unsupported' {
+  if (typeof window === 'undefined') return 'unsupported';
+  try {
+    const win = window as unknown as {
+      KollurNative?: { requestCameraPermission?: () => string };
+    };
+    const res = win.KollurNative?.requestCameraPermission?.();
+    if (res === 'granted') return 'granted';
+    if (res === 'prompt') return 'prompt';
+  } catch {
+    // Fall back to standard OS file/camera intent chooser
+  }
+  return 'prompt';
+}
+
 export interface UpiListenerAlertEvent {
   title: string;
   text: string;

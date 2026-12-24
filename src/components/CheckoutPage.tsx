@@ -14,9 +14,9 @@ import {
 import { CelebrationBurst } from './CelebrationBurst';
 import {
   DELIVERY_INSTRUCTION_CHIPS,
-  DELIVERY_SLOT_OPTIONS,
   calculateEnhancedBill,
   formatFullFlatLabel,
+  getAvailableDeliverySlots,
   getBookedNoteOptions,
   validateKolluruAddress,
 } from '../lib/economics';
@@ -85,16 +85,22 @@ export function CheckoutPage({
   onEditAddress,
   onPlaceOrder,
 }: CheckoutPageProps) {
+  const [now, setNow] = useState<Date>(() => new Date());
   const [payMode, setPayMode] = useState<DoorPayMode>('cash');
   const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppId>('gpay');
   const [selectedNote, setSelectedNote] = useState<number | null>(null);
-  const [deliverySlot, setDeliverySlot] = useState<DeliverySlot>('now');
   const [instructions, setInstructions] = useState<string[]>([]);
   const [deliveryNote, setDeliveryNote] = useState('');
   const [couponInput, setCouponInput] = useState('');
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
   const [burstKey, setBurstKey] = useState(0);
   const didCelebrateFreeRef = useRef(false);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    const id = window.setInterval(() => setNow(new Date()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const lines = useMemo(
     () =>
@@ -108,6 +114,16 @@ export function CheckoutPage({
   );
 
   const activeShop = lines.length > 0 ? shops.find((s) => s.id === lines[0].product.shop_id) : undefined;
+  const slotMeta = useMemo(() => getAvailableDeliverySlots(now, activeShop), [now, activeShop]);
+  const availableSlots = slotMeta.slots;
+  const [deliverySlot, setDeliverySlot] = useState<DeliverySlot>(() => slotMeta.preferredSlotId);
+
+  useEffect(() => {
+    if (!availableSlots.some((s) => s.id === deliverySlot)) {
+      setDeliverySlot(slotMeta.preferredSlotId);
+    }
+  }, [availableSlots, deliverySlot, slotMeta.preferredSlotId]);
+
   const subtotal = lines.reduce((sum, l) => sum + l.product.price_inr * l.entry.qty, 0);
   const itemCount = lines.reduce((sum, l) => sum + l.entry.qty, 0);
   const shopComplex = activeShop?.complex_id ?? selectedComplex;
@@ -198,519 +214,599 @@ export function CheckoutPage({
 
   return (
     <>
-    <section
-      className="relative max-w-2xl mx-auto pb-28 space-y-4 kk-page-enter"
-      aria-label="Checkout"
-    >
-      <CelebrationBurst activeKey={burstKey} />
-
-      {/* Top Navigation */}
-      <div className="flex items-center gap-3 pt-1">
-        <button
-          type="button"
-          onClick={() => {
-            playClickTick();
-            onBack();
-          }}
-          aria-label="Back to shopping"
-          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-          style={{
-            backgroundColor: 'var(--kk-surface)',
-            border: '1px solid var(--kk-border)',
-            color: 'var(--kk-ink)',
-          }}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <div>
-          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
-            Checkout
-          </h1>
-          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            {activeShop ? pickText(activeShop.name_i18n, lang) : 'Shop'} · {itemCount}{' '}
-            {itemCount === 1 ? 'item' : 'items'}
-          </p>
-        </div>
-      </div>
-
-      {/* Free delivery celebration banner inside Checkout only */}
-      {bill.remainingForFreeDeliveryInr === 0 && (
-        <div
-          className="p-3.5 rounded-2xl flex items-center gap-3"
-          style={{
-            backgroundColor: 'var(--kk-status-green-soft)',
-            border: '1px solid var(--kk-status-green)',
-          }}
-        >
-          <span
-            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--kk-status-green)', color: '#fff' }}
-          >
-            <Check size={16} />
-          </span>
-          <div className="text-xs">
-            <p className="font-bold" style={{ color: 'var(--kk-status-green)' }}>
-              {dict.freeDeliveryUnlocked}!
-            </p>
-            <p style={{ color: 'var(--kk-ink-muted)' }}>
-              You saved your delivery fee on this order.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Delivery Address */}
-      <div
-        className="p-4 rounded-2xl flex items-start justify-between gap-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+      <section
+        className="relative max-w-2xl mx-auto pb-28 kk-page-enter"
+        aria-label="Checkout"
       >
-        <div className="flex items-start gap-3 min-w-0">
-          <MapPin size={18} className="mt-0.5 shrink-0" style={{ color: 'var(--kk-primary)' }} />
-          <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-ink-subtle)' }}>
-              Delivering to
-            </p>
-            <p className="text-sm font-semibold mt-0.5" style={{ color: 'var(--kk-ink)' }}>
-              Complex {selectedComplex} · {blockTower}
-              {flatNo ? ` · ${formatFullFlatLabel(flatNo)}` : ''}
-            </p>
-            {!addressCheck.valid && (
-              <p className="text-xs font-medium mt-1" style={{ color: 'var(--kk-status-red)' }}>
-                {addressCheck.error}
-              </p>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            playClickTick();
-            onEditAddress();
-          }}
-          className="text-xs font-semibold px-3 py-1.5 rounded-lg shrink-0 cursor-pointer"
-          style={{
-            backgroundColor: 'var(--kk-primary-soft)',
-            color: 'var(--kk-primary)',
-          }}
-        >
-          Change
-        </button>
-      </div>
+        <CelebrationBurst activeKey={burstKey} />
 
-      {/* Delivery Slot Selector */}
-      <div
-        className="p-4 rounded-2xl space-y-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <CalendarClock size={16} style={{ color: 'var(--kk-primary)' }} />
-          <h2 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-            When should we deliver?
-          </h2>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {DELIVERY_SLOT_OPTIONS.map((slot, idx) => {
-            const active = deliverySlot === slot.id;
-            return (
+        {/* Restored Previous Deep Botanical Olive Checkout Shell */}
+        <div className="overflow-hidden rounded-[32px] kk-checkout-shell" style={{ boxShadow: 'var(--kk-shadow)' }}>
+          {/* Textured Sandstone/Matcha Top Strip */}
+          <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3.5">
+            <div className="flex items-center gap-3 min-w-0">
               <button
-                key={slot.id}
                 type="button"
                 onClick={() => {
                   playClickTick();
-                  setDeliverySlot(slot.id);
+                  onBack();
                 }}
-                className={`p-2.5 rounded-xl text-start cursor-pointer transition-colors ${idx === 0 ? 'col-span-2 sm:col-span-1' : ''}`}
+                aria-label="Back to shopping"
+                className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer kk-morph-btn"
                 style={{
-                  backgroundColor: active ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
-                  border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                  backgroundColor: 'var(--kk-surface)',
+                  color: 'var(--kk-ink)',
                 }}
               >
-                <div
-                  className="text-xs font-semibold"
-                  style={{ color: active ? 'var(--kk-primary)' : 'var(--kk-ink)' }}
-                >
-                  {slot.label}
-                </div>
-                <div className="text-[10px] mt-0.5" style={{ color: 'var(--kk-ink-subtle)' }}>
-                  {slot.hint}
-                </div>
+                <ArrowLeft size={17} />
               </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Delivery Instructions */}
-      <div
-        className="p-4 rounded-2xl space-y-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <MessageSquare size={16} style={{ color: 'var(--kk-primary)' }} />
-          <h2 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-            Delivery instructions
-          </h2>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {DELIVERY_INSTRUCTION_CHIPS.map((chip) => {
-            const selected = instructions.includes(chip);
-            return (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => toggleInstruction(chip)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                style={{
-                  backgroundColor: selected ? 'var(--kk-primary)' : 'var(--kk-canvas)',
-                  color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
-                  border: `1px solid ${selected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-                }}
-              >
-                {chip}
-              </button>
-            );
-          })}
-        </div>
-        <input
-          type="text"
-          value={deliveryNote}
-          onChange={(e) => setDeliveryNote(e.target.value)}
-          maxLength={160}
-          placeholder="Optional note for rider (e.g. near lift, call security)"
-          className="w-full px-3 py-2.5 rounded-xl text-xs"
-          style={{
-            backgroundColor: 'var(--kk-canvas)',
-            border: '1px solid var(--kk-border)',
-            color: 'var(--kk-ink)',
-          }}
-        />
-      </div>
-
-      {/* Coupons / Promo Codes */}
-      <div
-        className="p-4 rounded-2xl space-y-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <Tag size={16} style={{ color: 'var(--kk-primary)' }} />
-          <h2 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-            Promo code
-          </h2>
-        </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={couponInput}
-            onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-            placeholder="Enter coupon code"
-            className="flex-1 px-3 py-2.5 rounded-xl text-xs font-semibold uppercase tracking-wide"
-            style={{
-              backgroundColor: 'var(--kk-canvas)',
-              border: '1px solid var(--kk-border)',
-              color: 'var(--kk-ink)',
-            }}
-          />
-          {appliedCouponCode ? (
-            <button
-              type="button"
-              onClick={clearCoupon}
-              className="px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              <div className="min-w-0">
+                <h1 className="font-display text-[21px] font-extrabold tracking-tight leading-tight" style={{ color: 'var(--kk-ink)' }}>
+                  Your <span className="kk-poster-word">Checkout</span>
+                </h1>
+                <p className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                </p>
+              </div>
+            </div>
+            <span
+              key={`ck-badge-${itemCount}`}
+              dir="ltr"
+              className="kk-num-bump w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-extrabold tabular-nums shrink-0"
               style={{
-                backgroundColor: 'var(--kk-surface-muted)',
-                color: 'var(--kk-ink)',
+                backgroundColor: 'var(--kk-cart-badge-bg)',
+                color: 'var(--kk-cart-badge-ink)',
               }}
             >
-              <X size={14} /> Remove
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => applyCoupon(couponInput)}
-              disabled={!couponInput.trim()}
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
-              style={{
-                backgroundColor: 'var(--kk-primary)',
-                color: 'var(--kk-primary-contrast)',
-              }}
-            >
-              Apply
-            </button>
-          )}
-        </div>
-
-        {bill.appliedCoupon && (
-          <p className="text-xs font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-            {bill.appliedCoupon.code} applied · You save {formatINR(bill.discountInr)}!
-          </p>
-        )}
-        {bill.couponError && (
-          <p className="text-xs font-medium" style={{ color: 'var(--kk-status-red)' }}>
-            {bill.couponError}
-          </p>
-        )}
-
-        {activeCoupons.length > 0 && !bill.appliedCoupon && (
-          <div className="flex flex-wrap gap-2 pt-1">
-            {activeCoupons.map((cpn) => (
-              <button
-                key={cpn.id}
-                type="button"
-                onClick={() => applyCoupon(cpn.code)}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--kk-accent-soft)',
-                  color: 'var(--kk-accent-ink)',
-                  border: '1px dashed var(--kk-accent)',
-                }}
-              >
-                {cpn.code} · {cpn.discount_type === 'percent' ? `${cpn.value}% off` : `₹${cpn.value} off`}{' '}
-                (min ₹{cpn.min_order_inr})
-              </button>
-            ))}
+              {itemCount}
+            </span>
           </div>
-        )}
-      </div>
 
-      {/* Payment Mode Selector */}
-      <div
-        className="p-4 rounded-2xl space-y-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <h2 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-          {dict.doorPayTitle}
-        </h2>
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            disabled={codOverLimit}
-            onClick={() => {
-              playClickTick();
-              setPayMode('cash');
-            }}
-            className="min-h-[46px] flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-45"
-            style={{
-              backgroundColor: !isUpiSelected ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
-              color: !isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-ink)',
-              border: `1px solid ${!isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-            }}
-          >
-            <Banknote size={16} />
-            <span>{dict.payCash}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              playClickTick();
-              setPayMode('upi');
-            }}
-            className="min-h-[46px] flex items-center justify-center gap-2 py-3 px-3 rounded-xl text-sm font-semibold cursor-pointer"
-            style={{
-              backgroundColor: isUpiSelected ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
-              color: isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-ink)',
-              border: `1px solid ${isUpiSelected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
-            }}
-          >
-            <Smartphone size={16} />
-            <span>{dict.payRiderQr}</span>
-          </button>
-        </div>
+          {/* Deep Olive Notched Inner Sheet */}
+          <div className="kk-checkout-deep-sheet pb-6">
+            <div className="kk-cart-notch-handle shrink-0" aria-hidden="true" />
 
-        {codOverLimit && (
-          <p className="text-xs font-medium" style={{ color: 'var(--kk-accent)' }}>
-            Cash on Delivery is capped at {formatINR(maxCod)}. Pay via UPI (Online) is selected automatically.
-          </p>
-        )}
+            <div className="px-4 sm:px-5 pt-6 space-y-5">
+              {/* Free delivery banner (solid theme-aware gradient) */}
+              {bill.remainingForFreeDeliveryInr === 0 && (
+                <div
+                  className="px-4 py-3 rounded-2xl flex items-center gap-3 kk-free-unlock-glow"
+                  style={{
+                    background: 'var(--kk-sheet-wash-green)',
+                  }}
+                >
+                  <span
+                    className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--kk-primary-grad)', color: 'var(--kk-primary-contrast)' }}
+                  >
+                    <Check size={15} />
+                  </span>
+                  <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--kk-sheet-ink)' }}>
+                    {dict.freeDeliveryUnlocked}! Delivery fee waived on this order.
+                  </p>
+                </div>
+              )}
 
-        {!isUpiSelected && !codOverLimit ? (
-          <div className="space-y-2">
-            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-              {dict.cashNotePrompt}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {noteOptions.map((amount) => {
-                const selected = selectedNote === amount;
-                return (
-                  <button
-                    key={amount}
-                    type="button"
-                    onClick={() => {
-                      playClickTick();
-                      setSelectedNote(amount);
+              {/* Delivery Address — solid soft wash */}
+              <div className="px-4 py-3.5 rounded-2xl flex items-start justify-between gap-3 kk-deep-wash">
+                <div className="flex items-start gap-3 min-w-0">
+                  <MapPin size={17} className="mt-0.5 shrink-0" style={{ color: 'var(--kk-sheet-accent)' }} />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-sheet-subtle)' }}>
+                      Delivering to
+                    </p>
+                    <p className="text-sm font-semibold mt-0.5" style={{ color: 'var(--kk-sheet-ink)' }}>
+                      Complex {selectedComplex} · {blockTower}
+                      {flatNo ? ` · ${formatFullFlatLabel(flatNo)}` : ''}
+                    </p>
+                    {!addressCheck.valid && (
+                      <p className="text-xs font-medium mt-1" style={{ color: 'var(--kk-status-red)' }}>
+                        {addressCheck.error}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    onEditAddress();
+                  }}
+                  className="text-xs font-semibold px-3.5 py-1.5 rounded-full shrink-0 cursor-pointer kk-option-morph"
+                  style={{
+                    background: 'var(--kk-sheet-chip-bg)',
+                    color: 'var(--kk-sheet-ink)',
+                  }}
+                >
+                  Change
+                </button>
+              </div>
+
+              {/* Delivery Slot Selector — strictly live upcoming timings */}
+              <div className="space-y-2.5 px-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CalendarClock size={15} style={{ color: 'var(--kk-sheet-accent)' }} />
+                    <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-sheet-muted)' }}>
+                      When should we deliver?
+                    </h2>
+                  </div>
+                  <span dir="ltr" className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--kk-sheet-subtle)' }}>
+                    {slotMeta.currentTimeLabel}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {availableSlots.map((slot, idx) => {
+                    const active = deliverySlot === slot.id;
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        data-selected={active ? 'true' : 'false'}
+                        onClick={() => {
+                          playClickTick();
+                          setDeliverySlot(slot.id);
+                        }}
+                        className={`px-3.5 py-2.5 text-start cursor-pointer kk-option-morph ${
+                          idx === 0 && availableSlots.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''
+                        }`}
+                        style={{
+                          borderRadius: 20,
+                          background: active
+                            ? 'var(--kk-sheet-chip-active-bg)'
+                            : 'var(--kk-sheet-chip-bg)',
+                          color: active ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                        }}
+                      >
+                        <div className="text-xs font-bold">{slot.label}</div>
+                        <div
+                          className="text-[10px] mt-0.5 tabular-nums"
+                          style={{ color: active ? 'var(--kk-sheet-chip-active-muted)' : 'var(--kk-sheet-chip-muted)' }}
+                        >
+                          {slot.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Delivery Instructions — solid pills */}
+              <div className="space-y-2.5 px-1">
+                <div className="flex items-center gap-2">
+                  <MessageSquare size={15} style={{ color: 'var(--kk-sheet-accent)' }} />
+                  <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-sheet-muted)' }}>
+                    Delivery instructions
+                  </h2>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {DELIVERY_INSTRUCTION_CHIPS.map((chip) => {
+                    const selected = instructions.includes(chip);
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        data-selected={selected ? 'true' : 'false'}
+                        onClick={() => toggleInstruction(chip)}
+                        className="px-3.5 py-1.5 text-xs font-semibold cursor-pointer kk-option-morph"
+                        style={{
+                          background: selected
+                            ? 'var(--kk-sheet-chip-active-bg)'
+                            : 'var(--kk-sheet-chip-bg)',
+                          color: selected ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                        }}
+                      >
+                        {chip}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  value={deliveryNote}
+                  onChange={(e) => setDeliveryNote(e.target.value)}
+                  maxLength={160}
+                  placeholder="Optional note for rider (e.g. near lift, call security)"
+                  className="w-full px-4 py-2.5 rounded-2xl text-xs focus:outline-none"
+                  style={{
+                    background: 'var(--kk-sheet-chip-bg)',
+                    color: 'var(--kk-sheet-ink)',
+                  }}
+                />
+              </div>
+
+              {/* Promo Code Section — normal Checkout wash; only the promo ticket glows with bottom-to-top pink gradient */}
+              <div
+                className="p-3.5 rounded-[24px] space-y-3 kk-promo-candy-card"
+                data-applied={bill.appliedCoupon ? 'true' : 'false'}
+                data-testid="promo-ticket-section"
+              >
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div className="flex items-center gap-2">
+                    <Tag size={15} style={{ color: 'var(--kk-sheet-accent)' }} />
+                    <h2
+                      className="text-xs font-bold uppercase tracking-wide"
+                      style={{ color: 'var(--kk-sheet-ink)' }}
+                    >
+                      {bill.appliedCoupon ? `Promo Applied · ${bill.appliedCoupon.code}` : 'Promo Code & Offers'}
+                    </h2>
+                  </div>
+                  {(appliedCouponCode || bill.appliedCoupon) && (
+                    <button
+                      type="button"
+                      onClick={clearCoupon}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                      style={{ color: 'var(--kk-sheet-accent)' }}
+                    >
+                      <X size={12} /> Clear
+                    </button>
+                  )}
+                </div>
+
+                {/* Manual Promo Code Typing Row */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyCoupon(couponInput);
+                      }
                     }}
-                    className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold tabular-nums cursor-pointer"
+                    maxLength={24}
+                    aria-label="Enter promo code"
+                    placeholder="Enter promo code"
+                    className="kk-promo-input flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs font-bold tracking-wide uppercase placeholder:normal-case placeholder:font-medium focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!couponInput.trim()}
+                    onClick={() => applyCoupon(couponInput)}
+                    className="px-4 py-2 rounded-full text-xs font-extrabold cursor-pointer disabled:opacity-45 kk-morph-btn shrink-0"
                     style={{
-                      backgroundColor: selected ? 'var(--kk-primary)' : 'var(--kk-canvas)',
-                      color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
-                      border: `1px solid ${selected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                      background: 'var(--kk-sheet-chip-active-bg)',
+                      color: 'var(--kk-sheet-chip-active-ink)',
                     }}
                   >
-                    {formatINR(amount)}
+                    Apply
                   </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div
-            className="p-3.5 rounded-xl space-y-3"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                  Pay directly to {shopUpiName}
-                </p>
-                <p dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-teal)' }}>
-                  UPI ID: {shopUpiId}
-                </p>
-              </div>
-              <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
-                {formatINR(bill.totalInr)}
-              </span>
-            </div>
+                </div>
 
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
-                Select UPI app to launch after placing order:
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {UPI_APPS.map((app) => {
-                  const chosen = selectedUpiApp === app.id;
-                  return (
-                    <button
-                      key={app.id}
-                      type="button"
-                      onClick={() => {
-                        playClickTick();
-                        setSelectedUpiApp(app.id);
-                      }}
-                      className="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-all"
-                      style={{
-                        backgroundColor: chosen ? 'var(--kk-surface)' : 'var(--kk-surface-muted)',
-                        color: 'var(--kk-ink)',
-                        border: `1.5px solid ${chosen ? app.accentColor : 'var(--kk-border)'}`,
-                      }}
+                {activeCoupons.length > 0 && (
+                  <div className="space-y-2">
+                    {activeCoupons.map((cpn) => {
+                      const isApplied = bill.appliedCoupon?.code === cpn.code;
+                      const isAttempted = appliedCouponCode === cpn.code;
+                      return (
+                        <button
+                          key={cpn.id}
+                          type="button"
+                          data-selected={isApplied ? 'true' : 'false'}
+                          onClick={() => (isApplied ? clearCoupon() : applyCoupon(cpn.code))}
+                          className="w-full px-5 py-3 flex items-center justify-between gap-3 text-start cursor-pointer kk-promo-ticket"
+                        >
+                          <div className="min-w-0">
+                            <p
+                              className="text-sm font-extrabold tracking-wide font-display"
+                              style={{ color: isApplied ? 'var(--kk-sheet-promo-ink)' : '#FFF7F4' }}
+                            >
+                              {cpn.code}
+                            </p>
+                            <p
+                              className="text-[11px] mt-0.5 tabular-nums font-medium"
+                              style={{ color: isApplied ? 'var(--kk-sheet-chip-muted)' : 'rgba(255, 236, 242, 0.88)' }}
+                            >
+                              Min order ₹{cpn.min_order_inr}
+                              {isApplied ? ` · Saving ${formatINR(bill.discountInr)}` : ''}
+                            </p>
+                          </div>
+                          <div
+                            className="ps-3.5 py-1 flex items-center gap-2 shrink-0"
+                            style={{
+                              borderInlineStart: `1px dashed ${
+                                isApplied ? 'var(--kk-sheet-promo-divider)' : 'rgba(255, 224, 235, 0.38)'
+                              }`,
+                            }}
+                          >
+                            <span
+                              className="text-xs font-extrabold tabular-nums whitespace-nowrap"
+                              style={{
+                                color: isApplied ? 'var(--kk-sheet-promo-save)' : '#FFE9F0',
+                              }}
+                            >
+                              {cpn.discount_type === 'percent' ? `${cpn.value}% OFF` : `₹${cpn.value} OFF`}
+                            </span>
+                            {isApplied && <Check size={14} style={{ color: 'var(--kk-sheet-promo-save)' }} />}
+                          </div>
+                          {!isApplied && isAttempted && bill.couponError && (
+                            <span className="sr-only">{bill.couponError}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {bill.couponError && (
+                  <p
+                    className="text-xs font-semibold px-1"
+                    style={{ color: '#FFB4AC' }}
+                  >
+                    {bill.couponError}
+                  </p>
+                )}
+              </div>
+
+              {/* Payment Mode Selector — smooth shape morph */}
+              <div className="space-y-3 px-1">
+                <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--kk-sheet-muted)' }}>
+                  {dict.doorPayTitle}
+                </h2>
+                <div
+                  className="kk-slide-track"
+                  onPointerDown={(e) => {
+                    e.currentTarget.dataset.swipeStartX = String(e.clientX);
+                  }}
+                  onPointerUp={(e) => {
+                    const raw = e.currentTarget.dataset.swipeStartX;
+                    delete e.currentTarget.dataset.swipeStartX;
+                    if (!raw) return;
+                    const dx = e.clientX - Number(raw);
+                    if (dx > 28) {
+                      playClickTick();
+                      setPayMode('upi');
+                    } else if (dx < -28 && !codOverLimit) {
+                      playClickTick();
+                      setPayMode('cash');
+                    }
+                  }}
+                >
+                  <div
+                    className="kk-slide-thumb"
+                    data-pos={isUpiSelected ? '1' : '0'}
+                    aria-hidden="true"
+                  />
+                  <button
+                    type="button"
+                    disabled={codOverLimit}
+                    data-selected={!isUpiSelected ? 'true' : 'false'}
+                    onClick={() => {
+                      playClickTick();
+                      setPayMode('cash');
+                    }}
+                    className="relative z-10 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-3 text-sm font-bold cursor-pointer disabled:opacity-45 rounded-full transition-colors duration-200"
+                    style={{
+                      color: !isUpiSelected ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                    }}
+                  >
+                    <Banknote size={16} />
+                    <span>{dict.payCash}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-selected={isUpiSelected ? 'true' : 'false'}
+                    onClick={() => {
+                      playClickTick();
+                      setPayMode('upi');
+                    }}
+                    className="relative z-10 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-3 text-sm font-bold cursor-pointer rounded-full transition-colors duration-200"
+                    style={{
+                      color: isUpiSelected ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                    }}
+                  >
+                    <Smartphone size={16} />
+                    <span>{dict.payRiderQr}</span>
+                  </button>
+                </div>
+
+                {codOverLimit && (
+                  <p className="text-xs font-medium" style={{ color: 'var(--kk-status-amber)' }}>
+                    Cash on Delivery is capped at {formatINR(maxCod)}. Pay via UPI (Online) is selected automatically.
+                  </p>
+                )}
+
+                {!isUpiSelected && !codOverLimit ? (
+                  <div className="space-y-2 pt-0.5">
+                    <p className="text-xs" style={{ color: 'var(--kk-sheet-muted)' }}>
+                      {dict.cashNotePrompt}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {noteOptions.map((amount) => {
+                        const selected = selectedNote === amount;
+                        return (
+                          <button
+                            key={amount}
+                            type="button"
+                            data-selected={selected ? 'true' : 'false'}
+                            onClick={() => {
+                              playClickTick();
+                              setSelectedNote(amount);
+                            }}
+                            className="min-h-[42px] px-4 py-2 text-sm font-bold tabular-nums cursor-pointer kk-option-morph"
+                            style={{
+                              background: selected
+                                ? 'var(--kk-sheet-chip-active-bg)'
+                                : 'var(--kk-sheet-chip-bg)',
+                              color: selected ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                            }}
+                          >
+                            {formatINR(amount)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-2xl space-y-3 kk-deep-wash">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold" style={{ color: 'var(--kk-sheet-ink)' }}>
+                          Pay directly via UPI
+                        </p>
+                        <p dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-sheet-accent)' }}>
+                          {shopUpiId}
+                        </p>
+                      </div>
+                      <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-sheet-ink)' }}>
+                        {formatINR(bill.totalInr)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium" style={{ color: 'var(--kk-sheet-muted)' }}>
+                        Select UPI app to launch after placing order:
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {UPI_APPS.map((app) => {
+                          const chosen = selectedUpiApp === app.id;
+                          return (
+                            <button
+                              key={app.id}
+                              type="button"
+                              data-selected={chosen ? 'true' : 'false'}
+                              onClick={() => {
+                                playClickTick();
+                                setSelectedUpiApp(app.id);
+                              }}
+                              className="min-h-[42px] px-3.5 py-2 text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer kk-option-morph"
+                              style={{
+                                background: chosen
+                                  ? 'var(--kk-sheet-chip-active-bg)'
+                                  : 'var(--kk-sheet-chip-bg)',
+                                color: chosen ? 'var(--kk-sheet-chip-active-ink)' : 'var(--kk-sheet-chip-ink)',
+                              }}
+                            >
+                              <span className="truncate">{app.label}</span>
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: chosen ? app.accentColor : 'var(--kk-border-strong)',
+                                }}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] leading-snug" style={{ color: 'var(--kk-sheet-subtle)' }}>
+                      {dict.qrPrompt}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Notched Sunlit Cream-Matcha Bill Ticket (identical to Cart Popup!) */}
+              <div className="kk-cart-ticket px-5 py-5 space-y-2.5">
+                {lines.map(({ entry, product }) => (
+                  <div
+                    key={product.id}
+                    className="flex justify-between text-xs font-medium"
+                    style={{ color: 'var(--kk-cart-ticket-muted)' }}
+                  >
+                    <span className="truncate pe-2">
+                      {entry.qty}× {pickText(product.name_i18n, lang)} ({product.unit_label})
+                    </span>
+                    <span dir="ltr" className="tabular-nums shrink-0 font-semibold" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
+                      {formatINR(product.price_inr * entry.qty)}
+                    </span>
+                  </div>
+                ))}
+
+                <div
+                  className="pt-2.5 space-y-2"
+                  style={{ borderTop: '1px dashed rgba(34, 47, 22, 0.22)' }}
+                >
+                  <div className="flex justify-between text-xs font-medium">
+                    <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.subtotal}</span>
+                    <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
+                      {formatINR(bill.subtotalInr)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs font-medium">
+                    <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.deliveryFee}</span>
+                    <span
+                      dir="ltr"
+                      className="font-semibold tabular-nums"
+                      style={{ color: bill.deliveryFeeInr === 0 ? '#236628' : 'var(--kk-cart-ticket-ink)' }}
                     >
-                      <span className="truncate">{app.label}</span>
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{
-                          backgroundColor: chosen ? app.accentColor : 'var(--kk-border)',
-                        }}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  );
-                })}
+                      {bill.deliveryFeeInr === 0 ? dict.freeLabel : formatINR(bill.deliveryFeeInr)}
+                    </span>
+                  </div>
+                  {bill.surgeFeeInr > 0 && (
+                    <div className="flex justify-between text-xs font-medium">
+                      <span style={{ color: '#9B5A12' }}>
+                        {config.rain_surge_note || 'Rain / busy hour fee'}
+                      </span>
+                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: '#9B5A12' }}>
+                        +{formatINR(bill.surgeFeeInr)}
+                      </span>
+                    </div>
+                  )}
+                  {bill.discountInr > 0 && (
+                    <div className="flex justify-between text-xs font-medium">
+                      <span style={{ color: '#236628' }}>
+                        Coupon ({bill.appliedCoupon?.code})
+                      </span>
+                      <span dir="ltr" className="font-bold tabular-nums" style={{ color: '#236628' }}>
+                        -{formatINR(bill.discountInr)}
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    className="pt-3 flex items-end justify-between"
+                    style={{ borderTop: '1px dashed rgba(34, 47, 22, 0.22)' }}
+                  >
+                    <span className="text-xs font-semibold" style={{ color: 'var(--kk-cart-ticket-muted)' }}>
+                      {dict.totalPayable}
+                    </span>
+                    <span
+                      key={`ck-total-${bill.totalInr}`}
+                      dir="ltr"
+                      className="kk-num-bump font-display text-[26px] font-extrabold tracking-tight tabular-nums leading-none"
+                      style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                    >
+                      {formatINR(bill.totalInr)}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <p className="text-[11px] leading-snug" style={{ color: 'var(--kk-ink-muted)' }}>
-              {dict.qrPrompt}
-            </p>
-          </div>
-        )}
-      </div>
+              {/* Handover PIN assurance note (solid wash, zero wireframe box) */}
+              <div
+                className="px-3.5 py-2.5 rounded-2xl flex items-center gap-2.5 text-xs kk-deep-wash"
+                style={{ color: 'var(--kk-sheet-muted)' }}
+              >
+                <ShieldCheck size={16} className="shrink-0" style={{ color: 'var(--kk-sheet-accent)' }} />
+                <span>
+                  A unique <strong>4-digit Handover PIN</strong> and saved receipt will appear in Your Orders right after placing this order.
+                </span>
+              </div>
 
-      {/* Itemized Bill Summary */}
-      <div
-        className="p-4 rounded-2xl space-y-2.5 text-sm"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <h2 className="text-sm font-semibold mb-1" style={{ color: 'var(--kk-ink)' }}>
-          Bill summary
-        </h2>
-        {lines.map(({ entry, product }) => (
-          <div key={product.id} className="flex justify-between text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            <span className="truncate pe-2">
-              {entry.qty}× {pickText(product.name_i18n, lang)} ({product.unit_label})
-            </span>
-            <span dir="ltr" className="tabular-nums shrink-0">
-              {formatINR(product.price_inr * entry.qty)}
-            </span>
-          </div>
-        ))}
-
-        <div className="pt-2 space-y-2" style={{ borderTop: '1px solid var(--kk-border)' }}>
-          <div className="flex justify-between text-xs">
-            <span style={{ color: 'var(--kk-ink-muted)' }}>{dict.subtotal}</span>
-            <span dir="ltr" className="font-medium tabular-nums" style={{ color: 'var(--kk-ink)' }}>
-              {formatINR(bill.subtotalInr)}
-            </span>
-          </div>
-          <div className="flex justify-between text-xs">
-            <span style={{ color: 'var(--kk-ink-muted)' }}>{dict.deliveryFee}</span>
-            <span
-              dir="ltr"
-              className="font-medium tabular-nums"
-              style={{ color: bill.deliveryFeeInr === 0 ? 'var(--kk-status-green)' : 'var(--kk-ink)' }}
-            >
-              {bill.deliveryFeeInr === 0 ? dict.freeLabel : formatINR(bill.deliveryFeeInr)}
-            </span>
-          </div>
-          {bill.surgeFeeInr > 0 && (
-            <div className="flex justify-between text-xs">
-              <span style={{ color: 'var(--kk-status-amber)' }}>
-                {config.rain_surge_note || 'Rain / busy hour fee'}
-              </span>
-              <span dir="ltr" className="font-medium tabular-nums" style={{ color: 'var(--kk-status-amber)' }}>
-                +{formatINR(bill.surgeFeeInr)}
-              </span>
+              {errorMsg && (
+                <div
+                  className="px-3.5 py-2.5 rounded-2xl text-xs font-medium"
+                  style={{ backgroundColor: 'var(--kk-cart-error-bg)', color: 'var(--kk-cart-error-ink)' }}
+                >
+                  {errorMsg}
+                </div>
+              )}
             </div>
-          )}
-          {bill.discountInr > 0 && (
-            <div className="flex justify-between text-xs">
-              <span style={{ color: 'var(--kk-status-green)' }}>
-                Coupon ({bill.appliedCoupon?.code})
-              </span>
-              <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-status-green)' }}>
-                -{formatINR(bill.discountInr)}
-              </span>
-            </div>
-          )}
-          <div
-            className="pt-2.5 flex justify-between text-base font-bold"
-            style={{ borderTop: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          >
-            <span>{dict.totalPayable}</span>
-            <span dir="ltr" className="tabular-nums">
-              {formatINR(bill.totalInr)}
-            </span>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Handover PIN assurance note */}
+      {/* Fixed Bottom Place Order Bar anchored to viewport with seamless fade */}
       <div
-        className="px-3.5 py-2.5 rounded-xl flex items-center gap-2.5 text-xs"
-        style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink-muted)' }}
-      >
-        <ShieldCheck size={16} className="shrink-0" style={{ color: 'var(--kk-primary)' }} />
-        <span>
-          A unique <strong>4-digit Handover PIN</strong> and saved receipt will appear in your Orders tab right after placing this order.
-        </span>
-      </div>
-
-      {errorMsg && (
-        <div
-          className="px-3.5 py-2.5 rounded-xl text-xs font-medium"
-          style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
-        >
-          {errorMsg}
-        </div>
-      )}
-    </section>
-
-      {/* Fixed Bottom Place Order Bar anchored to viewport */}
-      <div
-        className="fixed bottom-0 inset-x-0 z-40 px-4 py-3 pb-safe"
+        className="fixed bottom-0 inset-x-0 z-40 px-4 pt-5 pb-3 pb-safe pointer-events-none"
         style={{
-          backgroundColor: 'var(--kk-surface)',
-          borderTop: '1px solid var(--kk-border)',
-          boxShadow: '0 -6px 24px rgba(0,0,0,0.08)',
+          background: 'linear-gradient(0deg, var(--kk-canvas) 62%, transparent 100%)',
         }}
       >
-        <div className="max-w-2xl mx-auto">
+        <div className="max-w-2xl mx-auto pointer-events-auto">
           <button
             type="button"
             disabled={isSubmitting || !addressCheck.valid}
@@ -726,10 +822,11 @@ export function CheckoutPage({
                 deliveryNote: deliveryNote.trim(),
               });
             }}
-            className="w-full min-h-[48px] py-3.5 px-5 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
+            className="w-full min-h-[54px] py-3.5 px-6 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
             style={{
-              backgroundColor: 'var(--kk-primary)',
-              color: 'var(--kk-primary-contrast)',
+              background: 'var(--kk-cart-cta-bg)',
+              color: 'var(--kk-cart-cta-ink)',
+              boxShadow: 'var(--kk-shadow-dock)',
             }}
           >
             <span>
@@ -739,7 +836,7 @@ export function CheckoutPage({
                   ? `Place Order & Pay via ${activeUpiMeta.shortLabel}`
                   : dict.placeOrder}
             </span>
-            <span dir="ltr" className="tabular-nums">
+            <span dir="ltr" className="tabular-nums font-display text-base">
               {formatINR(bill.totalInr)}
             </span>
           </button>

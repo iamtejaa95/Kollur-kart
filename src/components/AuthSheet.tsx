@@ -20,6 +20,7 @@ import {
   verifyOtpLogin,
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
+import { useScrollLock } from '../lib/useScrollLock';
 import { useFirebase } from './FirebaseProvider';
 import type { Dictionary } from '../lib/i18n';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
@@ -64,6 +65,7 @@ export function AuthSheet({
   onSignOut,
   onClose,
 }: AuthSheetProps) {
+  useScrollLock(true);
   const { firebaseUser, isFirebaseAdmin, signInWithGoogle, signOutFirebase } = useFirebase();
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [step, setStep] = useState<AuthStep>('phone');
@@ -118,7 +120,7 @@ export function AuthSheet({
       cleaned.toLowerCase() === '9963' ||
       (cleaned.length >= 4 && cleaned.length <= 16 && /^[a-z0-9_-]+$/i.test(cleaned) && !/^\d{10,12}$/.test(cleaned));
     if (!isShortStaffOrAdminCode && digits.length < 10) {
-      setError('Please enter a valid 10-digit mobile number or assigned partner code.');
+      setError('Please enter a valid 10-digit mobile number.');
       return;
     }
     setLoading(true);
@@ -168,7 +170,7 @@ export function AuthSheet({
       setOtp('');
       setInfoMessage(res.message || '4-digit verification code sent to your WhatsApp.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your number or partner code.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your mobile number.');
     } finally {
       setLoading(false);
     }
@@ -425,7 +427,7 @@ export function AuthSheet({
                       className="block text-xs font-medium mb-1.5"
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
-                      Mobile number (WhatsApp) or Partner Code
+                      Mobile number (WhatsApp)
                     </label>
                     <input
                       id="auth-phone"
@@ -449,27 +451,27 @@ export function AuthSheet({
                         border: '1px solid var(--kk-border)',
                         color: 'var(--kk-ink)',
                       }}
-                      placeholder="+91 9XXXXXXXXX or partner code"
+                      placeholder="+91 9XXXXXXXXX"
                     />
                   </div>
 
                   <button
                     type="submit"
                     disabled={loading || phone.trim().length < 4}
-                    className="w-full py-3.5 px-4 rounded-2xl font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all shadow-sm active:scale-[0.98] kk-morph-btn"
+                    className="w-full py-3.5 px-4 rounded-full font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 kk-morph-btn"
                     style={{
-                      backgroundColor: 'var(--kk-primary)',
+                      background: 'var(--kk-primary-grad)',
                       color: 'var(--kk-primary-contrast)',
                     }}
                   >
                     <MessageCircle size={18} aria-hidden="true" />
                     <span className="text-sm">
-                      {loading ? 'Checking...' : 'Continue with WhatsApp or Code'}
+                      {loading ? 'Sending OTP...' : 'Continue with WhatsApp'}
                     </span>
                   </button>
 
                   <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Residents verify once via WhatsApp · Shopkeepers &amp; riders can sign in directly with their assigned code.
+                    Verify once via WhatsApp and stay signed in on this phone.
                   </p>
 
                   <div className="relative flex items-center py-1">

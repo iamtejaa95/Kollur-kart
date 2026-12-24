@@ -38,7 +38,6 @@ export function ProductCard({
 }: ProductCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const title = pickText(product.name_i18n, lang);
-  const shopName = shop ? pickText(shop.name_i18n, lang) : '';
   const shopOpen = shop ? isShopCurrentlyOpen(shop) : true;
   const shopHours = shop ? formatShopHours(shop) : null;
   const unavailable = !product.in_stock || !shopOpen;
@@ -46,13 +45,14 @@ export function ProductCard({
 
   return (
     <article
-      className="group kk-morph-card flex flex-col h-full overflow-hidden"
-      style={{
-        backgroundColor: 'var(--kk-surface)',
-        border: '1px solid var(--kk-border)',
-      }}
+      className="group kk-morph-card kk-glass-card kk-product-perf flex flex-col h-full overflow-hidden p-1.5 sm:p-2"
     >
-      <div className="relative w-full aspect-[4/3] overflow-hidden" style={{ backgroundColor: 'var(--kk-studio-bg)' }}>
+      <div
+        className="relative w-full aspect-[4/3] overflow-hidden rounded-[20px]"
+        style={{
+          backgroundColor: 'var(--kk-surface-muted)',
+        }}
+      >
         <button
           type="button"
           onClick={() => {
@@ -91,12 +91,12 @@ export function ProductCard({
             }}
             aria-label={isFavorite ? `Remove ${title} from saved list` : `Save ${title} to grocery list`}
             aria-pressed={isFavorite}
-            className="absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-90 backdrop-blur-md"
+            className="absolute top-2 end-2 w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-90"
             style={{
-              backgroundColor: 'var(--kk-glass-dock)',
+              backgroundColor: 'var(--kk-surface)',
               color: isFavorite ? 'var(--kk-status-red)' : 'var(--kk-ink-muted)',
               border: '1px solid var(--kk-border)',
-              boxShadow: '0 2px 8px rgba(46, 29, 17, 0.14)',
+              boxShadow: '0 2px 8px rgba(24, 34, 16, 0.14)',
             }}
           >
             <Heart size={14} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
@@ -104,7 +104,7 @@ export function ProductCard({
         )}
       </div>
 
-      <div className={`flex flex-col flex-1 ${compact ? 'p-2.5 sm:p-3.5 gap-2' : 'p-3.5 sm:p-4 gap-3'}`}>
+      <div className={`flex flex-col flex-1 ${compact ? 'px-1.5 pt-2.5 pb-1.5 sm:px-2 sm:pt-3 gap-1.5' : 'px-2 pt-3 pb-2 gap-2.5'}`}>
         <button
           type="button"
           onClick={() => {
@@ -113,21 +113,6 @@ export function ProductCard({
           }}
           className="flex flex-col gap-0.5 sm:gap-1 text-start cursor-pointer"
         >
-          <div
-            className="flex items-center gap-1 text-[11px] sm:text-xs truncate w-full"
-            style={{ color: 'var(--kk-ink-subtle)' }}
-          >
-            <span className="truncate">{shopName}</span>
-            {shop && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span dir="ltr" className="shrink-0 font-medium" style={{ color: 'var(--kk-teal)' }}>
-                  C{shop.complex_id}
-                </span>
-              </>
-            )}
-          </div>
-
           <h3
             className={`${
               compact ? 'text-[13px] sm:text-sm' : 'text-[15px]'
@@ -152,7 +137,7 @@ export function ProductCard({
           <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
             <span
               dir="ltr"
-              className={`${compact ? 'text-sm sm:text-base' : 'text-base'} font-semibold tabular-nums`}
+              className={`font-display ${compact ? 'text-[15px] sm:text-base' : 'text-[17px]'} font-bold tabular-nums`}
               style={{ color: 'var(--kk-ink)' }}
             >
               {formatINR(product.price_inr)}
@@ -191,15 +176,16 @@ export function ProductCard({
             </span>
           ) : (
             <div
+              key={`pill-${qty > 0 ? 'active' : 'idle'}-${qty}`}
               data-active={qty > 0 ? 'true' : 'false'}
               className="kk-qty-stepper flex items-center justify-between overflow-hidden shrink-0"
               style={{
-                height: compact ? 34 : 40,
-                minWidth: compact ? (qty > 0 ? 84 : 64) : qty > 0 ? 112 : 82,
-                borderRadius: qty > 0 ? 999 : 12,
-                backgroundColor: qty > 0 ? 'var(--kk-primary)' : 'var(--kk-primary-soft)',
+                height: compact ? 34 : 38,
+                width: compact ? 84 : 104,
+                borderRadius: 999,
+                background: qty > 0 ? 'var(--kk-primary-grad)' : 'var(--kk-surface-muted)',
                 color: qty > 0 ? 'var(--kk-primary-contrast)' : 'var(--kk-primary)',
-                border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-primary)',
+                border: qty > 0 ? '1px solid transparent' : '1px solid var(--kk-border-strong)',
               }}
             >
               {qty === 0 ? (
@@ -210,7 +196,7 @@ export function ProductCard({
                     onAdd(product);
                   }}
                   aria-label={`Add ${title} to basket`}
-                  className={`w-full h-full flex items-center justify-center gap-1 font-semibold cursor-pointer whitespace-nowrap kk-morph-btn ${
+                  className={`w-full h-full flex items-center justify-center gap-1 font-semibold cursor-pointer whitespace-nowrap rounded-full transition-transform active:scale-95 ${
                     compact ? 'px-2 text-[11px]' : 'px-3 text-xs'
                   }`}
                 >
@@ -230,7 +216,11 @@ export function ProductCard({
                   >
                     <Minus size={compact ? 12 : 14} aria-hidden="true" />
                   </button>
-                  <span dir="ltr" className="text-xs font-semibold tabular-nums min-w-[16px] text-center">
+                  <span
+                    key={`q-${qty}`}
+                    dir="ltr"
+                    className="kk-num-bump text-xs font-semibold tabular-nums min-w-[16px] text-center"
+                  >
                     {qty}
                   </span>
                   <button

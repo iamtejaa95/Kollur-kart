@@ -14,6 +14,7 @@ import {
   validateKolluruAddress,
 } from '../lib/economics';
 import { playClickTick } from '../lib/audio';
+import { useScrollLock } from '../lib/useScrollLock';
 import type { Dictionary } from '../lib/i18n';
 import type { ComplexId } from '../types/schema';
 import { SearchableNumberPicker } from './SearchableNumberPicker';
@@ -42,6 +43,7 @@ export function AddressSheet({
   onSave,
   onClose,
 }: AddressSheetProps) {
+  useScrollLock(true);
   const initialBlockValid = KOLLURU_BLOCKS.includes(initialBlock) ? initialBlock : 'Block 1';
   const parsed = parseFloorDoor(initialFlat);
 
