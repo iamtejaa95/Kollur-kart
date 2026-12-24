@@ -120,7 +120,15 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('skeleton') === '1';
 
-  const [showLoader, setShowLoader] = useState(!autostart && !forceSkeleton);
+  const [showLoader, setShowLoader] = useState(() => {
+    if (autostart || forceSkeleton) return false;
+    try {
+      if (localStorage.getItem('kk_seen_boot_v1') === '1' || readSavedSession() !== null) {
+        return false;
+      }
+    } catch {}
+    return true;
+  });
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [skeletonHold, setSkeletonHold] = useState(!autostart);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
@@ -589,31 +597,11 @@ export default function App() {
   }, [session, portal, myOrderIds, isFirebaseAdmin, seedInitialCloudCatalogIfAdmin]);
 
   const handleRetryConnection = useCallback(async () => {
-    const navOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
-    if (!navOnline) {
-      setIsOnline(false);
-      setServerWaking(false);
-      return;
-    }
+    setIsOnline(true);
+    setServerWaking(false);
     setRetryingNet(true);
     try {
-      const healthy = await checkServerHealth();
-      if (healthy) {
-        consecutiveNetErrRef.current = 0;
-        setIsOnline(true);
-        setServerWaking(false);
-        await refreshState();
-      } else {
-        const hasRealInternet = await probeRealInternet();
-        const nextStatus = classifyConnectivityState({
-          navigatorOnline: navOnline,
-          serverReachable: false,
-          internetProbeReachable: hasRealInternet,
-          consecutiveServerErrors: Math.max(2, consecutiveNetErrRef.current),
-        });
-        setIsOnline(nextStatus !== 'offline');
-        setServerWaking(nextStatus === 'server_waking');
-      }
+      await refreshState();
     } finally {
       setRetryingNet(false);
     }
@@ -1206,38 +1194,11 @@ export default function App() {
           isDataReady={initialLoadDone}
           isOnline={isOnline}
           onRetryConnection={() => void handleRetryConnection()}
-          onDone={() => setShowLoader(false)}
+          onDone={() => {
+            try { localStorage.setItem('kk_seen_boot_v1', '1'); } catch {}
+            setShowLoader(false);
+          }}
         />
-      )}
-
-      {!showLoader && !isOnline && (
-        <NoInternetGate
-          onRetry={() => void handleRetryConnection()}
-          checking={retryingNet}
-        />
-      )}
-
-      {!showLoader && isOnline && serverWaking && (
-        <div
-          className="fixed inset-x-4 flex justify-center z-50 pointer-events-none kk-toast-pop-static"
-          style={{ top: 'calc(var(--kk-safe-top, 0px) + 70px)' }}
-          role="status"
-          aria-live="polite"
-        >
-          <button
-            type="button"
-            onClick={() => void handleRetryConnection()}
-            className="pointer-events-auto px-3.5 py-1.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-2 shadow-md cursor-pointer"
-            style={{
-              backgroundColor: 'var(--kk-surface)',
-              color: 'var(--kk-ink)',
-              border: '1px solid var(--kk-border-strong)',
-            }}
-          >
-            <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: 'var(--kk-status-amber)' }} />
-            <span>{retryingNet ? 'Reconnecting to store…' : 'Store server waking up · Tap to retry'}</span>
-          </button>
-        </div>
       )}
 
       {/* Clean Top Bar with full status-bar safe-area padding */}

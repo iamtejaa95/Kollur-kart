@@ -120,7 +120,7 @@ export function ProductDetailSheet({
         }}
       >
         <div
-          className="relative w-full h-64 sm:h-76 overflow-hidden shrink-0"
+          className="relative w-full h-72 sm:h-88 overflow-hidden shrink-0"
         >
           {!imgFailed && product.thumb_url ? (
             <img
@@ -128,17 +128,20 @@ export function ProductDetailSheet({
               alt={title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover object-center kk-product-hero-blend"
+              className="w-full h-full object-cover object-center scale-[1.02]"
             />
           ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <ShoppingBasket size={42} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+            <div className="w-full h-full flex items-center justify-center" style={{ backgroundColor: 'var(--kk-surface-muted)' }}>
+              <ShoppingBasket size={48} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
             </div>
           )}
 
-          {/* Smooth blend fading into the card surface */}
+          {/* Smooth multi-stop gradient blend fading into card surface */}
           <div
-            className="absolute inset-x-0 bottom-0 h-28 pointer-events-none kk-image-card-fade"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background: 'linear-gradient(to bottom, rgba(0,0,0,0.12) 0%, transparent 42%, var(--kk-surface) 98%)',
+            }}
             aria-hidden="true"
           />
 
@@ -146,7 +149,7 @@ export function ProductDetailSheet({
             type="button"
             onClick={onClose}
             aria-label={dict.close}
-            className="absolute top-3 end-3 w-9 h-9 rounded-full flex items-center justify-center cursor-pointer kk-morph-btn backdrop-blur-md shadow-md z-10"
+            className="absolute top-3.5 end-3.5 w-9 h-9 rounded-full flex items-center justify-center cursor-pointer kk-morph-btn backdrop-blur-md shadow-md z-10"
             style={{
               backgroundColor: 'var(--kk-surface)',
               color: 'var(--kk-ink)',
