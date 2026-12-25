@@ -333,7 +333,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         quality: 0.82,
         targetMaxBytes: 75 * 1024,
         enhance: true,
-        folder: 'products',
+        folder: 'categories',
+        refId: newCategoryLabel.trim() || undefined,
       });
       setNewCategoryImage(url);
       setNotice('Category image uploaded and ready.');
@@ -1962,13 +1963,15 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   <span>{uploadingCategoryImg ? 'Uploading...' : newCategoryImage ? 'Change Image' : 'Upload Image'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                     className="sr-only"
                     disabled={uploadingCategoryImg}
                     onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      void handleCategoryImageUpload(file);
+                      const input = e.currentTarget;
+                      const file = input.files?.[0];
+                      void handleCategoryImageUpload(file).finally(() => {
+                        input.value = '';
+                      });
                     }}
                   />
                 </label>

@@ -125,6 +125,7 @@ export function OrderTracker({
         targetMaxBytes: 65 * 1024,
         enhance: false,
         folder: 'proofs',
+        refId: orderId,
       });
       await onUploadPaymentProof(orderId, uploadedUrl, appId);
     } catch (err) {
@@ -546,12 +547,14 @@ export function OrderTracker({
                                     <span>{uploadingProofId === order.id ? 'Saving...' : 'Replace'}</span>
                                     <input
                                       type="file"
-                                      accept="image/*"
+                                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                                       className="sr-only"
                                       onChange={(e) => {
-                                        const file = e.target.files?.[0];
-                                        e.target.value = '';
-                                        void handleProofFileChange(order.id, activeApp, file);
+                                        const input = e.currentTarget;
+                                        const file = input.files?.[0];
+                                        void handleProofFileChange(order.id, activeApp, file).finally(() => {
+                                          input.value = '';
+                                        });
                                       }}
                                     />
                                   </label>
@@ -575,12 +578,14 @@ export function OrderTracker({
                                     </span>
                                     <input
                                       type="file"
-                                      accept="image/*"
+                                      accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                                       className="sr-only"
                                       onChange={(e) => {
-                                        const file = e.target.files?.[0];
-                                        e.target.value = '';
-                                        void handleProofFileChange(order.id, activeApp, file);
+                                        const input = e.currentTarget;
+                                        const file = input.files?.[0];
+                                        void handleProofFileChange(order.id, activeApp, file).finally(() => {
+                                          input.value = '';
+                                        });
                                       }}
                                     />
                                   </label>

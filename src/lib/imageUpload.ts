@@ -4,6 +4,11 @@ import {
   computeSharpDimensions,
   enhanceProductPixels,
 } from './imageEnhance';
+import {
+  CLOUDINARY_CLOUD_NAME,
+  CLOUDINARY_UPLOAD_PRESET,
+  recordCloudinaryUploadToSupabase,
+} from './supabase';
 
 export interface CompressImageOptions {
   /** Maximum width or height in pixels. Defaults to 800px for crisp catalog thumbnails. */
@@ -19,12 +24,50 @@ export interface CompressImageOptions {
 }
 
 export interface UploadImageOptions extends CompressImageOptions {
-  folder?: 'products' | 'proofs';
+  folder?: 'products' | 'proofs' | 'categories';
+  refId?: string;
+  uploadedBy?: string;
 }
 
 const MAX_RAW_FILE_BYTES = 15 * 1024 * 1024;
 const DEFAULT_PRODUCT_TARGET_BYTES = 95 * 1024;
 const DEFAULT_PROOF_TARGET_BYTES = 65 * 1024;
+const IMAGE_FILENAME_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i;
+
+/**
+ * Validates whether a File/Blob from Android WebView, iOS, or desktop browser
+ * is an image candidate. Android Gallery/Screenshots pickers frequently return an empty
+ * `type` (`""`) or `"application/octet-stream"`, so we permit those when the file
+ * is not explicitly a non-image MIME (like PDF/video/audio) and let Image decoding verify it.
+ */
+export function isSupportedImageCandidate(file: Pick<File, 'type' | 'name' | 'size'> | null | undefined): boolean {
+  if (!file || typeof file.size !== 'number' || file.size <= 0) return false;
+  const mime = (file.type || '').trim().toLowerCase();
+  if (!mime || mime === 'application/octet-stream') {
+    if (!file.name) return true;
+    return IMAGE_FILENAME_RE.test(file.name) || !/\.[a-z0-9]{2,5}$/i.test(file.name);
+  }
+  return mime.startsWith('image/');
+}
+
+export function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const mimeMatch = header.match(/^data:([^;]+);base64$/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/webp';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -45,7 +88,8 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Unsupported image format. Please choose a JPG, PNG, or WebP photo.'));
+    img.onerror = () =>
+      reject(new Error('Unsupported image format. Please choose a JPG, PNG, or WebP photo.'));
     img.src = src;
   });
 }
@@ -64,7 +108,7 @@ export async function compressImageFile(
   file: File,
   options: CompressImageOptions = {}
 ): Promise<string> {
-  if (!file || !file.type || !file.type.startsWith('image/')) {
+  if (!isSupportedImageCandidate(file)) {
     throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
   }
   if (file.size > MAX_RAW_FILE_BYTES) {
@@ -80,8 +124,25 @@ export async function compressImageFile(
   );
   const shouldEnhance = options.enhance !== false;
 
-  const rawDataUrl = await readFileAsDataUrl(file);
-  const img = await loadImageElement(rawDataUrl);
+  let objectUrl: string | null = null;
+  let img: HTMLImageElement;
+  let rawDataUrl: string | null = null;
+  try {
+    rawDataUrl = await readFileAsDataUrl(file);
+    img = await loadImageElement(rawDataUrl);
+  } catch (readErr) {
+    // Some Android WebViews fail FileReader on content:// URIs but decode object URLs cleanly
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      objectUrl = URL.createObjectURL(file);
+      img = await loadImageElement(objectUrl);
+    } else {
+      throw readErr;
+    }
+  } finally {
+    if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
 
   const srcW = img.naturalWidth || img.width || 1;
   const srcH = img.naturalHeight || img.height || 1;
@@ -125,7 +186,8 @@ export async function compressImageFile(
 
   const firstCanvas = renderAtScale(maxDim);
   if (!firstCanvas) {
-    return rawDataUrl;
+    if (rawDataUrl) return rawDataUrl;
+    throw new Error('Could not process selected photo.');
   }
 
   const webpCandidate = firstCanvas.toDataURL('image/webp', initialQuality);
@@ -177,16 +239,64 @@ export function resolveAssetUrl(url?: string | null): string {
   return clean;
 }
 
+async function uploadDirectToCloudinary(
+  dataUrl: string,
+  folder: 'products' | 'proofs' | 'categories'
+): Promise<string | null> {
+  if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_UPLOAD_PRESET || typeof fetch === 'undefined') {
+    return null;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 22000)
+      : null;
+  try {
+    const form = new FormData();
+    const blob = dataUrlToBlob(dataUrl);
+    if (blob) {
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/png' ? 'png' : 'webp';
+      form.append('file', blob, `upload-${Date.now()}.${ext}`);
+    } else {
+      form.append('file', dataUrl);
+    }
+    form.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
+    form.append('folder', `kollur-kart/${folder}`);
+
+    const res = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(CLOUDINARY_CLOUD_NAME)}/image/upload`,
+      {
+        method: 'POST',
+        body: form,
+        ...(controller ? { signal: controller.signal } : {}),
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { secure_url?: string };
+    if (json?.secure_url && /^https:\/\//i.test(json.secure_url)) {
+      return json.secure_url;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
 /**
- * Automatically compresses the chosen photo and uploads it to the server
- * (Cloudinary / ImgBB / inline Neon persistence for proofs), gracefully falling back to the compact data URL.
+ * Automatically compresses the chosen photo and uploads it directly to Cloudinary
+ * (`secure_url`), records the URL in Supabase, falls back to the backend proxy
+ * (`/api/upload-image`), and finally falls back to the compact compressed data URL offline.
  */
 export async function uploadCompressedImage(
   file: File,
   options: UploadImageOptions = {}
 ): Promise<string> {
   const folder = options.folder || 'products';
-  const isProduct = folder === 'products';
+  const isProduct = folder === 'products' || folder === 'categories';
   const dataUrl = await compressImageFile(file, {
     maxDim: options.maxDim ?? (isProduct ? 800 : 720),
     minDim: options.minDim ?? (isProduct ? 640 : 540),
@@ -196,6 +306,19 @@ export async function uploadCompressedImage(
     enhance: options.enhance ?? isProduct,
   });
 
+  // 1. Direct upload to Cloudinary REST API -> get secure_url -> mirror to Supabase
+  const cloudinaryUrl = await uploadDirectToCloudinary(dataUrl, folder);
+  if (cloudinaryUrl) {
+    void recordCloudinaryUploadToSupabase({
+      secureUrl: cloudinaryUrl,
+      folder,
+      refId: options.refId ?? null,
+      uploadedBy: options.uploadedBy ?? null,
+    });
+    return cloudinaryUrl;
+  }
+
+  // 2. Fallback to backend /api/upload-image (which also uploads to Cloudinary + mirrors to Supabase)
   try {
     const token = getAuthToken();
     const headers: Record<string, string> = {
@@ -219,7 +342,16 @@ export async function uploadCompressedImage(
       if (res.ok) {
         const json = (await res.json()) as { url?: string };
         if (json && typeof json.url === 'string' && json.url.trim()) {
-          return resolveAssetUrl(json.url);
+          const finalUrl = resolveAssetUrl(json.url);
+          if (/^https:\/\//i.test(finalUrl)) {
+            void recordCloudinaryUploadToSupabase({
+              secureUrl: finalUrl,
+              folder,
+              refId: options.refId ?? null,
+              uploadedBy: options.uploadedBy ?? null,
+            });
+          }
+          return finalUrl;
         }
       }
     } finally {

@@ -892,7 +892,17 @@ export default function App() {
   };
 
   const handleUploadPaymentProof = async (orderId: string, screenshotUrl: string, upiApp?: UpiAppId) => {
-    await uploadOrderPaymentProof(orderId, screenshotUrl, upiApp);
+    const res = await uploadOrderPaymentProof(orderId, screenshotUrl, upiApp);
+    if (res?.order) {
+      recentlyPlacedOrdersRef.current[res.order.id] = res.order;
+      setState((prev) => {
+        const nextOrders = prev.orders.some((o) => o.id === res.order.id)
+          ? prev.orders.map((o) => (o.id === res.order.id ? res.order : o))
+          : [res.order, ...prev.orders];
+        prevOrdersRef.current = nextOrders;
+        return { ...prev, orders: nextOrders };
+      });
+    }
     playSuccessChime();
     await refreshState();
   };

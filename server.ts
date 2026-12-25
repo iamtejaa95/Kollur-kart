@@ -48,6 +48,7 @@ import {
   isSmsConfigured,
   verifyNeonWebhookSignature,
 } from './server/sms.ts';
+import { supabaseMirror } from './server/supabase.ts';
 import {
   LatencyTracker,
   RateLimiter,
@@ -203,6 +204,7 @@ async function upsertUserProfile(
       logJson('warn', 'profile_db_write_failed', { error: String(err) });
     });
   }
+  void supabaseMirror.syncProfile(next);
   return next;
 }
 
@@ -630,7 +632,7 @@ function sanitizeProductThumbUrl(raw?: string): string | null {
   if (!val) return null;
   if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
   if (/^\/uploads\/(products|proofs)\/[a-zA-Z0-9._-]+$/.test(val) && val.length <= 256) return val;
-  if (/^https:\/\//i.test(val) && val.length <= 512) return val;
+  if (/^https:\/\//i.test(val) && val.length <= 1024) return val;
   if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 3_000_000) {
     return val;
   }
@@ -1062,10 +1064,11 @@ async function startServer() {
     return true;
   };
 
-  // WhatsApp OTP send / Admin shortcut / Partner code direct login
+  // OTP send / Admin shortcut / Partner code direct login
   app.post('/api/auth/otp/send', async (req, res) => {
     if (!checkAuthRateLimit(req, res)) return;
     const raw = String(req.body?.phone ?? '');
+    const channel = req.body?.channel === 'whatsapp' ? 'whatsapp' : 'sms';
     const resolved = await resolveLoginIdentifier(raw);
     const phone = resolved.phone;
     const cleanDigits = phone.replace(/\D/g, '');
@@ -1115,26 +1118,50 @@ async function startServer() {
     const code = String(Math.floor(1000 + Math.random() * 9000));
     const expiresAt = Date.now() + 10 * 60 * 1000;
     pendingOtpsLocal[phone] = { code_hash: hashSecretCode(code), expires_at: expiresAt };
-    if (neonDb.isConnected()) {
-      await neonDb.storeOtp(phone, code, expiresAt).catch(() => {});
-    }
 
     const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
     const smsText = `${code} is your Kollur Kart verification code. Valid for 10 minutes.`;
     const waMsg = `*${code}* is your Kollur Kart login code.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
-    const smsResult = isSmsConfigured() ? await dispatchSmsOtp(phone, code, smsText) : { sent: false, provider: null };
-    if (isSmsConfigured() && !smsResult.sent) {
-      logJson('warn', 'sms_dispatch_failed', {
-        provider: smsResult.provider,
-        error: smsResult.error || 'Unknown SMS gateway error',
-      });
-    }
-    const wahaSent = smsResult.sent ? false : await dispatchWahaCoreMessage(waPhone, waMsg);
-    const openwaSent = smsResult.sent || wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
-    const gatewaySent = smsResult.sent || wahaSent || openwaSent;
+    // Run Neon DB OTP write and SMS/WhatsApp dispatch in parallel for lowest latency
+    const otpDbPromise = neonDb.isConnected()
+      ? neonDb.storeOtp(phone, code, expiresAt).catch(() => {})
+      : Promise.resolve();
 
+    let smsResult: { sent: boolean; provider: string | null; error?: string } = { sent: false, provider: null };
+    let wahaSent = false;
+    let openwaSent = false;
+
+    if (channel === 'whatsapp') {
+      const [, wahaOk] = await Promise.all([
+        otpDbPromise,
+        dispatchWahaCoreMessage(waPhone, waMsg),
+      ]);
+      wahaSent = wahaOk;
+      if (!wahaSent) {
+        openwaSent = await dispatchOpenWaMessage(waPhone, waMsg);
+      }
+    } else {
+      const [, smsRes] = await Promise.all([
+        otpDbPromise,
+        isSmsConfigured() ? dispatchSmsOtp(phone, code, smsText) : Promise.resolve({ sent: false, provider: null }),
+      ]);
+      smsResult = smsRes;
+      if (isSmsConfigured() && !smsResult.sent) {
+        logJson('warn', 'sms_dispatch_failed', {
+          provider: smsResult.provider,
+          error: smsResult.error || 'Unknown SMS gateway error',
+        });
+      }
+      // Only probe optional self-hosted WhatsApp gateways when no SMS provider is configured
+      if (!smsResult.sent && !isSmsConfigured()) {
+        wahaSent = await dispatchWahaCoreMessage(waPhone, waMsg);
+        openwaSent = wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
+      }
+    }
+
+    const gatewaySent = smsResult.sent || wahaSent || openwaSent;
     const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_GATEWAY_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
     if (!gatewaySent && n8nWebhook) {
       fetch(n8nWebhook, {
@@ -1151,17 +1178,15 @@ async function startServer() {
       sms_sent: smsResult.sent,
       sms_provider: smsResult.provider,
       ...(isSmsConfigured() && !smsResult.sent && smsResult.error ? { sms_error: smsResult.error } : {}),
-      openwa_sent: gatewaySent,
+      openwa_sent: wahaSent || openwaSent,
       waha_sent: wahaSent,
       gateway_provider: smsResult.sent ? smsResult.provider : wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
       resolved_role: 'customer',
       message: smsResult.sent
-        ? `Verification code sent via SMS (${smsResult.provider}) to +${waPhone}.`
-        : wahaSent
-          ? `Verification code sent via WAHA to WhatsApp (+${waPhone}).`
-          : openwaSent
-            ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
-            : `Verification code ready for +${waPhone}. Enter 4-digit code to sign in.`,
+        ? `OTP sent via SMS to +${waPhone}.`
+        : wahaSent || openwaSent
+          ? `OTP sent to WhatsApp (+${waPhone}).`
+          : `Enter 4-digit OTP for +${waPhone}.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
     });
@@ -1665,6 +1690,15 @@ async function startServer() {
         is_inside_kolluru_2bhk: is_inside_kolluru_2bhk !== false,
       });
     }
+    void supabaseMirror.syncOrder(newOrder);
+    if (safeCheckoutProof && /^https:\/\//i.test(safeCheckoutProof)) {
+      void supabaseMirror.recordImageUpload({
+        secureUrl: safeCheckoutProof,
+        folder: 'proofs',
+        uploadedBy: normCustPhone || null,
+        refId: newOrder.id,
+      });
+    }
     saveDatabaseLocal(db);
     res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({ order: newOrder, duplicate: false });
@@ -1791,6 +1825,7 @@ async function startServer() {
         logJson('error', 'order_sync_db_failed', { order_id: order.id, error: String(err) });
       });
     }
+    void supabaseMirror.syncOrder(order);
     saveDatabaseLocal(db);
     res.json({ order });
   });
@@ -2011,6 +2046,15 @@ async function startServer() {
       created_at: uploadedAt,
     });
     if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    void supabaseMirror.syncOrder(order);
+    if (/^https:\/\//i.test(safeProof)) {
+      void supabaseMirror.recordImageUpload({
+        secureUrl: safeProof,
+        folder: 'proofs',
+        uploadedBy: order.customer_phone || null,
+        refId: order.id,
+      });
+    }
     saveDatabaseLocal(db);
     res.json({ order });
   });
@@ -2051,6 +2095,7 @@ async function startServer() {
       created_at: paidAt,
     });
     if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    void supabaseMirror.syncOrder(order);
     saveDatabaseLocal(db);
     res.json({ order });
   });
@@ -2087,10 +2132,15 @@ async function startServer() {
     const mimeSubtype = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
     const ext = mimeSubtype === 'jpeg' ? 'jpg' : mimeSubtype;
     const base64Body = match[2];
-    const folder = req.body?.folder === 'proofs' ? 'proofs' : 'products';
+    const folder =
+      req.body?.folder === 'proofs'
+        ? 'proofs'
+        : req.body?.folder === 'categories'
+          ? 'categories'
+          : 'products';
 
-    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-    const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || '').trim();
+    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || 'bda6geek').trim();
+    const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || 'app_uploads').trim();
     if (cloudName && uploadPreset) {
       try {
         const form = new URLSearchParams();
@@ -2101,11 +2151,12 @@ async function startServer() {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(12000),
         });
         if (cloudResp.ok) {
           const cloudData = (await cloudResp.json()) as { secure_url?: string };
           if (cloudData.secure_url && /^https:\/\//i.test(cloudData.secure_url)) {
+            void supabaseMirror.recordImageUpload({ secureUrl: cloudData.secure_url, folder });
             res.json({ url: cloudData.secure_url, provider: 'cloudinary' });
             return;
           }
@@ -2130,6 +2181,7 @@ async function startServer() {
         if (bbResp.ok) {
           const bbData = (await bbResp.json()) as { data?: { url?: string } };
           if (bbData.data?.url && /^https:\/\//i.test(bbData.data.url)) {
+            void supabaseMirror.recordImageUpload({ secureUrl: bbData.data.url, folder });
             res.json({ url: bbData.data.url, provider: 'imgbb' });
             return;
           }
@@ -2143,7 +2195,7 @@ async function startServer() {
     // are already compressed client-side. Persist them inline in Neon PostgreSQL
     // when no external CDN is configured so they survive server restarts and load
     // cleanly across cross-origin previews, PWAs, and Android APKs.
-    if (folder === 'proofs' || folder === 'products') {
+    if (folder === 'proofs' || folder === 'products' || folder === 'categories') {
       res.json({ url: rawDataUrl, provider: 'inline' });
       return;
     }
@@ -2437,6 +2489,7 @@ async function startServer() {
     };
     db.products.unshift(newProduct);
     if (neonDb.isConnected()) await neonDb.upsertProduct(newProduct).catch(() => {});
+    void supabaseMirror.syncProduct(newProduct);
     saveDatabaseLocal(db);
     res.status(201).json({ product: newProduct });
   });
@@ -2569,6 +2622,7 @@ async function startServer() {
       prod.thumb_url = safeThumb;
     }
     if (neonDb.isConnected()) await neonDb.upsertProduct(prod).catch(() => {});
+    void supabaseMirror.syncProduct(prod);
     saveDatabaseLocal(db);
     res.json({ product: prod });
   });
@@ -2964,6 +3018,7 @@ async function startServer() {
       layout: mergedLayout,
     };
     if (neonDb.isConnected()) await neonDb.saveConfig(db.config).catch(() => {});
+    void supabaseMirror.syncCategories(db.config.categories || []);
     saveDatabaseLocal(db);
     res.json({ config: db.config });
   });

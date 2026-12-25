@@ -2,12 +2,14 @@ import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   KeyRound,
   LogOut,
   MapPin,
   MessageCircle,
   RotateCw,
   ShieldCheck,
+  Smartphone,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -78,10 +80,15 @@ export function AuthSheet({
   const [loading, setLoading] = useState(false);
   const [adminShortcutMode, setAdminShortcutMode] = useState(false);
   const [otpChannel, setOtpChannel] = useState<'sms' | 'whatsapp'>('sms');
+  const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
 
-  const handleSendOtp = async (e?: FormEvent, overrideInput?: string) => {
+  const handleSendOtp = async (
+    e?: FormEvent,
+    overrideInput?: string,
+    preferredChannel: 'sms' | 'whatsapp' = 'sms'
+  ) => {
     if (e) e.preventDefault();
     if (loading) return;
     playClickTick();
@@ -97,8 +104,9 @@ export function AuthSheet({
     setLoading(true);
     setError(null);
     setInfoMessage(null);
+    setOtpChannel(preferredChannel);
     try {
-      const res = await sendWhatsAppOtp(cleaned);
+      const res = await sendWhatsAppOtp(cleaned, preferredChannel);
       if (res.is_admin_shortcut) {
         setAdminShortcutMode(true);
         setAdminCode('');
@@ -124,36 +132,10 @@ export function AuthSheet({
         return;
       }
       setAdminShortcutMode(false);
-      if (res.sms_sent) {
-        setOtpChannel('sms');
-        setStep('otp');
-        setOtp('');
-        setInfoMessage(res.message || '4-digit OTP sent via SMS to your mobile number.');
-        return;
-      }
-      if (res.openwa_sent) {
-        setOtpChannel('whatsapp');
-        setStep('otp');
-        setOtp('');
-        setInfoMessage(res.message || '4-digit OTP sent to your WhatsApp automatically.');
-        return;
-      }
-      if (res.whatsapp_url) {
-        setOtpChannel('whatsapp');
-        try {
-          window.open(res.whatsapp_url, '_blank');
-        } catch {
-          // Safe in webview
-        }
-        setStep('otp');
-        setOtp('');
-        setInfoMessage(res.message || 'SMS unavailable right now — enter the 4-digit code sent via WhatsApp.');
-        return;
-      }
-      setOtpChannel('sms');
+      setWhatsappUrl(res.whatsapp_url || null);
+      setOtpChannel(preferredChannel === 'whatsapp' || (!res.sms_sent && res.openwa_sent) ? 'whatsapp' : 'sms');
       setStep('otp');
       setOtp('');
-      setInfoMessage(res.message || 'Enter the 4-digit verification code to sign in.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your mobile number.');
     } finally {
@@ -289,22 +271,20 @@ export function AuthSheet({
                   : step === 'phone'
                     ? `${dict.signIn} · ${dict.brand}`
                     : step === 'otp'
-                      ? otpChannel === 'sms' ? 'Verify SMS OTP' : 'Verify WhatsApp OTP'
+                      ? 'Enter Verification Code'
                     : step === 'admin_setup'
                       ? 'Private Setup'
                       : 'Private Verification'}
               </h2>
-              <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                {showingSavedAccount
-                  ? 'You are signed in on this device and your details stay saved automatically.'
-                  : step === 'phone'
-                    ? 'Sign in with your mobile number via SMS OTP to order inside Kollur Double Bedroom (Complex 1–3).'
-                    : step === 'otp'
-                      ? `Enter the 4-digit OTP sent to ${phone} to sign in.`
-                      : step === 'admin_setup'
-                        ? 'Choose a separate 4–12 digit security code.'
-                        : 'Enter your private security code to continue.'}
-              </p>
+              {(showingSavedAccount || step === 'admin_setup' || step === 'admin_code') && (
+                <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  {showingSavedAccount
+                    ? 'You are signed in on this device and your details stay saved automatically.'
+                    : step === 'admin_setup'
+                      ? 'Choose a separate 4–12 digit security code.'
+                      : 'Enter your private security code to continue.'}
+                </p>
+              )}
             </div>
             <button
               type="button"
@@ -373,16 +353,16 @@ export function AuthSheet({
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* STEP 1: Phone number entry & Send WhatsApp OTP */}
+              {/* STEP 1: Phone number entry & two clean OTP method bars */}
               {step === 'phone' && (
-                <form id="auth-phone-form" onSubmit={(e) => void handleSendOtp(e)} className="space-y-3.5">
+                <form id="auth-phone-form" onSubmit={(e) => void handleSendOtp(e, undefined, 'sms')} className="space-y-3.5">
                   <div>
                     <label
                       htmlFor="auth-phone"
                       className="block text-xs font-medium mb-1.5"
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
-                      Mobile number (SMS OTP)
+                      Mobile number
                     </label>
                     <input
                       id="auth-phone"
@@ -395,7 +375,7 @@ export function AuthSheet({
                         setPhone(val);
                         setError(null);
                         if (step === 'phone' && !loading && val.trim() === '9963') {
-                          void handleSendOtp(undefined, '9963');
+                          void handleSendOtp(undefined, '9963', 'sms');
                         }
                       }}
                       dir="ltr"
@@ -410,24 +390,39 @@ export function AuthSheet({
                     />
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={loading || phone.trim().length < 4}
-                    className="w-full py-3.5 px-4 rounded-full font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 kk-morph-btn"
-                    style={{
-                      background: 'var(--kk-primary-grad)',
-                      color: 'var(--kk-primary-contrast)',
-                    }}
-                  >
-                    <MessageCircle size={18} aria-hidden="true" />
-                    <span className="text-sm">
-                      {loading ? 'Sending OTP...' : 'Send OTP'}
-                    </span>
-                  </button>
+                  <div className="space-y-2.5">
+                    <button
+                      type="submit"
+                      disabled={loading || phone.trim().length < 4}
+                      className="w-full py-3.5 px-4 rounded-full font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                      style={{
+                        background: 'var(--kk-primary-grad)',
+                        color: 'var(--kk-primary-contrast)',
+                      }}
+                    >
+                      <Smartphone size={18} aria-hidden="true" />
+                      <span className="text-sm">
+                        {loading && otpChannel === 'sms' ? 'Sending SMS OTP...' : 'Send SMS OTP'}
+                      </span>
+                    </button>
 
-                  <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Verify once with a 4-digit SMS OTP and stay signed in on this phone.
-                  </p>
+                    <button
+                      type="button"
+                      disabled={loading || phone.trim().length < 4}
+                      onClick={() => void handleSendOtp(undefined, undefined, 'whatsapp')}
+                      className="w-full py-3.5 px-4 rounded-full font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 kk-morph-btn"
+                      style={{
+                        backgroundColor: 'var(--kk-primary-soft)',
+                        color: 'var(--kk-primary)',
+                        border: '1px solid var(--kk-border-strong)',
+                      }}
+                    >
+                      <MessageCircle size={18} aria-hidden="true" />
+                      <span className="text-sm">
+                        {loading && otpChannel === 'whatsapp' ? 'Preparing WhatsApp...' : 'Get Code on WhatsApp'}
+                      </span>
+                    </button>
+                  </div>
                 </form>
               )}
 
@@ -442,9 +437,6 @@ export function AuthSheet({
                     }}
                   >
                     <div className="min-w-0">
-                      <span className="text-[11px] block" style={{ color: 'var(--kk-ink-muted)' }}>
-                        {otpChannel === 'sms' ? 'Code sent via SMS' : 'Code sent to WhatsApp'}
-                      </span>
                       <span className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                         {phone}
                       </span>
@@ -507,17 +499,55 @@ export function AuthSheet({
                     </span>
                   </button>
 
-                  <div className="flex items-center justify-center pt-1">
+                  <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
                       type="button"
                       disabled={loading}
-                      onClick={() => void handleSendOtp()}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline cursor-pointer disabled:opacity-50"
-                      style={{ color: 'var(--kk-ink-muted)' }}
+                      onClick={() => void handleSendOtp(undefined, undefined, 'sms')}
+                      className="py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 kk-morph-btn"
+                      style={{
+                        backgroundColor: 'var(--kk-surface-muted)',
+                        color: 'var(--kk-ink)',
+                        border: '1px solid var(--kk-border)',
+                      }}
                     >
-                      <RotateCw size={12} aria-hidden="true" />
-                      <span>{otpChannel === 'sms' ? 'Resend OTP via SMS' : 'Resend OTP'}</span>
+                      <RotateCw size={13} aria-hidden="true" />
+                      <span>Resend SMS OTP</span>
                     </button>
+
+                    {whatsappUrl ? (
+                      <a
+                        href={whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => playClickTick()}
+                        className="py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 kk-morph-btn"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                          border: '1px solid var(--kk-border-strong)',
+                        }}
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>Open WhatsApp</span>
+                        <ExternalLink size={11} aria-hidden="true" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleSendOtp(undefined, undefined, 'whatsapp')}
+                        className="py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 kk-morph-btn"
+                        style={{
+                          backgroundColor: 'var(--kk-primary-soft)',
+                          color: 'var(--kk-primary)',
+                          border: '1px solid var(--kk-border-strong)',
+                        }}
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>Get WhatsApp OTP</span>
+                      </button>
+                    )}
                   </div>
                 </form>
               )}

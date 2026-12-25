@@ -215,6 +215,7 @@ export function CheckoutPage({
         targetMaxBytes: 65 * 1024,
         enhance: false,
         folder: 'proofs',
+        refId: activeShop?.id,
       });
       setPaymentScreenshotUrl(url);
       playSuccessChime();
@@ -822,12 +823,14 @@ export function CheckoutPage({
                             <span>{uploadingProof ? 'Saving...' : 'Replace'}</span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                               className="sr-only"
                               onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                void handleCheckoutProofUpload(file);
+                                const input = e.currentTarget;
+                                const file = input.files?.[0];
+                                void handleCheckoutProofUpload(file).finally(() => {
+                                  input.value = '';
+                                });
                               }}
                             />
                           </label>
@@ -853,12 +856,14 @@ export function CheckoutPage({
                             <span>{uploadingProof ? 'Uploading...' : 'Attach Screenshot'}</span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                               className="sr-only"
                               onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                void handleCheckoutProofUpload(file);
+                                const input = e.currentTarget;
+                                const file = input.files?.[0];
+                                void handleCheckoutProofUpload(file).finally(() => {
+                                  input.value = '';
+                                });
                               }}
                             />
                           </label>

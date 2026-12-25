@@ -55,7 +55,12 @@ export function ReceiptSheet({
     setUploadingProof(true);
     setProofError(null);
     try {
-      const uploadedUrl = await uploadCompressedImage(file, { maxDim: 900, quality: 0.78, folder: 'proofs' });
+      const uploadedUrl = await uploadCompressedImage(file, {
+        maxDim: 900,
+        quality: 0.78,
+        folder: 'proofs',
+        refId: order.id,
+      });
       await onUploadPaymentProof(order.id, uploadedUrl, selectedApp);
     } catch (err) {
       setProofError(err instanceof Error ? err.message : 'Unable to upload screenshot.');
@@ -388,12 +393,14 @@ export function ReceiptSheet({
                               <span>{uploadingProof ? 'Saving...' : 'Replace'}</span>
                               <input
                                 type="file"
-                                accept="image/*"
+                                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                                 className="sr-only"
                                 onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  e.target.value = '';
-                                  void handleProofUpload(file);
+                                  const input = e.currentTarget;
+                                  const file = input.files?.[0];
+                                  void handleProofUpload(file).finally(() => {
+                                    input.value = '';
+                                  });
                                 }}
                               />
                             </label>
@@ -415,12 +422,14 @@ export function ReceiptSheet({
                               <span>{uploadingProof ? 'Uploading...' : 'Upload Screenshot'}</span>
                               <input
                                 type="file"
-                                accept="image/*"
+                                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                                 className="sr-only"
                                 onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  e.target.value = '';
-                                  void handleProofUpload(file);
+                                  const input = e.currentTarget;
+                                  const file = input.files?.[0];
+                                  void handleProofUpload(file).finally(() => {
+                                    input.value = '';
+                                  });
                                 }}
                               />
                             </label>

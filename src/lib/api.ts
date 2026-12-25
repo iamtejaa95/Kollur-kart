@@ -21,6 +21,12 @@ import {
 } from './subscriptions';
 import { ensurePointInsideComplex } from './mapCoords';
 import {
+  saveCategoriesToSupabase,
+  saveOrderToSupabase,
+  saveProductToSupabase,
+  saveProfileToSupabase,
+} from './supabase';
+import {
   isValidUpiId,
   matchUpiNotificationToOrder,
   normalizeDoorPayMode,
@@ -476,7 +482,10 @@ export interface SendWhatsAppOtpResponse {
 
 const offlinePendingOtps: Record<string, { code: string; expires_at: number }> = {};
 
-export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpResponse> {
+export function sendWhatsAppOtp(
+  phoneOrCode: string,
+  channel: 'sms' | 'whatsapp' = 'sms'
+): Promise<SendWhatsAppOtpResponse> {
   const trimmed = phoneOrCode.trim();
   const lowered = trimmed.toLowerCase();
   const resolved = resolveOfflineLogin(trimmed);
@@ -496,7 +505,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
 
   return requestJson<SendWhatsAppOtpResponse>('/api/auth/otp/send', {
     method: 'POST',
-    body: JSON.stringify({ phone: trimmed }),
+    body: JSON.stringify({ phone: trimmed, channel }),
   }).catch((err) => {
     if (isHttpBusinessError(err)) throw err;
 
@@ -779,18 +788,24 @@ export function saveMyProfile(payload: {
   return requestJson<{ profile: SavedUserProfile }>('/api/profile', {
     method: 'PUT',
     body: JSON.stringify(payload),
-  }).catch(() => ({
-    profile: {
-      phone_e164: '',
-      full_name: payload.full_name || 'Verified Resident',
-      preferred_lang: payload.preferred_lang || 'en',
-      complex_id: payload.complex_id || 1,
-      block_tower: payload.block_tower || 'Block 1',
-      flat_no: payload.flat_no || '',
-      is_inside_kolluru_2bhk: payload.is_inside_kolluru_2bhk !== false,
-      updated_at: new Date().toISOString(),
-    },
-  }));
+  })
+    .then((res) => {
+      if (res?.profile) void saveProfileToSupabase(res.profile);
+      return res;
+    })
+    .catch(() => {
+      const fallback: SavedUserProfile = {
+        phone_e164: '',
+        full_name: payload.full_name || 'Verified Resident',
+        preferred_lang: payload.preferred_lang || 'en',
+        complex_id: payload.complex_id || 1,
+        block_tower: payload.block_tower || 'Block 1',
+        flat_no: payload.flat_no || '',
+        is_inside_kolluru_2bhk: payload.is_inside_kolluru_2bhk !== false,
+        updated_at: new Date().toISOString(),
+      };
+      return { profile: fallback };
+    });
 }
 
 export function placeOrderAtomic(payload: {
@@ -816,8 +831,13 @@ export function placeOrderAtomic(payload: {
   return requestJson<{ order: Order; duplicate: boolean }>('/api/orders/place', {
     method: 'POST',
     body: JSON.stringify(payload),
-  }).catch((err) => {
-    if (isHttpBusinessError(err)) throw err;
+  })
+    .then((res) => {
+      if (res?.order) void saveOrderToSupabase(res.order);
+      return res;
+    })
+    .catch((err) => {
+      if (isHttpBusinessError(err)) throw err;
     const state = loadOfflineState();
     if (state.config.maintenance_mode) {
       throw new Error(state.config.maintenance_message || 'Kollur Kart is paused for maintenance.');
@@ -935,6 +955,7 @@ export function placeOrderAtomic(payload: {
     };
     state.orders.unshift(order);
     saveOfflineState(state);
+    void saveOrderToSupabase(order);
     return { order, duplicate: false };
   });
 }
@@ -1075,26 +1096,32 @@ export function uploadOrderPaymentProof(
   return requestJson<{ order: Order }>(`/api/orders/${orderId}/payment-proof`, {
     method: 'POST',
     body: JSON.stringify({ screenshot_url: screenshotUrl, ...(upiApp ? { upi_app: upiApp } : {}) }),
-  }).catch((err) => {
-    if (isHttpBusinessError(err)) throw err;
-    const state = loadOfflineState();
-    const order = state.orders.find((o) => o.id === orderId);
-    if (!order) throw new Error('Order not found.');
-    const uploadedAt = new Date().toISOString();
-    order.door_pay_mode = 'upi';
-    if (upiApp) order.upi_app = upiApp;
-    order.payment_screenshot_url = screenshotUrl;
-    order.payment_screenshot_at = uploadedAt;
-    order.events.push({
-      id: `ev-proof-${Date.now()}`,
-      order_id: order.id,
-      status: order.status,
-      note: 'Customer uploaded UPI payment screenshot.',
-      created_at: uploadedAt,
+  })
+    .then((res) => {
+      if (res?.order) void saveOrderToSupabase(res.order);
+      return res;
+    })
+    .catch((err) => {
+      if (isHttpBusinessError(err)) throw err;
+      const state = loadOfflineState();
+      const order = state.orders.find((o) => o.id === orderId);
+      if (!order) throw new Error('Order not found.');
+      const uploadedAt = new Date().toISOString();
+      order.door_pay_mode = 'upi';
+      if (upiApp) order.upi_app = upiApp;
+      order.payment_screenshot_url = screenshotUrl;
+      order.payment_screenshot_at = uploadedAt;
+      order.events.push({
+        id: `ev-proof-${Date.now()}`,
+        order_id: order.id,
+        status: order.status,
+        note: 'Customer uploaded UPI payment screenshot.',
+        created_at: uploadedAt,
+      });
+      saveOfflineState(state);
+      void saveOrderToSupabase(order);
+      return { order };
     });
-    saveOfflineState(state);
-    return { order };
-  });
 }
 
 export function confirmOrderUpiPayment(
@@ -1368,41 +1395,47 @@ export function settleLedgerEntry(ledgerId: string, status: SettlementStatus) {
 }
 
 export function createShopProduct(product: Partial<ShopProduct>) {
-  return requestJson('/api/products', {
+  return requestJson<{ product: ShopProduct }>('/api/products', {
     method: 'POST',
     body: JSON.stringify(product),
-  }).catch((err) => {
-    if (isHttpBusinessError(err)) throw err;
-    const state = loadOfflineState();
-    const en = product.name_i18n?.en?.trim() || 'Item';
-    const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
-    const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
-    const newProduct: ShopProduct = {
-      id: `p-${Date.now()}`,
-      shop_id: product.shop_id || state.shops[0]?.id || 'shop-c1-fresh',
-      name_i18n: { en, te: en, hi: en, ur: en },
-      category: product.category || 'staples',
-      unit_label: product.unit_label || '1 unit',
-      price_inr: priceInr,
-      mrp_inr: mrpInr,
-      monthly_sub_price_inr:
-        typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
-          ? Math.round(product.monthly_sub_price_inr)
-          : undefined,
-      is_combo: Boolean(product.is_combo),
-      combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
-      in_stock: product.in_stock !== false,
-      low_stock: Boolean(product.low_stock),
-      is_milk: Boolean(product.is_milk),
-      is_restricted_blocked: false,
-      thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
-      description: product.description?.trim() || undefined,
-      likes_count: 0,
-    };
-    state.products.unshift(newProduct);
-    saveOfflineState(state);
-    return { product: newProduct };
-  });
+  })
+    .then((res) => {
+      if (res?.product) void saveProductToSupabase(res.product);
+      return res;
+    })
+    .catch((err) => {
+      if (isHttpBusinessError(err)) throw err;
+      const state = loadOfflineState();
+      const en = product.name_i18n?.en?.trim() || 'Item';
+      const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
+      const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
+      const newProduct: ShopProduct = {
+        id: `p-${Date.now()}`,
+        shop_id: product.shop_id || state.shops[0]?.id || 'shop-c1-fresh',
+        name_i18n: { en, te: en, hi: en, ur: en },
+        category: product.category || 'staples',
+        unit_label: product.unit_label || '1 unit',
+        price_inr: priceInr,
+        mrp_inr: mrpInr,
+        monthly_sub_price_inr:
+          typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
+            ? Math.round(product.monthly_sub_price_inr)
+            : undefined,
+        is_combo: Boolean(product.is_combo),
+        combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
+        in_stock: product.in_stock !== false,
+        low_stock: Boolean(product.low_stock),
+        is_milk: Boolean(product.is_milk),
+        is_restricted_blocked: false,
+        thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
+        description: product.description?.trim() || undefined,
+        likes_count: 0,
+      };
+      state.products.unshift(newProduct);
+      saveOfflineState(state);
+      void saveProductToSupabase(newProduct);
+      return { product: newProduct };
+    });
 }
 
 export function bulkCreateShopProducts(
@@ -1482,18 +1515,24 @@ export function patchShopProduct(
     >
   >
 ) {
-  return requestJson(`/api/products/${id}`, {
+  return requestJson<{ product: ShopProduct }>(`/api/products/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
-  }).catch((err) => {
-    if (isHttpBusinessError(err)) throw err;
-    const state = loadOfflineState();
-    const prod = state.products.find((p) => p.id === id);
-    if (!prod) throw new Error('Product not found.');
-    Object.assign(prod, updates);
-    saveOfflineState(state);
-    return { product: prod };
-  });
+  })
+    .then((res) => {
+      if (res?.product) void saveProductToSupabase(res.product);
+      return res;
+    })
+    .catch((err) => {
+      if (isHttpBusinessError(err)) throw err;
+      const state = loadOfflineState();
+      const prod = state.products.find((p) => p.id === id);
+      if (!prod) throw new Error('Product not found.');
+      Object.assign(prod, updates);
+      saveOfflineState(state);
+      void saveProductToSupabase(prod);
+      return { product: prod };
+    });
 }
 
 export function deleteShopProduct(id: string) {
@@ -1764,24 +1803,34 @@ export function adminDeleteRider(id: string) {
 }
 
 export function adminUpdateConfig(config: Partial<PlatformConfig>) {
-  return requestJson('/api/admin/config', {
+  return requestJson<{ config: PlatformConfig }>('/api/admin/config', {
     method: 'PATCH',
     body: JSON.stringify(config),
-  }).catch((err) => {
-    if (isHttpBusinessError(err)) throw err;
-    const state = loadOfflineState();
-    state.config = {
-      ...state.config,
-      ...config,
-      categories: Array.isArray(config.categories)
-        ? normalizeCategories(config.categories)
-        : normalizeCategories(state.config.categories),
-      surcharge_adjacent_inr: 0,
-      surcharge_far_inr: 0,
-    };
-    saveOfflineState(state);
-    return { config: state.config };
-  });
+  })
+    .then((res) => {
+      if (Array.isArray(res?.config?.categories)) {
+        void saveCategoriesToSupabase(res.config.categories);
+      }
+      return res;
+    })
+    .catch((err) => {
+      if (isHttpBusinessError(err)) throw err;
+      const state = loadOfflineState();
+      state.config = {
+        ...state.config,
+        ...config,
+        categories: Array.isArray(config.categories)
+          ? normalizeCategories(config.categories)
+          : normalizeCategories(state.config.categories),
+        surcharge_adjacent_inr: 0,
+        surcharge_far_inr: 0,
+      };
+      saveOfflineState(state);
+      if (Array.isArray(state.config.categories)) {
+        void saveCategoriesToSupabase(state.config.categories);
+      }
+      return { config: state.config };
+    });
 }
 
 export function adminDeleteAllowlist(phoneE164: string) {

@@ -186,8 +186,8 @@ export function ShopkeeperPortal({
   };
 
   const handleNewImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const input = e.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     setNewPhotoBusy(true);
     setFeedback(null);
@@ -199,6 +199,7 @@ export function ShopkeeperPortal({
         targetMaxBytes: 95 * 1024,
         enhance: true,
         folder: 'products',
+        refId: shop.id,
       });
       setNewPhotoUrl(uploadedUrl);
       playSuccessChime();
@@ -206,6 +207,7 @@ export function ShopkeeperPortal({
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Unable to upload photo.');
     } finally {
+      input.value = '';
       setNewPhotoBusy(false);
     }
   };
@@ -222,6 +224,7 @@ export function ShopkeeperPortal({
         targetMaxBytes: 95 * 1024,
         enhance: true,
         folder: 'products',
+        refId: prod.id,
       });
       await patchShopProduct(prod.id, { thumb_url: uploadedUrl });
       await onRefresh();
@@ -953,7 +956,7 @@ export function ShopkeeperPortal({
                       <span>{newPhotoBusy ? 'Saving...' : 'Take Photo'}</span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                         capture="environment"
                         onChange={(e) => void handleNewImageSelect(e)}
                         className="sr-only"
@@ -975,7 +978,7 @@ export function ShopkeeperPortal({
                       <span>{newPhotoBusy ? 'Uploading...' : 'Upload Photo'}</span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                         onChange={(e) => void handleNewImageSelect(e)}
                         className="sr-only"
                       />
@@ -1783,13 +1786,15 @@ export function ShopkeeperPortal({
                       <span>{uploadingProductId === prod.id ? 'Saving...' : 'Take Photo'}</span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                         capture="environment"
                         className="sr-only"
                         onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          void handleRowPhotoUpload(prod, file);
+                          const input = e.currentTarget;
+                          const file = input.files?.[0];
+                          void handleRowPhotoUpload(prod, file).finally(() => {
+                            input.value = '';
+                          });
                         }}
                       />
                     </label>
@@ -1808,12 +1813,14 @@ export function ShopkeeperPortal({
                       <span>{uploadingProductId === prod.id ? 'Uploading...' : 'Upload Photo'}</span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                         className="sr-only"
                         onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          void handleRowPhotoUpload(prod, file);
+                          const input = e.currentTarget;
+                          const file = input.files?.[0];
+                          void handleRowPhotoUpload(prod, file).finally(() => {
+                            input.value = '';
+                          });
                         }}
                       />
                     </label>
