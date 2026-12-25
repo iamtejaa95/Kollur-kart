@@ -808,12 +808,13 @@ export class NeonDatabase {
           id, order_code, idempotency_key, customer_id, customer_name, customer_phone,
           complex_id, block_tower, flat_no, shop_id, rider_id, status,
           subtotal_inr, delivery_fee_inr, surcharge_inr, surge_fee_inr, discount_inr,
-          coupon_code, total_inr, door_pay_mode, payment_status, upi_app,
+          coupon_code, total_inr, door_pay_mode, payment_status,
+          payment_screenshot_url, payment_screenshot_at, upi_app,
           booked_note_inr, rider_no_change_qr_requested, delivery_pin, delivery_slot,
           delivery_instructions, delivery_note, rating, accept_deadline_at, created_at
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-          $21,$22,$23,$24,$25,$26,$27::jsonb,$28,$29::jsonb,$30,$31
+          $21,$22,$23,$24,$25,$26,$27,$28,$29::jsonb,$30,$31::jsonb,$32,$33
         )`,
         [
           order.id,
@@ -837,6 +838,8 @@ export class NeonDatabase {
           order.total_inr,
           order.door_pay_mode,
           order.payment_status ?? null,
+          order.payment_screenshot_url ?? null,
+          order.payment_screenshot_at ?? null,
           order.upi_app ?? null,
           order.booked_note_inr ?? null,
           Boolean(order.rider_no_change_qr_requested),

@@ -250,6 +250,7 @@
     font-family: 'Plus Jakarta Sans', 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
+    overscroll-behavior-y: none;
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;

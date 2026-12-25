@@ -4,6 +4,9 @@ import {
   Banknote,
   CalendarClock,
   Check,
+  Copy,
+  ExternalLink,
+  ImagePlus,
   MapPin,
   MessageSquare,
   ShieldCheck,
@@ -22,8 +25,12 @@ import {
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
+import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import {
   UPI_APPS,
+  buildUpiAppIntentUrl,
+  canProceedWithOrder,
+  isAndroidWebViewRuntime,
   isUpiDoorMode,
   resolveShopUpiId,
   resolveShopUpiName,
@@ -43,6 +50,7 @@ import type {
 export interface PlaceOrderPayload {
   doorPayMode: DoorPayMode;
   upiApp?: UpiAppId;
+  paymentScreenshotUrl?: string;
   bookedNoteInr: number | null;
   couponCode: string;
   deliverySlot: DeliverySlot;
@@ -88,6 +96,12 @@ export function CheckoutPage({
   const [now, setNow] = useState<Date>(() => new Date());
   const [payMode, setPayMode] = useState<DoorPayMode>('cash');
   const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppId>('gpay');
+  const [upiLaunchedAmount, setUpiLaunchedAmount] = useState<number | null>(null);
+  const [upiReturnedAfterLaunch, setUpiReturnedAfterLaunch] = useState(false);
+  const [paymentScreenshotUrl, setPaymentScreenshotUrl] = useState<string | null>(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const [copiedUpi, setCopiedUpi] = useState(false);
   const [selectedNote, setSelectedNote] = useState<number | null>(null);
   const [instructions, setInstructions] = useState<string[]>([]);
   const [deliveryNote, setDeliveryNote] = useState('');
@@ -95,11 +109,22 @@ export function CheckoutPage({
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
   const [burstKey, setBurstKey] = useState(0);
   const didCelebrateFreeRef = useRef(false);
+  const launchedWaitingReturnRef = useRef(false);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     const id = window.setInterval(() => setNow(new Date()), 30000);
-    return () => window.clearInterval(id);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && launchedWaitingReturnRef.current) {
+        launchedWaitingReturnRef.current = false;
+        setUpiReturnedAfterLaunch(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const lines = useMemo(
@@ -149,6 +174,56 @@ export function CheckoutPage({
   const shopUpiName = resolveShopUpiName(activeShop);
   const activeUpiMeta = UPI_APPS.find((a) => a.id === selectedUpiApp) || UPI_APPS[0];
   const isUpiSelected = isUpiDoorMode(payMode);
+  const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  const isAndroidWebView = isAndroidWebViewRuntime();
+  const upiIntent = useMemo(
+    () =>
+      buildUpiAppIntentUrl({
+        appId: selectedUpiApp,
+        upiId: shopUpiId,
+        payeeName: shopUpiName,
+        amountInr: bill.totalInr,
+        note: `Kollur Kart · ${shopUpiName}`.slice(0, 60),
+        isAndroid,
+        isWebView: isAndroidWebView,
+      }),
+    [selectedUpiApp, shopUpiId, shopUpiName, bill.totalInr, isAndroid, isAndroidWebView]
+  );
+  const upiReadyToProceed = canProceedWithOrder({
+    doorPayMode: isUpiSelected ? 'upi' : 'cash',
+    totalInr: bill.totalInr,
+    upiLaunchedAmount,
+    hasUploadedProof: Boolean(paymentScreenshotUrl),
+  });
+  const handleCopyUpi = () => {
+    playClickTick();
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(shopUpiId).catch(() => {});
+    }
+    setCopiedUpi(true);
+    window.setTimeout(() => setCopiedUpi(false), 1800);
+  };
+  const handleCheckoutProofUpload = async (file?: File) => {
+    if (!file) return;
+    setUploadingProof(true);
+    setProofError(null);
+    try {
+      const url = await uploadCompressedImage(file, {
+        maxDim: 900,
+        minDim: 480,
+        quality: 0.72,
+        targetMaxBytes: 65 * 1024,
+        enhance: false,
+        folder: 'proofs',
+      });
+      setPaymentScreenshotUrl(url);
+      playSuccessChime();
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : 'Unable to upload payment screenshot.');
+    } finally {
+      setUploadingProof(false);
+    }
+  };
 
   useEffect(() => {
     if (noteOptions.length > 0 && (selectedNote === null || !noteOptions.includes(selectedNote))) {
@@ -641,22 +716,28 @@ export function CheckoutPage({
                 ) : (
                   <div className="p-3.5 rounded-2xl space-y-3 kk-deep-wash">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div>
+                      <div className="min-w-0">
                         <p className="font-semibold" style={{ color: 'var(--kk-sheet-ink)' }}>
                           Pay directly via UPI
                         </p>
-                        <p dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-sheet-accent)' }}>
-                          {shopUpiId}
-                        </p>
+                        <button
+                          type="button"
+                          onClick={handleCopyUpi}
+                          className="inline-flex items-center gap-1.5 font-mono text-[11px] cursor-pointer"
+                          style={{ color: 'var(--kk-sheet-accent)' }}
+                        >
+                          <span dir="ltr" className="truncate">{shopUpiId}</span>
+                          {copiedUpi ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
                       </div>
-                      <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-sheet-ink)' }}>
+                      <span dir="ltr" className="text-xs font-bold tabular-nums shrink-0" style={{ color: 'var(--kk-sheet-ink)' }}>
                         {formatINR(bill.totalInr)}
                       </span>
                     </div>
 
                     <div className="space-y-1.5">
                       <p className="text-[11px] font-medium" style={{ color: 'var(--kk-sheet-muted)' }}>
-                        Select UPI app to launch after placing order:
+                        Step 1: Choose your UPI app &amp; complete payment
                       </p>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {UPI_APPS.map((app) => {
@@ -692,9 +773,103 @@ export function CheckoutPage({
                       </div>
                     </div>
 
-                    <p className="text-[11px] leading-snug" style={{ color: 'var(--kk-sheet-subtle)' }}>
-                      {dict.qrPrompt}
-                    </p>
+                    <a
+                      href={upiIntent.primaryUrl}
+                      onClick={() => {
+                        playClickTick();
+                        launchedWaitingReturnRef.current = true;
+                        setUpiLaunchedAmount(bill.totalInr);
+                      }}
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                      style={{
+                        backgroundColor: activeUpiMeta.accentColor,
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      <span>Pay {formatINR(bill.totalInr)} via {activeUpiMeta.label}</span>
+                      <ExternalLink size={14} />
+                    </a>
+
+                    <div
+                      className="pt-2.5 space-y-2"
+                      style={{ borderTop: '1px solid var(--kk-border)' }}
+                    >
+                      {paymentScreenshotUrl ? (
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={resolveAssetUrl(paymentScreenshotUrl)}
+                              alt="Uploaded UPI payment screenshot"
+                              className="w-10 h-10 rounded-lg object-cover shrink-0"
+                              style={{ border: '1px solid var(--kk-status-green)' }}
+                            />
+                            <span className="text-[11px] leading-snug">
+                              <strong className="block" style={{ color: 'var(--kk-status-green)' }}>
+                                Screenshot attached ✓
+                              </strong>
+                              <span style={{ color: 'var(--kk-sheet-muted)' }}>
+                                Sent to shop with your order
+                              </span>
+                            </span>
+                          </div>
+                          <label
+                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0"
+                            style={{
+                              background: 'var(--kk-sheet-chip-bg)',
+                              color: 'var(--kk-sheet-accent)',
+                            }}
+                          >
+                            <span>{uploadingProof ? 'Saving...' : 'Replace'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleCheckoutProofUpload(file);
+                              }}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px]" style={{ color: 'var(--kk-sheet-muted)' }}>
+                            {upiReadyToProceed
+                              ? upiReturnedAfterLaunch
+                                ? 'Returned from UPI app — upload screenshot (optional) & tap Proceed to Order.'
+                                : 'UPI app opened — upload screenshot (optional) & tap Proceed to Order.'
+                              : 'Pay first in your UPI app. Proceed to Order unlocks right after.'}
+                          </span>
+                          <label
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer shrink-0"
+                            style={{
+                              background: 'var(--kk-sheet-chip-bg)',
+                              color: 'var(--kk-sheet-accent)',
+                              border: '1px solid var(--kk-border-strong)',
+                            }}
+                          >
+                            <ImagePlus size={13} />
+                            <span>{uploadingProof ? 'Uploading...' : 'Attach Screenshot'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleCheckoutProofUpload(file);
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )}
+                      {proofError && (
+                        <p className="text-[11px]" style={{ color: 'var(--kk-status-red)' }}>
+                          {proofError}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -809,12 +984,15 @@ export function CheckoutPage({
         <div className="max-w-2xl mx-auto pointer-events-auto">
           <button
             type="button"
-            disabled={isSubmitting || !addressCheck.valid}
+            disabled={isSubmitting || uploadingProof || !addressCheck.valid || !upiReadyToProceed}
             onClick={() => {
               playClickTick();
               onPlaceOrder({
                 doorPayMode: isUpiSelected ? 'upi' : 'cash',
                 ...(isUpiSelected ? { upiApp: selectedUpiApp } : {}),
+                ...(isUpiSelected && paymentScreenshotUrl
+                  ? { paymentScreenshotUrl }
+                  : {}),
                 bookedNoteInr: !isUpiSelected ? selectedNote ?? bill.totalInr : null,
                 couponCode: bill.appliedCoupon?.code ?? '',
                 deliverySlot,
@@ -832,9 +1010,13 @@ export function CheckoutPage({
             <span>
               {isSubmitting
                 ? dict.placingOrder
-                : isUpiSelected
-                  ? `Place Order & Pay via ${activeUpiMeta.shortLabel}`
-                  : dict.placeOrder}
+                : uploadingProof
+                  ? 'Uploading screenshot...'
+                  : isUpiSelected
+                    ? upiReadyToProceed
+                      ? 'Proceed to Order'
+                      : `Pay via ${activeUpiMeta.shortLabel} first`
+                    : dict.placeOrder}
             </span>
             <span dir="ltr" className="tabular-nums font-display text-base">
               {formatINR(bill.totalInr)}

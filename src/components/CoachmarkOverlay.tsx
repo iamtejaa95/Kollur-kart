@@ -3,6 +3,7 @@ import { Globe } from 'lucide-react';
 import { IMAGES } from '../data/seed';
 import { LANGUAGE_OPTIONS, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
 import type { Language } from '../types/schema';
 
@@ -251,7 +252,7 @@ export function CoachmarkOverlay({
           <div className="flex justify-center mb-3 kk-sticker-pop">
             <div className="kk-sticker-plate">
               <img
-                src={cfg.art}
+                src={resolveAssetUrl(cfg.art)}
                 alt=""
                 aria-hidden="true"
                 className="h-24 sm:h-28 w-auto object-contain kk-sticker"
@@ -383,7 +384,7 @@ export function ContextualSpotlight({
           <div className="flex justify-center kk-sticker-pop">
             <div className="kk-sticker-plate">
               <img
-                src={IMAGES.artHappyCart}
+                src={resolveAssetUrl(IMAGES.artHappyCart)}
                 alt=""
                 aria-hidden="true"
                 className="h-20 w-auto object-contain kk-sticker"

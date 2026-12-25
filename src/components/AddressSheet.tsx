@@ -14,6 +14,7 @@ import {
   validateKolluruAddress,
 } from '../lib/economics';
 import { playClickTick } from '../lib/audio';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
 import type { Dictionary } from '../lib/i18n';
 import type { ComplexId } from '../types/schema';
@@ -128,7 +129,7 @@ export function AddressSheet({
           >
             <div className="kk-sticker-plate">
               <img
-                src={inside && !error ? IMAGES.artDelivery : IMAGES.artCatUnserviceable}
+                src={resolveAssetUrl(inside && !error ? IMAGES.artDelivery : IMAGES.artCatUnserviceable)}
                 alt={
                   inside && !error
                     ? 'Cozy apartment building with smiling delivery scooter'

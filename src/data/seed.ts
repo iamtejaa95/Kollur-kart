@@ -7,7 +7,7 @@ import type {
   ShopProduct,
   StaffAllowlistEntry,
 } from '../types/schema';
-import { DEFAULT_CONFIG } from '../lib/economics';
+import { DEFAULT_CONFIG } from '../lib/economics.ts';
 
 // Exact generated studio image paths from Phase 1
 export const IMAGES = {

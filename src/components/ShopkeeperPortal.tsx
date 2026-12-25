@@ -45,7 +45,7 @@ import {
   normalizeCategories,
 } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
-import { uploadCompressedImage } from '../lib/imageUpload';
+import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import { requestShopkeeperCameraPermission } from '../lib/permissions';
 import { getEffectiveMonthlySubPrice, normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import { useScrollLock } from '../lib/useScrollLock';
@@ -171,15 +171,17 @@ export function ShopkeeperPortal({
     return () => window.clearInterval(id);
   }, [chimeEnabled, pendingOrders.length]);
 
-  const handleAction = async (fn: () => Promise<unknown>, okText?: string) => {
+  const handleAction = async (fn: () => Promise<unknown>, okText?: string): Promise<boolean> => {
     playClickTick();
     setFeedback(null);
     try {
       await fn();
       await onRefresh();
       if (okText) setFeedback(okText);
+      return true;
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Action failed.');
+      return false;
     }
   };
 
@@ -258,7 +260,8 @@ export function ShopkeeperPortal({
           ...(newPhotoUrl ? { thumb_url: newPhotoUrl } : {}),
         }),
       'Product saved — now visible to customers.'
-    ).then(() => {
+    ).then((ok) => {
+      if (!ok) return;
       setNewName('');
       setNewDescription('');
       setNewMonthlySubPrice('');
@@ -658,8 +661,10 @@ export function ShopkeeperPortal({
                         className="flex items-center gap-3 text-start cursor-pointer min-w-0"
                       >
                         <img
-                          src={order.payment_screenshot_url}
+                          src={resolveAssetUrl(order.payment_screenshot_url)}
                           alt={`Payment screenshot for ${order.order_code}`}
+                          loading="lazy"
+                          decoding="async"
                           className="w-12 h-12 rounded-lg object-cover shrink-0"
                           style={{ border: '1px solid var(--kk-primary)' }}
                         />
@@ -980,7 +985,7 @@ export function ShopkeeperPortal({
                   {newPhotoUrl ? (
                     <div className="flex items-center gap-2">
                       <img
-                        src={newPhotoUrl}
+                        src={resolveAssetUrl(newPhotoUrl)}
                         alt="Uploaded product preview"
                         className="w-14 h-11 rounded-xl object-cover"
                         style={{ border: '1px solid var(--kk-border)' }}
@@ -1038,7 +1043,7 @@ export function ShopkeeperPortal({
                   >
                     {prod.thumb_url ? (
                       <img
-                        src={prod.thumb_url}
+                        src={resolveAssetUrl(prod.thumb_url)}
                         alt={title}
                         loading="lazy"
                         className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${!prod.in_stock ? 'opacity-50 grayscale' : ''}`}
@@ -1197,7 +1202,7 @@ export function ShopkeeperPortal({
                       style={{ backgroundColor: 'var(--kk-surface-muted)' }}
                     >
                       {item.thumb_url ? (
-                        <img src={item.thumb_url} alt="" className="w-full h-full object-cover" />
+                        <img src={resolveAssetUrl(item.thumb_url)} alt="" className="w-full h-full object-cover" />
                       ) : (
                         <ShoppingBag size={16} style={{ color: 'var(--kk-ink-subtle)' }} />
                       )}
@@ -1505,8 +1510,9 @@ export function ShopkeeperPortal({
                       className="block w-full rounded-xl overflow-hidden cursor-pointer"
                     >
                       <img
-                        src={order.payment_screenshot_url}
+                        src={resolveAssetUrl(order.payment_screenshot_url)}
                         alt={`Payment confirmation for ${order.order_code}`}
+                        decoding="async"
                         className="w-full max-h-64 object-contain bg-black/5 rounded-xl"
                       />
                     </button>
@@ -1755,7 +1761,7 @@ export function ShopkeeperPortal({
                   >
                     {prod.thumb_url ? (
                       <img
-                        src={prod.thumb_url}
+                        src={resolveAssetUrl(prod.thumb_url)}
                         alt={pickText(prod.name_i18n, lang)}
                         className="w-full h-full object-cover object-center"
                       />
@@ -2031,7 +2037,7 @@ export function ShopkeeperPortal({
               </button>
             </div>
             <img
-              src={previewProofUrl}
+              src={resolveAssetUrl(previewProofUrl)}
               alt="Customer UPI payment screenshot full preview"
               className="w-full max-h-[70vh] object-contain rounded-xl"
             />

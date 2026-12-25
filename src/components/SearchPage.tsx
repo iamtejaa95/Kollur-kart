@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Mic,
@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { IMAGES } from '../data/seed';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import {
   formatShopHours,
   getCategoryLabel,
@@ -195,25 +196,35 @@ export function SearchPage({
     [lang]
   );
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (!query.trim()) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 150);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
   const qtyFor = (id: string) => cart.find((c) => c.product_id === id)?.qty ?? 0;
   const shopFor = (shopId: string) => shops.find((s) => s.id === shopId);
 
-  const isFiltering = query.trim().length > 0 || selectedCategory !== null;
+  const isFiltering = debouncedQuery.trim().length > 0 || selectedCategory !== null;
   const searchOutcome = useMemo(
-    () => smartSearchProducts(products, query, lang),
-    [products, query, lang]
+    () => smartSearchProducts(products, debouncedQuery, lang),
+    [products, debouncedQuery, lang]
   );
 
   const filteredProducts = useMemo(() => {
-    if (query.trim().length > 0) return searchOutcome.products;
+    if (debouncedQuery.trim().length > 0) return searchOutcome.products;
     if (selectedCategory) return products.filter((p) => p.category === selectedCategory);
     return [];
-  }, [query, selectedCategory, searchOutcome.products, products]);
+  }, [debouncedQuery, selectedCategory, searchOutcome.products, products]);
 
   // Curated recommendation tiers before searching
   const availableProducts = useMemo(
@@ -589,7 +600,7 @@ export function SearchPage({
                       style={{ backgroundColor: 'var(--kk-surface-muted)' }}
                     >
                       <img
-                        src={prod.thumb_url || IMAGES.hero}
+                        src={resolveAssetUrl(prod.thumb_url) || resolveAssetUrl(IMAGES.hero)}
                         alt={title}
                         loading="lazy"
                         className="w-full h-full object-cover"
@@ -657,7 +668,7 @@ export function SearchPage({
                     }}
                   >
                     <img
-                      src={img}
+                      src={resolveAssetUrl(img)}
                       alt={label}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                       loading="lazy"
@@ -736,7 +747,7 @@ export function SearchPage({
                     style={{ backgroundColor: 'var(--kk-surface-muted)' }}
                   >
                     <img
-                      src={featuredCombo.thumb_url || IMAGES.hero}
+                      src={resolveAssetUrl(featuredCombo.thumb_url) || resolveAssetUrl(IMAGES.hero)}
                       alt={title}
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
@@ -847,7 +858,7 @@ export function SearchPage({
                     }}
                   >
                     <img
-                      src={img}
+                      src={resolveAssetUrl(img)}
                       alt={label}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                       loading="lazy"
@@ -914,7 +925,7 @@ export function SearchPage({
                     >
                       {prod.thumb_url ? (
                         <img
-                          src={prod.thumb_url}
+                          src={resolveAssetUrl(prod.thumb_url)}
                           alt={title}
                           loading="lazy"
                           className="w-full h-full object-cover"
@@ -1003,7 +1014,7 @@ export function SearchPage({
                       style={{ backgroundColor: 'var(--kk-surface-muted)' }}
                     >
                       <img
-                        src={prod.thumb_url || IMAGES.hero}
+                        src={resolveAssetUrl(prod.thumb_url) || resolveAssetUrl(IMAGES.hero)}
                         alt={title}
                         loading="lazy"
                         className="w-full h-full object-cover"
@@ -1096,7 +1107,7 @@ export function SearchPage({
                           style={{ backgroundColor: 'var(--kk-surface-muted)' }}
                         >
                           <img
-                            src={heroItem.thumb_url || IMAGES.hero}
+                            src={resolveAssetUrl(heroItem.thumb_url) || resolveAssetUrl(IMAGES.hero)}
                             alt={title}
                             loading="lazy"
                             className="w-full h-full object-cover min-h-[128px]"

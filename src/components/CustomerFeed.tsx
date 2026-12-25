@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { IMAGES } from '../data/seed';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import {
   BLOCK_PICKER_OPTIONS,
   FLOOR_PICKER_OPTIONS,
@@ -178,7 +179,7 @@ function ProductListRow({
       >
         {product.thumb_url ? (
           <img
-            src={product.thumb_url}
+            src={resolveAssetUrl(product.thumb_url)}
             alt={title}
             loading="lazy"
             className="w-full h-full object-cover"
@@ -548,7 +549,7 @@ export function CustomerFeed({
             </div>
             <div className="w-[104px] h-[126px] sm:w-full sm:h-auto sm:col-span-5 relative sm:min-h-[240px] kk-arch-photo overflow-hidden shrink-0">
               <img
-                src={IMAGES.hero}
+                src={resolveAssetUrl(IMAGES.hero)}
                 alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
@@ -605,7 +606,7 @@ export function CustomerFeed({
 
           <div className="lg:col-span-5 kk-arch-photo overflow-hidden min-h-[260px]">
             <img
-              src={IMAGES.hero}
+              src={resolveAssetUrl(IMAGES.hero)}
               alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -746,7 +747,7 @@ export function CustomerFeed({
             >
               <div className="kk-sticker-plate shrink-0">
                 <img
-                  src={IMAGES.artCatUnserviceable}
+                  src={resolveAssetUrl(IMAGES.artCatUnserviceable)}
                   alt="Apologetic cat sitting beside an empty parcel box"
                   className="h-16 w-auto object-contain kk-sticker"
                 />
@@ -878,7 +879,7 @@ export function CustomerFeed({
                   }}
                 >
                   <img
-                    src={img}
+                    src={resolveAssetUrl(img)}
                     alt={label}
                     className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     loading="lazy"
@@ -945,7 +946,7 @@ export function CustomerFeed({
                     style={{ backgroundColor: 'var(--kk-surface)' }}
                   >
                     <img
-                      src={prod.thumb_url || IMAGES.hero}
+                      src={resolveAssetUrl(prod.thumb_url) || resolveAssetUrl(IMAGES.hero)}
                       alt={title}
                       loading="lazy"
                       className="w-full h-full object-cover"

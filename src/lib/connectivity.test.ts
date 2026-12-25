@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_LIVE_API_BASE, sanitizeLiveApiBase } from './api';
 import { classifyConnectivityState } from './connectivity';
 
 test('classifyConnectivityState returns offline immediately when navigator reports offline', () => {
@@ -32,7 +33,7 @@ test('classifyConnectivityState returns server_waking (not offline) when interne
   );
 });
 
-test('classifyConnectivityState returns offline only after repeated failures when probe also fails', () => {
+test('classifyConnectivityState never reports offline while device has a network connection', () => {
   assert.equal(
     classifyConnectivityState({
       navigatorOnline: true,
@@ -47,8 +48,18 @@ test('classifyConnectivityState returns offline only after repeated failures whe
       navigatorOnline: true,
       serverReachable: false,
       internetProbeReachable: false,
-      consecutiveServerErrors: 2,
+      consecutiveServerErrors: 5,
     }),
-    'offline'
+    'server_waking'
   );
+});
+
+test('sanitizeLiveApiBase rejects localhost URLs and falls back to live Render backend', () => {
+  assert.equal(sanitizeLiveApiBase('', true), DEFAULT_LIVE_API_BASE);
+  assert.equal(sanitizeLiveApiBase('http://localhost:3000', true), DEFAULT_LIVE_API_BASE);
+  assert.equal(sanitizeLiveApiBase('https://localhost', true), DEFAULT_LIVE_API_BASE);
+  assert.equal(sanitizeLiveApiBase('http://127.0.0.1:3000/', true), DEFAULT_LIVE_API_BASE);
+  assert.equal(sanitizeLiveApiBase('http://10.0.2.2:3000', true), DEFAULT_LIVE_API_BASE);
+  assert.equal(sanitizeLiveApiBase('https://custom.kollurkart.in/', true), 'https://custom.kollurkart.in');
+  assert.equal(sanitizeLiveApiBase('', false), '');
 });

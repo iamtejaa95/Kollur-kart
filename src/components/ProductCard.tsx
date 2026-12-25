@@ -3,6 +3,7 @@ import { Heart, Minus, Plus, ShoppingBasket } from 'lucide-react';
 import { formatShopHours, isShopCurrentlyOpen } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import type { Language, Shop, ShopProduct } from '../types/schema';
 
 interface ProductCardProps {
@@ -64,10 +65,11 @@ export function ProductCard({
         >
           {!imgFailed && product.thumb_url ? (
             <img
-              src={product.thumb_url}
+              src={resolveAssetUrl(product.thumb_url)}
               alt={title}
               referrerPolicy="no-referrer"
               loading="lazy"
+              decoding="async"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
             />

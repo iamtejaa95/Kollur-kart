@@ -158,8 +158,28 @@ export async function compressImageFile(
 }
 
 /**
+ * Resolves uploaded image paths against the live backend URL when running cross-origin
+ * (e.g. inside AI Studio preview, installed PWA, or Capacitor APK).
+ */
+export function resolveAssetUrl(url?: string | null): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  if (/^(https?:|data:|blob:)/i.test(clean)) return clean;
+  if (clean.startsWith('/uploads/')) return resolveApiUrl(clean);
+  if (clean.startsWith('uploads/')) return resolveApiUrl(`/${clean}`);
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'file:' &&
+    (clean.startsWith('/src/') || clean.startsWith('/assets/'))
+  ) {
+    return `.${clean}`;
+  }
+  return clean;
+}
+
+/**
  * Automatically compresses the chosen photo and uploads it to the server
- * (Cloudinary / ImgBB / local /uploads store), gracefully falling back to the compact data URL.
+ * (Cloudinary / ImgBB / inline Neon persistence for proofs), gracefully falling back to the compact data URL.
  */
 export async function uploadCompressedImage(
   file: File,
@@ -184,15 +204,27 @@ export async function uploadCompressedImage(
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    const res = await fetch(resolveApiUrl('/api/upload-image'), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ data_url: dataUrl, folder }),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { url?: string };
-      if (json && typeof json.url === 'string' && json.url.trim()) {
-        return json.url.trim();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 30000)
+        : null;
+    try {
+      const res = await fetch(resolveApiUrl('/api/upload-image'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ data_url: dataUrl, folder }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { url?: string };
+        if (json && typeof json.url === 'string' && json.url.trim()) {
+          return resolveAssetUrl(json.url);
+        }
+      }
+    } finally {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
       }
     }
   } catch {

@@ -18,14 +18,7 @@ export function classifyConnectivityState(input: ConnectivityInput): Connectivit
   if (input.serverReachable) {
     return 'online';
   }
-  // If an independent internet probe succeeded, the phone definitely has internet — backend is just waking up
-  if (input.internetProbeReachable === true) {
-    return 'server_waking';
-  }
-  // If probe explicitly failed while server is unreachable across multiple tries, treat as offline
-  if (input.internetProbeReachable === false && (input.consecutiveServerErrors ?? 0) >= 2) {
-    return 'offline';
-  }
-  // Default on transient cold-start/timeout while navigator.onLine is true: wake softly, don't block
+  // While the device is connected to any network (Wi-Fi / 4G / 5G), never falsely show "No Connection".
+  // Treat temporary server slowness or cold-starts as soft reconnecting/waking state.
   return 'server_waking';
 }

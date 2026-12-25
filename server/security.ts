@@ -70,7 +70,11 @@ export function decryptText(payload: string | null | undefined, masterSecret: st
 
 export class TtlCache<T> {
   private entry: { value: T; expiresAt: number } | null = null;
-  constructor(private readonly ttlMs: number) {}
+  private readonly ttlMs: number;
+
+  constructor(ttlMs: number) {
+    this.ttlMs = ttlMs;
+  }
 
   get(): T | null {
     if (!this.entry) return null;
@@ -96,11 +100,13 @@ export class TtlCache<T> {
 
 export class RateLimiter {
   private buckets = new Map<string, { count: number; resetAt: number }>();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
 
-  constructor(
-    private readonly maxRequests: number,
-    private readonly windowMs: number
-  ) {}
+  constructor(maxRequests: number, windowMs: number) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
 
   allow(key: string): { allowed: boolean; retryAfterSeconds: number } {
     const now = Date.now();
@@ -138,7 +144,11 @@ export function getClientKey(req: Request): string {
 
 export class LatencyTracker {
   private samples: number[] = [];
-  constructor(private readonly maxSamples = 200) {}
+  private readonly maxSamples: number;
+
+  constructor(maxSamples = 200) {
+    this.maxSamples = maxSamples;
+  }
 
   record(durationMs: number): void {
     if (!Number.isFinite(durationMs) || durationMs < 0) return;
@@ -165,11 +175,13 @@ export class LatencyTracker {
 export class CircuitBreaker {
   private failures = 0;
   private openUntil = 0;
+  private readonly failureThreshold: number;
+  private readonly cooldownMs: number;
 
-  constructor(
-    private readonly failureThreshold = 4,
-    private readonly cooldownMs = 15_000
-  ) {}
+  constructor(failureThreshold = 4, cooldownMs = 15_000) {
+    this.failureThreshold = failureThreshold;
+    this.cooldownMs = cooldownMs;
+  }
 
   isOpen(): boolean {
     if (this.openUntil === 0) return false;

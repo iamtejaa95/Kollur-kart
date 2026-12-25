@@ -131,6 +131,7 @@ export default function App() {
   const [serverWaking, setServerWaking] = useState<boolean>(false);
   const [retryingNet, setRetryingNet] = useState(false);
   const consecutiveNetErrRef = useRef(0);
+  const refreshInFlightRef = useRef(false);
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
   const [nativeHydrated, setNativeHydrated] = useState<boolean>(() => readSavedSession() !== null);
 
@@ -527,6 +528,8 @@ export default function App() {
   }, []);
 
   const refreshState = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const latest = await fetchAppState();
       if (
@@ -589,6 +592,7 @@ export default function App() {
         }
       }
     } finally {
+      refreshInFlightRef.current = false;
       setInitialLoadDone(true);
     }
   }, [session, portal, myOrderIds]);
@@ -606,6 +610,7 @@ export default function App() {
 
   useEffect(() => {
     const handleOnline = () => {
+      consecutiveNetErrRef.current = 0;
       setIsOnline(true);
       void handleRetryConnection();
     };
@@ -624,8 +629,10 @@ export default function App() {
   useEffect(() => {
     if (isOnline && !serverWaking) return;
     const id = window.setInterval(() => {
-      void handleRetryConnection();
-    }, 3500);
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        void handleRetryConnection();
+      }
+    }, 6000);
     return () => window.clearInterval(id);
   }, [isOnline, serverWaking, handleRetryConnection]);
 
@@ -841,6 +848,7 @@ export default function App() {
         items: cart,
         door_pay_mode: payload.doorPayMode,
         upi_app: payload.upiApp,
+        ...(payload.paymentScreenshotUrl ? { payment_screenshot_url: payload.paymentScreenshotUrl } : {}),
         booked_note_inr: payload.bookedNoteInr,
         coupon_code: payload.couponCode,
         delivery_slot: payload.deliverySlot,

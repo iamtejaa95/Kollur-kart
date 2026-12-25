@@ -33,17 +33,17 @@ test('verifyOtpLogin strictly rejects invalid 4-digit code', async () => {
   // Attempt login with wrong code
   await assert.rejects(
     () => verifyOtpLogin('+919876543210', '0000'),
-    /Incorrect verification code/
+    /Incorrect OTP code/
   );
 
   // Removed legacy demo codes must also be rejected
   await assert.rejects(
     () => verifyOtpLogin('+919876543210', '7730'),
-    /Incorrect verification code/
+    /Incorrect OTP code/
   );
   await assert.rejects(
     () => verifyOtpLogin('+919876543210', '1234'),
-    /Incorrect verification code/
+    /Incorrect OTP code/
   );
 });
 
@@ -130,13 +130,13 @@ test('mobile number OTP authenticates strictly as customer even for admin phone 
   assert.equal(session.rider_id, null);
 });
 
-test('payment proof screenshot is automatically deleted once order reaches delivered or cancelled', async () => {
+test('payment proof screenshot is retained after order reaches delivered status', async () => {
   const state = await fetchAppState();
   const shop = state.shops[0];
   const prod = state.products.find((p) => p.shop_id === shop.id && p.in_stock)!;
 
   const placed = await placeOrderAtomic({
-    idempotency_key: `proof-cleanup-${Date.now()}`,
+    idempotency_key: `proof-retain-${Date.now()}`,
     customer_id: '+919876543210',
     customer_name: 'Test Resident',
     customer_phone: '+919876543210',
@@ -158,6 +158,6 @@ test('payment proof screenshot is automatically deleted once order reaches deliv
     delivery_pin: placed.order.delivery_pin,
   });
   assert.equal(completed.order.status, 'delivered');
-  assert.equal(completed.order.payment_screenshot_url, undefined);
-  assert.equal(completed.order.payment_screenshot_at, undefined);
+  assert.equal(completed.order.payment_screenshot_url, 'data:image/webp;base64,AAAA');
+  assert.ok(completed.order.payment_screenshot_at);
 });

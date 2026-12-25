@@ -38,6 +38,7 @@ export function setPushEnabledPref(enabled: boolean): void {
 }
 
 export async function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window !== 'undefined' && window.location?.protocol === 'file:') return null;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (swRegistration) return swRegistration;
   try {

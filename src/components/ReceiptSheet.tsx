@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { AlertTriangle, Check, ExternalLink, ImagePlus, Phone, Receipt, ShieldCheck, Smartphone, Star, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, ImagePlus, Phone, Receipt, ShieldCheck, Smartphone, Star, X } from 'lucide-react';
 import { DELIVERY_SLOT_OPTIONS, formatFullFlatLabel } from '../lib/economics';
 import { formatINR, pickText } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
-import { uploadCompressedImage } from '../lib/imageUpload';
+import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
+  isAndroidWebViewRuntime,
   isUpiDoorMode,
   resolveShopUpiId,
   resolveShopUpiName,
@@ -45,6 +46,7 @@ export function ReceiptSheet({
   const [uploadingProof, setUploadingProof] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
   const [previewProof, setPreviewProof] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
 
   if (!order) return null;
 
@@ -278,6 +280,7 @@ export function ReceiptSheet({
                   note: `Order ${order.order_code}`,
                   txnRef: order.order_code,
                   isAndroid: typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || ''),
+                  isWebView: isAndroidWebViewRuntime(),
                 });
                 return (
                   <div
@@ -292,9 +295,22 @@ export function ReceiptSheet({
                         <Smartphone size={14} style={{ color: 'var(--kk-primary)' }} />
                         <span>Pay {formatINR(order.total_inr)} directly via UPI</span>
                       </span>
-                      <span dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-teal)' }}>
-                        {shopUpiId}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickTick();
+                          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(shopUpiId).catch(() => {});
+                          }
+                          setCopiedUpi(true);
+                          window.setTimeout(() => setCopiedUpi(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 font-mono text-[11px] cursor-pointer hover:underline shrink-0"
+                        style={{ color: 'var(--kk-teal)' }}
+                      >
+                        <span dir="ltr">{copiedUpi ? 'Copied!' : shopUpiId}</span>
+                        {copiedUpi ? <Check size={11} /> : <Copy size={11} />}
+                      </button>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {UPI_APPS.map((app) => {
@@ -345,8 +361,10 @@ export function ReceiptSheet({
                               className="flex items-center gap-2.5 text-start cursor-pointer min-w-0"
                             >
                               <img
-                                src={order.payment_screenshot_url}
+                                src={resolveAssetUrl(order.payment_screenshot_url)}
                                 alt="Uploaded UPI payment screenshot"
+                                loading="lazy"
+                                decoding="async"
                                 className="w-11 h-11 rounded-lg object-cover shrink-0"
                                 style={{ border: '1px solid var(--kk-status-green)' }}
                               />
@@ -654,7 +672,7 @@ export function ReceiptSheet({
               </button>
             </div>
             <img
-              src={order.payment_screenshot_url}
+              src={resolveAssetUrl(order.payment_screenshot_url)}
               alt="UPI payment screenshot full preview"
               className="w-full max-h-[70vh] object-contain rounded-xl"
             />

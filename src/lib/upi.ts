@@ -69,6 +69,18 @@ export function isUpiDoorMode(mode?: DoorPayMode | string | null): boolean {
   return normalizeDoorPayMode(mode) === 'upi';
 }
 
+export function canProceedWithOrder(input: {
+  doorPayMode: DoorPayMode | string;
+  totalInr: number;
+  upiLaunchedAmount: number | null;
+  hasUploadedProof?: boolean;
+}): boolean {
+  if (!isUpiDoorMode(input.doorPayMode)) return true;
+  if (input.hasUploadedProof) return true;
+  if (input.upiLaunchedAmount === null || !Number.isFinite(input.upiLaunchedAmount)) return false;
+  return Math.round(input.upiLaunchedAmount) === Math.round(input.totalInr);
+}
+
 export function isValidUpiId(upiId?: string | null): boolean {
   const clean = (upiId || '').trim();
   if (!clean || clean.length < 5 || clean.length > 80) return false;
@@ -120,6 +132,19 @@ export function buildUpiIntentUrl(params: {
   return `upi://pay?${buildUpiQueryString(params)}`;
 }
 
+export function isAndroidWebViewRuntime(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const win = window as unknown as { Capacitor?: unknown; KollurNative?: unknown };
+  const proto = window.location?.protocol || '';
+  const host = window.location?.hostname || '';
+  const ua = navigator.userAgent || '';
+  if (win.Capacitor || win.KollurNative) return true;
+  if (proto === 'capacitor:' || proto === 'file:' || proto === 'ionic:') return true;
+  if (/;\s*wv\)/i.test(ua)) return true;
+  if ((host === 'localhost' || host === '127.0.0.1') && /Android/i.test(ua)) return true;
+  return false;
+}
+
 export function buildUpiAppIntentUrl(params: {
   appId: UpiAppId;
   upiId: string;
@@ -128,6 +153,7 @@ export function buildUpiAppIntentUrl(params: {
   note: string;
   txnRef?: string;
   isAndroid?: boolean;
+  isWebView?: boolean;
 }): { primaryUrl: string; fallbackUrl: string; appMeta: UpiAppMeta } {
   const appMeta = UPI_APPS.find((a) => a.id === params.appId) || UPI_APPS[UPI_APPS.length - 1];
   const query = buildUpiQueryString(params);
@@ -138,6 +164,15 @@ export function buildUpiAppIntentUrl(params: {
   }
 
   if (params.isAndroid) {
+    // Stock Android APK WebViews (Capacitor, Cordova, WebIntoApp) commonly throw ERR_UNKNOWN_URL_SCHEME
+    // on intent:// links; universal upi://pay?... opens any installed UPI app cleanly.
+    if (params.isWebView) {
+      return {
+        primaryUrl: fallbackUrl,
+        fallbackUrl,
+        appMeta,
+      };
+    }
     return {
       primaryUrl: `intent://pay?${query}#Intent;scheme=upi;package=${appMeta.androidPackage};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`,
       fallbackUrl,

@@ -53,7 +53,7 @@ jobs:
         if: steps.detect.outputs.stack == 'react-vite'
         shell: bash
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.API_BASE_URL || secrets.CAPACITOR_SERVER_URL || 'https://ais-pre-gfrih4kcnzflsi4oav5bbk-22991854552.asia-southeast1.run.app' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.API_BASE_URL || secrets.CAPACITOR_SERVER_URL || 'https://kollur-kart.onrender.com' }}
         run: |
           if [ -f "package-lock.json" ]; then
             npm ci --legacy-peer-deps --no-audit --no-fund
@@ -61,7 +61,7 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
           npm run lint
-          ./node_modules/.bin/tsx --test src/lib/economics.test.ts src/lib/auth.test.ts src/lib/export.test.ts src/lib/subscriptions.test.ts src/lib/upi.test.ts src/lib/mapCoords.test.ts
+          ./node_modules/.bin/tsx --test src/lib/*.test.ts server/*.test.ts
           npm run build
 
       - name: Upload built web bundle artifact
@@ -123,11 +123,12 @@ jobs:
               appId: "com.kollur.kart",
               appName: "Kollur Kart",
               webDir: "dist",
+              server: { androidScheme: "https" },
               android: { allowMixedContent: true }
             };
             const url = (process.env.CAPACITOR_SERVER_URL || "").trim();
             if (url) {
-              cfg.server = { url, cleartext: url.startsWith("http://") };
+              cfg.server = { url, cleartext: url.startsWith("http://"), androidScheme: "https" };
             }
             fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
           '

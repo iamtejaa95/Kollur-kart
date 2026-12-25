@@ -24,6 +24,7 @@ import {
 } from '../lib/cartSwipe';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
 import type {
   CartEntry,
@@ -286,7 +287,7 @@ function SwipeableCartItem({
         >
           {product.thumb_url ? (
             <img
-              src={product.thumb_url}
+              src={resolveAssetUrl(product.thumb_url)}
               alt={title}
               draggable={false}
               className="w-full h-full object-cover scale-[1.12]"
@@ -478,7 +479,7 @@ export function CartDockAndSheet({
                     >
                       {product.thumb_url ? (
                         <img
-                          src={product.thumb_url}
+                          src={resolveAssetUrl(product.thumb_url)}
                           alt=""
                           aria-hidden="true"
                           className="w-full h-full object-cover scale-[1.2]"
@@ -640,7 +641,7 @@ export function CartDockAndSheet({
                 <div className="flex justify-center kk-sticker-pop">
                   <div className="kk-sticker-plate">
                     <img
-                      src={IMAGES.artEmptyOrders}
+                      src={resolveAssetUrl(IMAGES.artEmptyOrders)}
                       alt="Cute kitten peeking out of a grocery bag"
                       className="h-32 w-auto object-contain kk-sticker"
                     />
@@ -733,7 +734,7 @@ export function CartDockAndSheet({
                     >
                       <div className="kk-sticker-plate shrink-0">
                         <img
-                          src={IMAGES.artHappyCart}
+                          src={resolveAssetUrl(IMAGES.artHappyCart)}
                           alt="Sparkling grocery bag celebrating free delivery"
                           className="h-11 w-auto object-contain kk-sticker"
                         />
@@ -771,7 +772,7 @@ export function CartDockAndSheet({
                             >
                               {item.thumb_url ? (
                                 <img
-                                  src={item.thumb_url}
+                                  src={resolveAssetUrl(item.thumb_url)}
                                   alt=""
                                   aria-hidden="true"
                                   className="w-full h-full object-cover scale-[1.2]"
@@ -804,7 +805,7 @@ export function CartDockAndSheet({
                     >
                       <div className="kk-sticker-plate shrink-0">
                         <img
-                          src={IMAGES.artCatUnserviceable}
+                          src={resolveAssetUrl(IMAGES.artCatUnserviceable)}
                           alt="Apologetic cat sitting beside an empty box"
                           className="h-11 w-auto object-contain kk-sticker"
                         />

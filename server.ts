@@ -571,30 +571,14 @@ function deleteProofFileIfLocal(url?: string): void {
   }
 }
 
-function cleanupOrderPaymentProof(order: Order): boolean {
-  if (!order.payment_screenshot_url && !order.payment_screenshot_at) return false;
-  deleteProofFileIfLocal(order.payment_screenshot_url);
-  delete order.payment_screenshot_url;
-  delete order.payment_screenshot_at;
-  return true;
+function cleanupOrderPaymentProof(_order: Order): boolean {
+  // Payment screenshots are intentionally retained in Neon PostgreSQL for
+  // customer, shopkeeper, and admin dispute/audit verification.
+  return false;
 }
 
-function sweepOrphanedProofFiles(orders: Order[]): void {
-  const proofsDir = path.resolve(UPLOADS_DIR, 'proofs');
-  try {
-    if (!fs.existsSync(proofsDir)) return;
-    const activeFiles = new Set(
-      orders
-        .filter((o) => !TERMINAL_ORDER_STATUSES.includes(o.status) && typeof o.payment_screenshot_url === 'string')
-        .map((o) => o.payment_screenshot_url!.trim())
-    );
-    for (const file of fs.readdirSync(proofsDir)) {
-      const publicUrl = `/uploads/proofs/${file}`;
-      if (!activeFiles.has(publicUrl)) deleteProofFileIfLocal(publicUrl);
-    }
-  } catch {
-    // Ignore
-  }
+function sweepOrphanedProofFiles(_orders: Order[]): void {
+  // Auto-deletion disabled so uploaded payment proofs are never lost unexpectedly.
 }
 
 // ---------------------------------------------------------------------------
@@ -748,7 +732,6 @@ function runAutoRejectSweep(): boolean {
       const deadlineMs = new Date(order.accept_deadline_at).getTime();
       if (Number.isFinite(deadlineMs) && now >= deadlineMs) {
         order.status = 'auto_rejected';
-        cleanupOrderPaymentProof(order);
         order.events.push({
           id: `ev-ar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           order_id: order.id,
@@ -843,8 +826,11 @@ async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Pr
 function resolveAllowedOrigin(originHeader?: string): string | null {
   if (!originHeader) return null;
   const origin = originHeader.trim();
+  // Android file:// WebView APKs send "Origin: null"
+  if (origin === 'null') return 'null';
   const fixedAllowed = new Set<string>([
     'capacitor://localhost',
+    'ionic://localhost',
     'http://localhost',
     'https://localhost',
     'http://localhost:3000',
@@ -858,6 +844,8 @@ function resolveAllowedOrigin(originHeader?: string): string | null {
     if (cleaned) fixedAllowed.add(cleaned);
   }
   if (fixedAllowed.has(origin)) return origin;
+  if (/^(capacitor|ionic):\/\/localhost(:\d+)?$/i.test(origin)) return origin;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return origin;
   if (/^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin)) return origin;
   return null;
 }
@@ -917,6 +905,8 @@ async function startServer() {
     res.setHeader('X-Request-Id', reqId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
     const started = Date.now();
     res.on('finish', () => {
       const durationMs = Date.now() - started;
@@ -1032,6 +1022,33 @@ async function startServer() {
     res.json(basePayload);
   });
 
+  // Paginated, role-scoped orders endpoint
+  app.get('/api/orders', (req, res) => {
+    const session = extractVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Authentication required to view orders.' });
+      return;
+    }
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit || 20) || 20));
+    const offset = Math.max(0, Number(req.query.offset || 0) || 0);
+    const sessionLast10 = session.phone_e164.replace(/\D/g, '').slice(-10);
+    const staffEntry = getActiveStaffEntry(session);
+    const scoped = db.orders.filter((o) => {
+      if (session.role === 'admin') return true;
+      if (session.role === 'shop') return canManageShop(req, o.shop_id);
+      if (session.role === 'delivery') return Boolean(staffEntry?.rider_id && o.rider_id === staffEntry.rider_id);
+      return Boolean(sessionLast10 && o.customer_phone.replace(/\D/g, '').slice(-10) === sessionLast10);
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      orders: scoped.slice(offset, offset + limit),
+      total: scoped.length,
+      limit,
+      offset,
+      has_more: offset + limit < scoped.length,
+    });
+  });
+
   // Dispatched OTP cache fallback (primary stored scrypt-hashed in Neon Postgres)
   const pendingOtpsLocal: Record<string, { code_hash: string; expires_at: number }> = {};
 
@@ -1091,7 +1108,7 @@ async function startServer() {
     }
 
     if (cleanDigits.length < 10) {
-      res.status(400).json({ error: 'Please enter a valid 10-digit WhatsApp number or partner code.' });
+      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number or partner code.' });
       return;
     }
 
@@ -1108,6 +1125,12 @@ async function startServer() {
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
     const smsResult = isSmsConfigured() ? await dispatchSmsOtp(phone, code, smsText) : { sent: false, provider: null };
+    if (isSmsConfigured() && !smsResult.sent) {
+      logJson('warn', 'sms_dispatch_failed', {
+        provider: smsResult.provider,
+        error: smsResult.error || 'Unknown SMS gateway error',
+      });
+    }
     const wahaSent = smsResult.sent ? false : await dispatchWahaCoreMessage(waPhone, waMsg);
     const openwaSent = smsResult.sent || wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
     const gatewaySent = smsResult.sent || wahaSent || openwaSent;
@@ -1118,6 +1141,7 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: waPhone, otp: code, message: waMsg, timestamp: new Date().toISOString() }),
+        signal: AbortSignal.timeout(5000),
       }).catch(() => {});
     }
 
@@ -1126,6 +1150,7 @@ async function startServer() {
       phone_e164: phone,
       sms_sent: smsResult.sent,
       sms_provider: smsResult.provider,
+      ...(isSmsConfigured() && !smsResult.sent && smsResult.error ? { sms_error: smsResult.error } : {}),
       openwa_sent: gatewaySent,
       waha_sent: wahaSent,
       gateway_provider: smsResult.sent ? smsResult.provider : wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
@@ -1230,7 +1255,7 @@ async function startServer() {
       return;
     }
     if (!/^\d{4}$/.test(otp)) {
-      res.status(400).json({ error: 'Please enter the 4-digit verification code sent to your WhatsApp.' });
+      res.status(400).json({ error: 'Please enter the 4-digit OTP code.' });
       return;
     }
 
@@ -1247,7 +1272,7 @@ async function startServer() {
     }
     if (!valid) {
       res.status(401).json({
-        error: 'Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.',
+        error: 'Incorrect OTP code. Please check your SMS and enter the 4-digit code.',
       });
       return;
     }
@@ -1275,7 +1300,7 @@ async function startServer() {
     const rawRefresh = String(req.body?.refresh_token ?? '').trim();
     const rotated = await consumeAndRotateRefreshToken(rawRefresh);
     if (!rotated) {
-      res.status(401).json({ error: 'Session expired. Please sign in again via WhatsApp.' });
+      res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
     const phone = normalizePhone(rotated.phone_e164);
@@ -1420,6 +1445,7 @@ async function startServer() {
       items,
       door_pay_mode,
       upi_app,
+      payment_screenshot_url,
       booked_note_inr,
       coupon_code,
       delivery_slot,
@@ -1563,6 +1589,8 @@ async function startServer() {
     const nowMs = Date.now();
     const deadlineIso = new Date(nowMs + db.config.sla_accept_seconds * 1000).toISOString();
     const paymentStatus: PaymentStatus | undefined = payMode === 'upi' ? 'pending' : undefined;
+    const safeCheckoutProof =
+      payMode === 'upi' && payment_screenshot_url ? sanitizeProductThumbUrl(payment_screenshot_url) : null;
     const orderCode = await generateOrderCode();
 
     const newOrder: Order = {
@@ -1587,6 +1615,12 @@ async function startServer() {
       total_inr: bill.totalInr,
       door_pay_mode: payMode,
       ...(paymentStatus ? { payment_status: paymentStatus } : {}),
+      ...(safeCheckoutProof
+        ? {
+            payment_screenshot_url: safeCheckoutProof,
+            payment_screenshot_at: new Date(nowMs).toISOString(),
+          }
+        : {}),
       ...(chosenUpiApp ? { upi_app: chosenUpiApp } : {}),
       booked_note_inr: noteInr,
       rider_no_change_qr_requested: false,
@@ -1603,7 +1637,7 @@ async function startServer() {
           id: `ev-${nowMs}`,
           order_id: orderId,
           status: 'placed',
-          note: `Order sent to shop. 3:00 SLA timer started.${chosenSlot !== 'now' ? ` Slot: ${chosenSlot.replace(/_/g, ' ')}.` : ''}`,
+          note: `Order sent to shop. 3:00 SLA timer started.${chosenSlot !== 'now' ? ` Slot: ${chosenSlot.replace(/_/g, ' ')}.` : ''}${safeCheckoutProof ? ' UPI payment screenshot attached at checkout.' : ''}`,
           created_at: new Date(nowMs).toISOString(),
         },
       ],
@@ -1614,6 +1648,10 @@ async function startServer() {
         await neonDb.insertOrderAtomic(newOrder);
       } catch (err) {
         logJson('error', 'order_insert_db_failed', { order_id: orderId, error: String(err) });
+        res.status(503).json({
+          error: 'Could not save your order right now. Please tap Place Order again.',
+        });
+        return;
       }
     }
 
@@ -1713,12 +1751,11 @@ async function startServer() {
         : `Status updated to ${nextStatus}.`;
     const note = String(req.body?.note || defaultNote).slice(0, 200);
     order.status = nextStatus;
-    const cleanedProof = TERMINAL_ORDER_STATUSES.includes(nextStatus) ? cleanupOrderPaymentProof(order) : false;
     order.events.push({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       order_id: order.id,
       status: nextStatus,
-      note: cleanedProof ? `${note} Payment proof deleted after completion.` : note,
+      note,
       created_at: new Date().toISOString(),
     });
 
@@ -2064,6 +2101,7 @@ async function startServer() {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
+          signal: AbortSignal.timeout(8000),
         });
         if (cloudResp.ok) {
           const cloudData = (await cloudResp.json()) as { secure_url?: string };
@@ -2087,6 +2125,7 @@ async function startServer() {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
+          signal: AbortSignal.timeout(8000),
         });
         if (bbResp.ok) {
           const bbData = (await bbResp.json()) as { data?: { url?: string } };
@@ -2098,6 +2137,15 @@ async function startServer() {
       } catch {
         // Fallback
       }
+    }
+
+    // Uploaded payment proofs (~45-65 KB WebP) and product photos (~95 KB WebP)
+    // are already compressed client-side. Persist them inline in Neon PostgreSQL
+    // when no external CDN is configured so they survive server restarts and load
+    // cleanly across cross-origin previews, PWAs, and Android APKs.
+    if (folder === 'proofs' || folder === 'products') {
+      res.json({ url: rawDataUrl, provider: 'inline' });
+      return;
     }
 
     const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;

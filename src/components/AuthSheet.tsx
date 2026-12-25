@@ -20,6 +20,7 @@ import {
   verifyOtpLogin,
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
 import type { Dictionary } from '../lib/i18n';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
@@ -76,6 +77,7 @@ export function AuthSheet({
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [adminShortcutMode, setAdminShortcutMode] = useState(false);
+  const [otpChannel, setOtpChannel] = useState<'sms' | 'whatsapp'>('sms');
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
 
@@ -122,27 +124,36 @@ export function AuthSheet({
         return;
       }
       setAdminShortcutMode(false);
-      if (res.sms_sent || res.openwa_sent) {
+      if (res.sms_sent) {
+        setOtpChannel('sms');
         setStep('otp');
         setOtp('');
-        setInfoMessage(
-          res.message ||
-            (res.sms_sent
-              ? '4-digit verification code sent via SMS.'
-              : '4-digit OTP sent to your WhatsApp automatically.')
-        );
+        setInfoMessage(res.message || '4-digit OTP sent via SMS to your mobile number.');
+        return;
+      }
+      if (res.openwa_sent) {
+        setOtpChannel('whatsapp');
+        setStep('otp');
+        setOtp('');
+        setInfoMessage(res.message || '4-digit OTP sent to your WhatsApp automatically.');
         return;
       }
       if (res.whatsapp_url) {
+        setOtpChannel('whatsapp');
         try {
           window.open(res.whatsapp_url, '_blank');
         } catch {
           // Safe in webview
         }
+        setStep('otp');
+        setOtp('');
+        setInfoMessage(res.message || 'SMS unavailable right now — enter the 4-digit code sent via WhatsApp.');
+        return;
       }
+      setOtpChannel('sms');
       setStep('otp');
       setOtp('');
-      setInfoMessage(res.message || '4-digit verification code sent to your WhatsApp.');
+      setInfoMessage(res.message || 'Enter the 4-digit verification code to sign in.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your mobile number.');
     } finally {
@@ -188,7 +199,7 @@ export function AuthSheet({
     }
 
     if (otp.trim().length !== 4) {
-      setError('Please enter the 4-digit verification code sent to your WhatsApp.');
+      setError('Please enter the 4-digit verification code.');
       return;
     }
     setLoading(true);
@@ -214,7 +225,7 @@ export function AuthSheet({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Incorrect verification code. Please check your WhatsApp.');
+      setError(err instanceof Error ? err.message : 'Incorrect verification code. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -278,7 +289,7 @@ export function AuthSheet({
                   : step === 'phone'
                     ? `${dict.signIn} · ${dict.brand}`
                     : step === 'otp'
-                      ? 'Verify WhatsApp OTP'
+                      ? otpChannel === 'sms' ? 'Verify SMS OTP' : 'Verify WhatsApp OTP'
                     : step === 'admin_setup'
                       ? 'Private Setup'
                       : 'Private Verification'}
@@ -287,9 +298,9 @@ export function AuthSheet({
                 {showingSavedAccount
                   ? 'You are signed in on this device and your details stay saved automatically.'
                   : step === 'phone'
-                    ? 'Sign in with your WhatsApp number to order inside Kollur Double Bedroom (Complex 1–3).'
+                    ? 'Sign in with your mobile number via SMS OTP to order inside Kollur Double Bedroom (Complex 1–3).'
                     : step === 'otp'
-                      ? `Enter the 4-digit verification code sent to ${phone} to authenticate your sign in.`
+                      ? `Enter the 4-digit OTP sent to ${phone} to sign in.`
                       : step === 'admin_setup'
                         ? 'Choose a separate 4–12 digit security code.'
                         : 'Enter your private security code to continue.'}
@@ -309,7 +320,7 @@ export function AuthSheet({
           <div className="flex justify-center py-1 kk-sticker-pop">
             <div className="kk-sticker-plate">
               <img
-                src={IMAGES.artWelcome}
+                src={resolveAssetUrl(IMAGES.artWelcome)}
                 alt="Smiling grocery basket waving hello"
                 className="h-24 sm:h-28 w-auto object-contain kk-sticker"
               />
@@ -357,7 +368,7 @@ export function AuthSheet({
                 </p>
               )}
               <p className="text-[11px] pt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Signed in for up to 90 days automatically — no repeat WhatsApp OTP needed.
+                Signed in for up to 90 days automatically — no repeat OTP needed.
               </p>
             </div>
           ) : (
@@ -371,7 +382,7 @@ export function AuthSheet({
                       className="block text-xs font-medium mb-1.5"
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
-                      Mobile number (WhatsApp)
+                      Mobile number (SMS OTP)
                     </label>
                     <input
                       id="auth-phone"
@@ -410,12 +421,12 @@ export function AuthSheet({
                   >
                     <MessageCircle size={18} aria-hidden="true" />
                     <span className="text-sm">
-                      {loading ? 'Sending OTP...' : 'Continue with WhatsApp'}
+                      {loading ? 'Sending OTP...' : 'Send OTP'}
                     </span>
                   </button>
 
                   <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Verify once via WhatsApp and stay signed in on this phone.
+                    Verify once with a 4-digit SMS OTP and stay signed in on this phone.
                   </p>
                 </form>
               )}
@@ -432,7 +443,7 @@ export function AuthSheet({
                   >
                     <div className="min-w-0">
                       <span className="text-[11px] block" style={{ color: 'var(--kk-ink-muted)' }}>
-                        Code sent to WhatsApp
+                        {otpChannel === 'sms' ? 'Code sent via SMS' : 'Code sent to WhatsApp'}
                       </span>
                       <span className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                         {phone}
@@ -505,7 +516,7 @@ export function AuthSheet({
                       style={{ color: 'var(--kk-ink-muted)' }}
                     >
                       <RotateCw size={12} aria-hidden="true" />
-                      <span>Resend code via WhatsApp</span>
+                      <span>{otpChannel === 'sms' ? 'Resend OTP via SMS' : 'Resend OTP'}</span>
                     </button>
                   </div>
                 </form>

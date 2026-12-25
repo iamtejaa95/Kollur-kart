@@ -226,14 +226,36 @@ export function generateExportContent(
 }
 
 export function triggerFileDownload(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  const isApkWebView =
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    (Boolean((window as unknown as { Capacitor?: unknown }).Capacitor) ||
+      ['capacitor:', 'file:', 'ionic:'].includes(window.location?.protocol || '') ||
+      /;\s*wv\)/i.test(navigator.userAgent || ''));
+
+  try {
+    const blob = new Blob([content], { type: mime });
+    if (isApkWebView && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      const file = typeof File !== 'undefined' ? new File([blob], filename, { type: mime }) : null;
+      const navShare = navigator as unknown as {
+        canShare?: (data: { files?: File[] }) => boolean;
+        share: (data: { title?: string; text?: string; files?: File[] }) => Promise<void>;
+      };
+      if (file && navShare.canShare?.({ files: [file] })) {
+        void navShare.share({ title: filename, files: [file] }).catch(() => {});
+        return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  } catch {
+    // Fallback gracefully in restricted WebViews
+  }
 }

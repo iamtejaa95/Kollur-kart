@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   ImagePlus,
   MapPin,
@@ -20,12 +21,13 @@ import { IMAGES } from '../data/seed';
 import { DELIVERY_SLOT_OPTIONS, formatCountdown, getSlaRemainingSeconds } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
-import { uploadCompressedImage } from '../lib/imageUpload';
+import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import { normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import { useScrollLock } from '../lib/useScrollLock';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
+  isAndroidWebViewRuntime,
   isUpiDoorMode,
   resolveShopUpiId,
   resolveShopUpiName,
@@ -99,6 +101,8 @@ export function OrderTracker({
   const [uploadingProofId, setUploadingProofId] = useState<string | null>(null);
   const [proofError, setProofError] = useState<Record<string, string>>({});
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
+  const [copiedUpiOrderId, setCopiedUpiOrderId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(10);
   useScrollLock(Boolean(previewProofUrl));
   const [expandedMapOrderId, setExpandedMapOrderId] = useState<string | null>(null);
   const isAndroidDevice =
@@ -133,7 +137,19 @@ export function OrderTracker({
     }
   };
 
-  const visibleOrders = orders.slice(0, 10);
+  const handleCopyUpi = (orderId: string, upiId: string) => {
+    playClickTick();
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(upiId).catch(() => {});
+    }
+    setCopiedUpiOrderId(orderId);
+    window.setTimeout(() => {
+      setCopiedUpiOrderId((curr) => (curr === orderId ? null : curr));
+    }, 1800);
+  };
+
+  const visibleOrders = orders.slice(0, visibleLimit);
+  const hasMoreOrders = orders.length > visibleLimit;
   const normalizedMilkSubs = milkSubscriptions.map((sub) =>
     normalizeMilkSubscriptionRecord(sub, advancePctFallback)
   );
@@ -174,7 +190,7 @@ export function OrderTracker({
           <div className="flex justify-center">
             <div className="kk-sticker-plate">
               <img
-                src={IMAGES.artEmptyOrders}
+                src={resolveAssetUrl(IMAGES.artEmptyOrders)}
                 alt="Cute kitten peeking out of a fresh grocery bag"
                 className="h-32 w-auto object-contain kk-sticker"
               />
@@ -196,6 +212,7 @@ export function OrderTracker({
           )}
         </div>
       ) : (
+        <>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {visibleOrders.map((order) => {
             const shop = shops.find((s) => s.id === order.shop_id);
@@ -420,6 +437,7 @@ export function OrderTracker({
                         note: `Order ${order.order_code}`,
                         txnRef: order.order_code,
                         isAndroid: isAndroidDevice,
+                        isWebView: isAndroidWebViewRuntime(),
                       });
                       return (
                         <div
@@ -434,9 +452,15 @@ export function OrderTracker({
                               <Smartphone size={14} style={{ color: 'var(--kk-primary)' }} />
                               <span>Pay {formatINR(order.total_inr)} to {shopUpiName}</span>
                             </span>
-                            <span dir="ltr" className="font-mono text-[11px]" style={{ color: 'var(--kk-teal)' }}>
-                              {shopUpiId}
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyUpi(order.id, shopUpiId)}
+                              className="inline-flex items-center gap-1 font-mono text-[11px] cursor-pointer hover:underline shrink-0"
+                              style={{ color: 'var(--kk-teal)' }}
+                            >
+                              <span dir="ltr">{copiedUpiOrderId === order.id ? 'Copied!' : shopUpiId}</span>
+                              {copiedUpiOrderId === order.id ? <Check size={11} /> : <Copy size={11} />}
+                            </button>
                           </div>
 
                           <div className="flex flex-wrap gap-1.5">
@@ -495,8 +519,10 @@ export function OrderTracker({
                                     className="flex items-center gap-2.5 text-start cursor-pointer min-w-0"
                                   >
                                     <img
-                                      src={order.payment_screenshot_url}
+                                      src={resolveAssetUrl(order.payment_screenshot_url)}
                                       alt="Uploaded UPI payment screenshot"
+                                      loading="lazy"
+                                      decoding="async"
                                       className="w-11 h-11 rounded-lg object-cover shrink-0"
                                       style={{ border: '1px solid var(--kk-status-green)' }}
                                     />
@@ -765,6 +791,26 @@ export function OrderTracker({
             );
           })}
         </div>
+        {hasMoreOrders && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                playClickTick();
+                setVisibleLimit((prev) => prev + 10);
+              }}
+              className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer kk-morph-btn"
+              style={{
+                backgroundColor: 'var(--kk-surface)',
+                color: 'var(--kk-ink)',
+                border: '1px solid var(--kk-border)',
+              }}
+            >
+              Show more orders ({orders.length - visibleLimit} remaining)
+            </button>
+          </div>
+        )}
+        </>
       )}
 
       {normalizedMilkSubs.length > 0 && (
@@ -919,7 +965,7 @@ export function OrderTracker({
               </button>
             </div>
             <img
-              src={previewProofUrl}
+              src={resolveAssetUrl(previewProofUrl)}
               alt="UPI payment screenshot full preview"
               className="w-full max-h-[70vh] object-contain rounded-xl"
             />

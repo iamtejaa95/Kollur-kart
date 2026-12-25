@@ -153,15 +153,17 @@ export function RiderPortal({
     .reduce((sum, l) => sum + l.cash_collected_inr, 0);
   const overCap = unconfirmedCash >= rider.cash_limit_inr;
 
-  const runAction = async (fn: () => Promise<unknown>, msg?: string) => {
+  const runAction = async (fn: () => Promise<unknown>, msg?: string): Promise<boolean> => {
     playClickTick();
     setNotice(null);
     try {
       await fn();
       await onRefresh();
       if (msg) setNotice(msg);
+      return true;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to update delivery.');
+      return false;
     }
   };
 
@@ -516,7 +518,7 @@ export function RiderPortal({
                       runAction(
                         () => updateOrderStatus(order.id, 'out_for_delivery'),
                         `Order ${order.order_code} picked up and out for delivery.`
-                      )
+                      ).then(() => undefined)
                     }
                   />
                 )}
@@ -576,13 +578,14 @@ export function RiderPortal({
                                 { delivery_pin: enteredPin }
                               ),
                             `Order ${order.order_code} marked delivered and confirmed.`
-                          ).then(() =>
+                          ).then((ok) => {
+                            if (!ok) return;
                             setPinInputs((prev) => {
                               const next = { ...prev };
                               delete next[order.id];
                               return next;
-                            })
-                          )
+                            });
+                          })
                         }
                       />
                     </div>

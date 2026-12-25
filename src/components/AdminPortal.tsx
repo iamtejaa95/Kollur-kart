@@ -55,7 +55,7 @@ import {
   slugifyCategoryId,
 } from '../lib/economics';
 import { playClickTick, playSuccessChime } from '../lib/audio';
-import { uploadCompressedImage } from '../lib/imageUpload';
+import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import type { ExportFormat } from '../lib/export';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import {
@@ -253,15 +253,17 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
     }));
   };
 
-  const exec = async (fn: () => Promise<unknown>, okText: string) => {
+  const exec = async (fn: () => Promise<unknown>, okText: string): Promise<boolean> => {
     playClickTick();
     setNotice(null);
     try {
       await fn();
       await onRefresh();
       setNotice(okText);
+      return true;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Update failed.');
+      return false;
     }
   };
 
@@ -314,7 +316,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
     void exec(
       () => adminUpdateConfig({ categories: next }),
       `Added category "${label}".`
-    ).then(() => {
+    ).then((ok) => {
+      if (!ok) return;
       setNewCategoryLabel('');
       setNewCategoryImage('');
     });
@@ -351,7 +354,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
     void exec(
       () => adminUpdateConfig({ categories: next }),
       `Removed category "${catLabel}".`
-    ).then(() => {
+    ).then((ok) => {
+      if (!ok) return;
       setConfirmDeleteCatId(null);
     });
   };
@@ -360,7 +364,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
     e.preventDefault();
     const digits = staffPhone.replace(/\D/g, '');
     if (digits.length < 10) {
-      setNotice('Enter a valid 10-digit WhatsApp mobile number.');
+      setNotice('Enter a valid 10-digit mobile number.');
       return;
     }
     void exec(
@@ -374,7 +378,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
           is_active: true,
         }),
       'Access approved and login code saved.'
-    ).then(() => {
+    ).then((ok) => {
+      if (!ok) return;
       setStaffPhone('');
       setStaffLabel('');
       setStaffShopId('');
@@ -400,7 +405,8 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
           is_active: true,
         }),
       `Added driver "${cleanName}".`
-    ).then(() => {
+    ).then((ok) => {
+      if (!ok) return;
       setNewDriverName('');
       setNewDriverPhone('');
       setNewDriverCashLimit('5000');
@@ -1979,7 +1985,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               {newCategoryImage && (
                 <div className="flex items-center gap-2.5 text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
                   <img
-                    src={newCategoryImage}
+                    src={resolveAssetUrl(newCategoryImage)}
                     alt="Category preview"
                     className="w-10 h-10 rounded-xl object-cover"
                     referrerPolicy="no-referrer"
@@ -2012,7 +2018,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   >
                     {cat.image && (
                       <img
-                        src={cat.image}
+                        src={resolveAssetUrl(cat.image)}
                         alt=""
                         aria-hidden="true"
                         className="w-5 h-5 rounded-md object-cover shrink-0"

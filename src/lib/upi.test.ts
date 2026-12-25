@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildUpiAppIntentUrl,
   buildUpiIntentUrl,
+  canProceedWithOrder,
   isValidUpiId,
   matchUpiNotificationToOrder,
   normalizeDoorPayMode,
@@ -76,6 +77,17 @@ test('builds standard and app-specific UPI payment URLs', () => {
   });
   assert.match(gpayAndroid.primaryUrl, /^intent:\/\/pay\?/);
   assert.match(gpayAndroid.primaryUrl, /package=com\.google\.android\.apps\.nbu\.paisa\.user/);
+
+  const gpayApkWebView = buildUpiAppIntentUrl({
+    appId: 'gpay',
+    upiId: 'srisai@okicici',
+    payeeName: 'Sri Sai Fresh Mart',
+    amountInr: 250,
+    note: 'KK-1042',
+    isAndroid: true,
+    isWebView: true,
+  });
+  assert.match(gpayApkWebView.primaryUrl, /^upi:\/\/pay\?/);
 
   const phonepeIos = buildUpiAppIntentUrl({
     appId: 'phonepe',
@@ -175,3 +187,25 @@ test('rejects failed or declined UPI payment alerts for both directions', () => 
   assert.equal(failedAlert.isCreditAlert, false);
 });
 
+test('gates Proceed to Order for online UPI orders while leaving COD unlocked', () => {
+  assert.equal(
+    canProceedWithOrder({ doorPayMode: 'cash', totalInr: 250, upiLaunchedAmount: null }),
+    true
+  );
+  assert.equal(
+    canProceedWithOrder({ doorPayMode: 'upi', totalInr: 250, upiLaunchedAmount: null }),
+    false
+  );
+  assert.equal(
+    canProceedWithOrder({ doorPayMode: 'upi', totalInr: 250, upiLaunchedAmount: 250 }),
+    true
+  );
+  assert.equal(
+    canProceedWithOrder({ doorPayMode: 'upi', totalInr: 200, upiLaunchedAmount: 250 }),
+    false
+  );
+  assert.equal(
+    canProceedWithOrder({ doorPayMode: 'upi', totalInr: 200, upiLaunchedAmount: null, hasUploadedProof: true }),
+    true
+  );
+});

@@ -5,9 +5,11 @@ import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick, playSuccessChime } from '../lib/audio';
 import { PRESET_SUB_MONTHS, calculateMilkSubscriptionQuote } from '../lib/subscriptions';
 import { useScrollLock } from '../lib/useScrollLock';
+import { resolveAssetUrl } from '../lib/imageUpload';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
+  isAndroidWebViewRuntime,
   isUpiDoorMode,
   resolveShopUpiId,
   resolveShopUpiName,
@@ -124,7 +126,7 @@ export function ProductDetailSheet({
         >
           {!imgFailed && product.thumb_url ? (
             <img
-              src={product.thumb_url}
+              src={resolveAssetUrl(product.thumb_url)}
               alt={title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
@@ -351,6 +353,7 @@ export function ProductDetailSheet({
                           amountInr: quote.upfrontAmountInr,
                           note: `Milk Plan ${product.name_i18n.en}`,
                           isAndroid: typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || ''),
+                          isWebView: isAndroidWebViewRuntime(),
                         }).primaryUrl
                       }
                       className="inline-flex items-center justify-center w-full py-2.5 px-4 rounded-xl text-xs font-bold"

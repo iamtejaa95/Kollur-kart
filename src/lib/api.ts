@@ -47,14 +47,20 @@ import type {
 
 export const DEFAULT_LIVE_API_BASE = 'https://kollur-kart.onrender.com';
 
+export function sanitizeLiveApiBase(rawBase: string, isBrowserRuntime: boolean): string {
+  const trimmed = rawBase.trim().replace(/\/+$/, '');
+  const pointsToLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(
+    trimmed
+  );
+  if (trimmed && !pointsToLocalhost) return trimmed;
+  return isBrowserRuntime ? DEFAULT_LIVE_API_BASE : '';
+}
+
 const rawEnvApiBase = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
 ).trim();
 
-const API_BASE = (rawEnvApiBase || (typeof window !== 'undefined' ? DEFAULT_LIVE_API_BASE : '')).replace(
-  /\/+$/,
-  ''
-);
+const API_BASE = sanitizeLiveApiBase(rawEnvApiBase, typeof window !== 'undefined');
 
 export function getApiBaseUrl(): string {
   return API_BASE;
@@ -248,7 +254,7 @@ function isHttpBusinessError(err: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 600;
 }
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 35000;
 
 async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
   if (isStrictBrowserOffline()) {
@@ -274,6 +280,7 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
       ? window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
       : null;
   let res: Response;
+  const method = (options?.method || 'GET').toUpperCase();
   try {
     res = await fetch(resolveApiUrl(url), {
       ...options,
@@ -281,8 +288,18 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
       ...(controller && !options?.signal ? { signal: controller.signal } : {}),
     });
   } catch (err) {
+    if (
+      !retried &&
+      method === 'GET' &&
+      !isStrictBrowserOffline() &&
+      !(err instanceof Error && err.name === 'AbortError') &&
+      typeof window !== 'undefined'
+    ) {
+      await new Promise((r) => window.setTimeout(r, 600));
+      return requestJson<T>(url, options, true);
+    }
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Request timed out. Please try again.');
+      throw new Error('Server is taking a moment to respond. Please try again.');
     }
     throw err;
   } finally {
@@ -326,7 +343,7 @@ export async function checkServerHealth(): Promise<boolean> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 20000)
+      ? window.setTimeout(() => controller.abort(), 30000)
       : null;
   try {
     const res = await fetch(resolveApiUrl('/api/health'), {
@@ -350,10 +367,13 @@ export async function checkServerHealth(): Promise<boolean> {
  */
 export async function probeRealInternet(): Promise<boolean> {
   if (isStrictBrowserOffline()) return false;
+  // First check our own live backend (works even when Google endpoints are blocked on some ISPs/DNS).
+  const ownOk = await checkServerHealth();
+  if (ownOk) return true;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 3500)
+      ? window.setTimeout(() => controller.abort(), 5000)
       : null;
   try {
     await fetch('https://connectivitycheck.gstatic.com/generate_204', {
@@ -435,6 +455,7 @@ export interface SendWhatsAppOtpResponse {
   offline_code?: string;
   sms_sent?: boolean;
   sms_provider?: string | null;
+  sms_error?: string;
   openwa_sent?: boolean;
   is_admin_shortcut?: boolean;
   admin_setup_required?: boolean;
@@ -540,7 +561,7 @@ export function sendWhatsAppOtp(phoneOrCode: string): Promise<SendWhatsAppOtpRes
       success: true,
       phone_e164: cleanPhone,
       resolved_role: 'customer',
-      message: `Verification code sent to WhatsApp (+${waTarget}). Enter code to sign in.`,
+      message: `Verification code sent to +${waTarget}. Enter 4-digit OTP to sign in.`,
       whatsapp_url: waUrl,
       expires_in_seconds: 600,
       offline_code: code,
@@ -592,7 +613,7 @@ export function verifyOtpLogin(
 ): Promise<OtpLoginResponse & { otp_code?: string; whatsapp_url?: string }> {
   const cleanOtp = otp.trim();
   if (cleanOtp.length !== 4) {
-    return Promise.reject(new Error('Please enter the 4-digit verification code sent to your WhatsApp.'));
+    return Promise.reject(new Error('Please enter the 4-digit OTP code.'));
   }
   const resolved = resolveOfflineLogin(phoneOrCode);
   const digits = resolved.phone.replace(/\D/g, '');
@@ -619,7 +640,7 @@ export function verifyOtpLogin(
     const rec = offlinePendingOtps[cleanPhone];
     const isOfflineMatch = Boolean(rec && rec.code === cleanOtp && Date.now() <= rec.expires_at);
     if (!isOfflineMatch) {
-      throw new Error('Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.');
+      throw new Error('Incorrect OTP code. Please check your SMS and enter the 4-digit code.');
     }
 
     // Phone-number OTP logins strictly authenticate as 'customer' only.
@@ -785,6 +806,7 @@ export function placeOrderAtomic(payload: {
   items: { product_id: string; qty: number }[];
   door_pay_mode: DoorPayMode;
   upi_app?: UpiAppId;
+  payment_screenshot_url?: string;
   booked_note_inr: number | null;
   coupon_code?: string;
   delivery_slot?: DeliverySlot;
@@ -876,7 +898,18 @@ export function placeOrderAtomic(payload: {
       coupon_code: bill.appliedCoupon?.code ?? null,
       total_inr: bill.totalInr,
       door_pay_mode: payMode,
-      ...(payMode === 'upi' ? { payment_status: 'pending' as const, upi_app: payload.upi_app || 'other' } : {}),
+      ...(payMode === 'upi'
+        ? {
+            payment_status: 'pending' as const,
+            upi_app: payload.upi_app || 'other',
+            ...(payload.payment_screenshot_url
+              ? {
+                  payment_screenshot_url: payload.payment_screenshot_url,
+                  payment_screenshot_at: new Date(nowMs).toISOString(),
+                }
+              : {}),
+          }
+        : {}),
       booked_note_inr:
         payMode === 'cash'
           ? Math.max(bill.totalInr, payload.booked_note_inr || bill.totalInr)
@@ -934,10 +967,7 @@ export function updateOrderStatus(
       }
     }
     order.status = status;
-    if (['delivered', 'cancelled', 'rejected', 'auto_rejected'].includes(status)) {
-      delete order.payment_screenshot_url;
-      delete order.payment_screenshot_at;
-    }
+    // Retain payment proof screenshots for dispute/audit verification.
     order.events.push({
       id: `ev-${Date.now()}`,
       order_id: order.id,
