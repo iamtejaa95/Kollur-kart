@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import {
+  buildFast2SmsPayload,
   formatIndianSmsDigits,
   getSmsProviderName,
   toE164Phone,
@@ -14,7 +15,7 @@ test('formatIndianSmsDigits and toE164Phone normalize 10-digit Indian numbers', 
   assert.equal(toE164Phone('9876543210'), '+919876543210');
 });
 
-test('getSmsProviderName detects Twilio, MSG91, Fast2Factor, or null', () => {
+test('getSmsProviderName detects Twilio, MSG91, Fast2SMS, Fast2Factor, or null', () => {
   const saved = { ...process.env };
   try {
     delete process.env.TWILIO_ACCOUNT_SID;
@@ -22,11 +23,15 @@ test('getSmsProviderName detects Twilio, MSG91, Fast2Factor, or null', () => {
     delete process.env.TWILIO_FROM_NUMBER;
     delete process.env.MSG91_AUTH_KEY;
     delete process.env.MSG91_TEMPLATE_ID;
+    delete process.env.FAST2SMS_API_KEY;
     delete process.env.FAST2FACTOR_API_KEY;
     assert.equal(getSmsProviderName(), null);
 
-    process.env.FAST2FACTOR_API_KEY = 'demo-key';
+    process.env.FAST2FACTOR_API_KEY = 'demo-f2f';
     assert.equal(getSmsProviderName(), 'fast2factor');
+
+    process.env.FAST2SMS_API_KEY = 'demo-f2s';
+    assert.equal(getSmsProviderName(), 'fast2sms');
 
     process.env.MSG91_AUTH_KEY = 'auth';
     process.env.MSG91_TEMPLATE_ID = 'tpl';
@@ -39,6 +44,54 @@ test('getSmsProviderName detects Twilio, MSG91, Fast2Factor, or null', () => {
   } finally {
     process.env = saved;
   }
+});
+
+test('buildFast2SmsPayload supports Quick SMS, OTP route, and DLT route', () => {
+  assert.deepEqual(
+    buildFast2SmsPayload({
+      last10: '9876543210',
+      otpCode: '4321',
+      messageText: '4321 is your Kollur Kart verification code.',
+    }),
+    {
+      route: 'q',
+      message: '4321 is your Kollur Kart verification code.',
+      language: 'english',
+      flash: 0,
+      numbers: '9876543210',
+    }
+  );
+
+  assert.deepEqual(
+    buildFast2SmsPayload({
+      last10: '9876543210',
+      otpCode: '4321',
+      messageText: 'ignored',
+      route: 'otp',
+    }),
+    {
+      route: 'otp',
+      variables_values: '4321',
+      numbers: '9876543210',
+    }
+  );
+
+  assert.deepEqual(
+    buildFast2SmsPayload({
+      last10: '9876543210',
+      otpCode: '4321',
+      messageText: 'ignored',
+      senderId: 'KLKART',
+      templateId: '123456',
+    }),
+    {
+      route: 'dlt',
+      sender_id: 'KLKART',
+      message: '123456',
+      variables_values: '4321',
+      numbers: '9876543210',
+    }
+  );
 });
 
 test('verifyNeonWebhookSignature validates HMAC-SHA256 and shared secret header', () => {

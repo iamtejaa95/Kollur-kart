@@ -45,9 +45,20 @@ import type {
   UpiAppId,
 } from '../types/schema';
 
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '')
-  .trim()
-  .replace(/\/+$/, '');
+export const DEFAULT_LIVE_API_BASE = 'https://kollur-kart.onrender.com';
+
+const rawEnvApiBase = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
+).trim();
+
+const API_BASE = (rawEnvApiBase || (typeof window !== 'undefined' ? DEFAULT_LIVE_API_BASE : '')).replace(
+  /\/+$/,
+  ''
+);
+
+export function getApiBaseUrl(): string {
+  return API_BASE;
+}
 
 const OFFLINE_STATE_KEY = 'kk_offline_state_v1';
 const OFFLINE_ADMIN_CODE_KEY = 'kk_offline_admin_code_v1';
@@ -237,7 +248,7 @@ function isHttpBusinessError(err: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 600;
 }
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 12000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
 
 async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
   if (isStrictBrowserOffline()) {
@@ -315,7 +326,7 @@ export async function checkServerHealth(): Promise<boolean> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 12000)
+      ? window.setTimeout(() => controller.abort(), 20000)
       : null;
   try {
     const res = await fetch(resolveApiUrl('/api/health'), {

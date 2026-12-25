@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-export type SmsProvider = 'twilio' | 'msg91' | 'fast2factor' | null;
+export type SmsProvider = 'twilio' | 'msg91' | 'fast2sms' | 'fast2factor' | null;
 
 export function getSmsProviderName(): SmsProvider {
   if (
@@ -13,7 +13,10 @@ export function getSmsProviderName(): SmsProvider {
   if (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) {
     return 'msg91';
   }
-  if (process.env.FAST2FACTOR_API_KEY) {
+  if ((process.env.FAST2SMS_API_KEY || '').trim()) {
+    return 'fast2sms';
+  }
+  if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
     return 'fast2factor';
   }
   return null;
@@ -40,9 +43,56 @@ export interface SmsDispatchResult {
   error?: string;
 }
 
+export interface Fast2SmsPayloadParams {
+  last10: string;
+  otpCode: string;
+  messageText: string;
+  route?: string;
+  senderId?: string;
+  templateId?: string;
+}
+
+/**
+ * Builds the JSON payload for Fast2SMS POST https://www.fast2sms.com/dev/bulkV2.
+ * - Uses `dlt` when both senderId and Fast2SMS template message ID are configured.
+ * - Uses `otp` when FAST2SMS_ROUTE is explicitly set to "otp".
+ * - Defaults to `q` (Quick SMS) for simple OTP testing without DLT template setup.
+ */
+export function buildFast2SmsPayload(params: Fast2SmsPayloadParams): Record<string, string | number> {
+  const senderId = (params.senderId || '').trim();
+  const templateId = (params.templateId || '').trim();
+  const requestedRoute = (params.route || '').trim().toLowerCase();
+
+  if (senderId && templateId) {
+    return {
+      route: 'dlt',
+      sender_id: senderId,
+      message: templateId,
+      variables_values: params.otpCode,
+      numbers: params.last10,
+    };
+  }
+
+  if (requestedRoute === 'otp') {
+    return {
+      route: 'otp',
+      variables_values: params.otpCode,
+      numbers: params.last10,
+    };
+  }
+
+  return {
+    route: 'q',
+    message: params.messageText,
+    language: 'english',
+    flash: 0,
+    numbers: params.last10,
+  };
+}
+
 /**
  * Dispatches a numeric OTP via the configured server-side SMS gateway.
- * Supports Twilio, MSG91 (India), and Fast2Factor (India).
+ * Supports Twilio, MSG91 (India), Fast2SMS (India), and Fast2Factor (India).
  * All API credentials remain strictly in server environment variables.
  */
 export async function dispatchSmsOtp(
@@ -109,8 +159,44 @@ export async function dispatchSmsOtp(
       return { sent: true, provider };
     }
 
+    if (provider === 'fast2sms') {
+      const apiKey = process.env.FAST2SMS_API_KEY!.trim();
+      const payload = buildFast2SmsPayload({
+        last10,
+        otpCode,
+        messageText: text,
+        route: process.env.FAST2SMS_ROUTE,
+        senderId: process.env.FAST2SMS_SENDER_ID,
+        templateId: process.env.FAST2SMS_TEMPLATE_ID,
+      });
+      const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+        method: 'POST',
+        headers: {
+          Authorization: apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      let data: { return?: boolean; message?: string | string[] } | null = null;
+      try {
+        data = (await res.json()) as { return?: boolean; message?: string | string[] };
+      } catch {
+        data = null;
+      }
+      if (!res.ok || data?.return !== true) {
+        const detail = Array.isArray(data?.message)
+          ? data.message.join(' ')
+          : typeof data?.message === 'string'
+            ? data.message
+            : `HTTP ${res.status}`;
+        return { sent: false, provider, error: `Fast2SMS error: ${detail}` };
+      }
+      return { sent: true, provider };
+    }
+
     if (provider === 'fast2factor') {
-      const apiKey = process.env.FAST2FACTOR_API_KEY!;
+      const apiKey = process.env.FAST2FACTOR_API_KEY!.trim();
       const res = await fetch('https://www.fast2factor.com/dev/bulkV2', {
         method: 'POST',
         headers: {
