@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@better-auth/infra": "^0.4.36",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
@@ -19,6 +20,7 @@
     "@types/leaflet": "^1.9.23",
     "@types/pg": "^8.23.1",
     "@vitejs/plugin-react": "^6.1.1",
+    "better-auth": "^1.7.32",
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",
     "eslint": "^10.17.0",

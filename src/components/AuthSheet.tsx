@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
   verifyAdminDirect,
   verifyOtpLogin,
 } from '../lib/api';
+import { authClient } from '../lib/authClient';
 import { playClickTick } from '../lib/audio';
 import { resolveAssetUrl } from '../lib/imageUpload';
 import { isAndroidWebViewRuntime } from '../lib/upi';
@@ -82,6 +83,11 @@ export function AuthSheet({
   const [adminShortcutMode, setAdminShortcutMode] = useState(false);
   const [otpChannel, setOtpChannel] = useState<'sms' | 'whatsapp'>('sms');
   const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Passively prime Better Auth Infra Sentinel fingerprint & session telemetry without blocking OTP login
+    void authClient.getSession().catch(() => {});
+  }, []);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
 

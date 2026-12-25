@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, MapPin, Navigation, Phone, QrCode, ShieldCheck, Star } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bike,
+  Clock,
+  MapPin,
+  Navigation,
+  Phone,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Star,
+} from 'lucide-react';
 import { toggleRiderNoChangeQr, updateOrderStatus, updateRiderLocation } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import { DELIVERY_SLOT_OPTIONS, maskPhoneNumber } from '../lib/economics';
@@ -11,6 +22,9 @@ import type { CashLedgerEntry, Language, Order, RiderLocation, RiderProfile, Sho
 
 interface RiderPortalProps {
   rider: RiderProfile;
+  allRiders?: RiderProfile[];
+  isAdminPreview?: boolean;
+  onSelectRider?: (riderId: string) => void;
   orders: Order[];
   shops: Shop[];
   ledger: CashLedgerEntry[];
@@ -20,12 +34,15 @@ interface RiderPortalProps {
 }
 
 /**
- * Delivery Rider Portal: shows ONLY orders assigned to this rider,
- * masked customer phone numbers, booked cash denomination chip,
+ * Delivery Rider Portal: shows orders assigned to this rider (plus upcoming/unassigned
+ * orders in their complexes), masked customer phone numbers, booked cash denomination chip,
  * and "No change – ask for QR" toggle.
  */
 export function RiderPortal({
   rider,
+  allRiders,
+  isAdminPreview = false,
+  onSelectRider,
   orders,
   shops,
   ledger,
@@ -35,6 +52,7 @@ export function RiderPortal({
 }: RiderPortalProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
   const [gpsSharing, setGpsSharing] = useState(true);
   const [gpsStatus, setGpsStatus] = useState<string>(
     rider.last_location_at ? 'Live GPS ready' : 'Waiting for active accepted delivery'
@@ -51,11 +69,44 @@ export function RiderPortal({
   const [selectedMapOrderId, setSelectedMapOrderId] = useState<string | null>(null);
   const lastSentAtRef = useRef<number>(0);
 
-  const assignedOrders = orders.filter(
-    (o) =>
-      o.rider_id === rider.id &&
-      !['placed', 'rejected', 'auto_rejected', 'cancelled'].includes(o.status)
+  const assignedOrders = useMemo(() => {
+    const priority: Record<string, number> = {
+      out_for_delivery: 0,
+      ready_for_pickup: 1,
+      packing: 2,
+      accepted: 3,
+      delivered: 4,
+    };
+    return orders
+      .filter(
+        (o) =>
+          o.rider_id === rider.id &&
+          !['placed', 'rejected', 'auto_rejected', 'cancelled'].includes(o.status)
+      )
+      .sort((a, b) => (priority[a.status] ?? 9) - (priority[b.status] ?? 9));
+  }, [orders, rider.id]);
+
+  const waitingShopOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'placed' &&
+          (o.rider_id === rider.id || (!o.rider_id && rider.assigned_complex_ids.includes(o.complex_id)))
+      ),
+    [orders, rider.id, rider.assigned_complex_ids]
   );
+
+  const unassignedReadyOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          !o.rider_id &&
+          ['accepted', 'packing', 'ready_for_pickup'].includes(o.status) &&
+          (isAdminPreview || rider.assigned_complex_ids.includes(o.complex_id))
+      ),
+    [orders, isAdminPreview, rider.assigned_complex_ids]
+  );
+
   const activeDeliveryOrders = useMemo(
     () =>
       assignedOrders.filter((o) =>
@@ -180,8 +231,10 @@ export function RiderPortal({
           <h1 className="text-2xl font-bold mt-1" style={{ color: 'var(--kk-ink)' }}>
             {rider.name}
           </h1>
-          <p className="text-xs mt-1 tabular-nums flex items-center gap-2" style={{ color: 'var(--kk-ink-muted)' }}>
-            <span>{assignedOrders.length} assigned orders</span>
+          <p className="text-xs mt-1 tabular-nums flex flex-wrap items-center gap-2" style={{ color: 'var(--kk-ink-muted)' }}>
+            <span>
+              {activeDeliveryOrders.length} active · {assignedOrders.length} total assigned
+            </span>
             {avgRating && (
               <span className="inline-flex items-center gap-1 font-semibold" style={{ color: '#D97706' }}>
                 <Star size={12} fill="#D97706" /> {avgRating}
@@ -190,25 +243,83 @@ export function RiderPortal({
           </p>
         </div>
 
-        <div
-          className="px-4 py-3 rounded-2xl text-end"
-          style={{
-            backgroundColor: overCap ? 'var(--kk-status-red-soft)' : 'var(--kk-surface-muted)',
-            border: '1px solid var(--kk-border)',
-          }}
-        >
-          <div className="text-xs" style={{ color: overCap ? 'var(--kk-status-red)' : 'var(--kk-ink-muted)' }}>
-            Unconfirmed cash in hand
-          </div>
-          <div
-            dir="ltr"
-            className="text-lg font-bold tabular-nums"
-            style={{ color: overCap ? 'var(--kk-status-red)' : 'var(--kk-ink)' }}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => {
+              playClickTick();
+              setRefreshing(true);
+              void onRefresh().finally(() => setRefreshing(false));
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            style={{
+              backgroundColor: 'var(--kk-canvas)',
+              color: 'var(--kk-ink)',
+              border: '1px solid var(--kk-border)',
+            }}
           >
-            {formatINR(unconfirmedCash)} / {formatINR(rider.cash_limit_inr)}
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+            <span>{refreshing ? 'Syncing...' : 'Refresh'}</span>
+          </button>
+
+          <div
+            className="px-4 py-3 rounded-2xl text-end"
+            style={{
+              backgroundColor: overCap ? 'var(--kk-status-red-soft)' : 'var(--kk-surface-muted)',
+              border: '1px solid var(--kk-border)',
+            }}
+          >
+            <div className="text-xs" style={{ color: overCap ? 'var(--kk-status-red)' : 'var(--kk-ink-muted)' }}>
+              Unconfirmed cash in hand
+            </div>
+            <div
+              dir="ltr"
+              className="text-lg font-bold tabular-nums"
+              style={{ color: overCap ? 'var(--kk-status-red)' : 'var(--kk-ink)' }}
+            >
+              {formatINR(unconfirmedCash)} / {formatINR(rider.cash_limit_inr)}
+            </div>
           </div>
         </div>
       </div>
+
+      {isAdminPreview && allRiders && allRiders.length > 0 && onSelectRider && (
+        <div
+          className="p-3.5 rounded-2xl flex flex-wrap items-center gap-2"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <span className="text-xs font-semibold px-1" style={{ color: 'var(--kk-ink-muted)' }}>
+            Rider view:
+          </span>
+          {allRiders.map((r) => {
+            const count = orders.filter(
+              (o) =>
+                o.rider_id === r.id &&
+                !['placed', 'rejected', 'auto_rejected', 'cancelled', 'delivered'].includes(o.status)
+            ).length;
+            const selected = r.id === rider.id;
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => {
+                  playClickTick();
+                  onSelectRider(r.id);
+                }}
+                className="px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: selected ? 'var(--kk-primary)' : 'var(--kk-canvas)',
+                  color: selected ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                  border: `1px solid ${selected ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                }}
+              >
+                {r.name} ({count} active)
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {overCap && (
         <div
@@ -355,8 +466,28 @@ export function RiderPortal({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {assignedOrders.map((order) => {
+      {assignedOrders.length === 0 ? (
+        <div
+          className="p-6 rounded-2xl text-center space-y-2.5"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <div
+            className="w-11 h-11 rounded-2xl mx-auto flex items-center justify-center"
+            style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
+          >
+            <Bike size={20} aria-hidden="true" />
+          </div>
+          <h2 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
+            No active deliveries right now
+          </h2>
+          <p className="text-xs max-w-md mx-auto" style={{ color: 'var(--kk-ink-muted)' }}>
+            New deliveries appear here automatically as soon as shops accept customer orders for Complexes{' '}
+            {rider.assigned_complex_ids.map((c) => `C${c}`).join(', ')}.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {assignedOrders.map((order) => {
           const shop = shops.find((s) => s.id === order.shop_id);
           return (
             <article
@@ -594,8 +725,92 @@ export function RiderPortal({
               </div>
             </article>
           );
-        })}
-      </div>
+          })}
+        </div>
+      )}
+
+      {unassignedReadyOrders.length > 0 && (
+        <div
+          className="p-5 rounded-2xl space-y-3"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <h2 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
+            Open Pickup Queue ({unassignedReadyOrders.length})
+          </h2>
+          <div className="space-y-2.5">
+            {unassignedReadyOrders.map((order) => {
+              const shop = shops.find((s) => s.id === order.shop_id);
+              return (
+                <div
+                  key={order.id}
+                  className="p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <div className="text-xs space-y-0.5">
+                    <div className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      {order.order_code} · {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
+                    </div>
+                    <div style={{ color: 'var(--kk-ink-muted)' }}>
+                      Complex {order.complex_id}, {order.block_tower} · {dict.statusLabels[order.status]} · {formatINR(order.total_inr)}
+                    </div>
+                  </div>
+                  {order.status === 'ready_for_pickup' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runAction(
+                          () => updateOrderStatus(order.id, 'out_for_delivery'),
+                          `Claimed pickup for ${order.order_code}.`
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                    >
+                      Claim &amp; Pick Up
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {waitingShopOrders.length > 0 && (
+        <div
+          className="p-4 rounded-2xl space-y-2.5"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
+            <Clock size={14} style={{ color: 'var(--kk-status-amber)' }} aria-hidden="true" />
+            <span>Upcoming — Awaiting Shop Confirmation ({waitingShopOrders.length})</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {waitingShopOrders.map((ord) => {
+              const shop = shops.find((s) => s.id === ord.shop_id);
+              return (
+                <div
+                  key={ord.id}
+                  className="p-3 rounded-xl text-xs flex items-center justify-between gap-2"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                      {ord.order_code} · {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
+                    </div>
+                    <div className="truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                      C{ord.complex_id} {ord.block_tower} · Flat {ord.flat_no}
+                    </div>
+                  </div>
+                  <span dir="ltr" className="font-bold tabular-nums shrink-0" style={{ color: 'var(--kk-primary)' }}>
+                    {formatINR(ord.total_inr)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Pending Cash Handover to Shopkeeper */}
       <div
@@ -605,37 +820,43 @@ export function RiderPortal({
         <h2 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
           Cash Handover Ledger
         </h2>
-        <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
-          {riderLedger.map((entry) => (
-            <div
-              key={entry.id}
-              className="py-2.5 flex items-center justify-between text-sm"
-              style={{ borderColor: 'var(--kk-border)' }}
-            >
-              <div>
-                <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
-                  {entry.order_code}
-                </span>
-                <span className="text-xs ms-2" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Earning {formatINR(entry.rider_earning_inr)} · Handover {formatINR(entry.shop_payable_inr)}
+        {riderLedger.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+            No cash-on-delivery settlements yet. Completed COD deliveries and rider earnings appear here.
+          </p>
+        ) : (
+          <div className="divide-y" style={{ borderColor: 'var(--kk-border)' }}>
+            {riderLedger.map((entry) => (
+              <div
+                key={entry.id}
+                className="py-2.5 flex items-center justify-between text-sm"
+                style={{ borderColor: 'var(--kk-border)' }}
+              >
+                <div>
+                  <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                    {entry.order_code}
+                  </span>
+                  <span className="text-xs ms-2" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Earning {formatINR(entry.rider_earning_inr)} · Handover {formatINR(entry.shop_payable_inr)}
+                  </span>
+                </div>
+                <span
+                  className="text-xs font-semibold"
+                  style={{
+                    color:
+                      entry.settlement_status === 'confirmed'
+                        ? 'var(--kk-status-green)'
+                        : entry.settlement_status === 'disputed'
+                          ? 'var(--kk-status-red)'
+                          : 'var(--kk-status-amber)',
+                  }}
+                >
+                  {entry.settlement_status === 'confirmed' ? 'Handed over' : entry.settlement_status}
                 </span>
               </div>
-              <span
-                className="text-xs font-semibold"
-                style={{
-                  color:
-                    entry.settlement_status === 'confirmed'
-                      ? 'var(--kk-status-green)'
-                      : entry.settlement_status === 'disputed'
-                        ? 'var(--kk-status-red)'
-                        : 'var(--kk-status-amber)',
-                }}
-              >
-                {entry.settlement_status === 'confirmed' ? 'Handed over' : entry.settlement_status}
-              </span>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

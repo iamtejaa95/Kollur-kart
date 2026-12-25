@@ -72,6 +72,10 @@ export class NeonDatabase {
     return this.ready && this.pool !== null && !this.breaker.isOpen();
   }
 
+  getPool(): pg.Pool | null {
+    return this.pool;
+  }
+
   getStatus(): {
     configured: boolean;
     connected: boolean;

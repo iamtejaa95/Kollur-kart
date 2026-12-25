@@ -42,6 +42,7 @@ import {
   parseUpiPaymentNotification,
 } from './src/lib/upi.ts';
 import { NeonDatabase } from './server/db.ts';
+import { CUSTOM_AUTH_PATHS, createBetterAuthSetup } from './server/auth.ts';
 import {
   dispatchSmsOtp,
   getConfiguredSmsProviders,
@@ -887,20 +888,66 @@ async function startServer() {
     }
   }, 5 * 60 * 1000);
 
+  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const trustedOrigins = Array.from(
+    new Set(
+      [
+        'https://kollur-kart.onrender.com',
+        'capacitor://localhost',
+        'ionic://localhost',
+        'http://localhost',
+        'https://localhost',
+        'http://localhost:3000',
+        ...(appUrl && !/^MY_APP_URL$/i.test(appUrl) ? [appUrl] : []),
+        ...`${process.env.ALLOWED_ORIGIN || ''},${process.env.ALLOWED_ORIGINS || ''}`
+          .split(',')
+          .map((s) => s.trim().replace(/\/+$/, ''))
+          .filter(Boolean),
+      ]
+    )
+  );
+  const betterAuthSetup = await createBetterAuthSetup({
+    pool: neonDb.isConnected() ? neonDb.getPool() : null,
+    secret: SESSION_SECRET,
+    baseURL:
+      (appUrl && !/^MY_APP_URL$/i.test(appUrl) ? appUrl : '') ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://kollur-kart.onrender.com'
+        : `http://localhost:${PORT}`),
+    trustedOrigins,
+  }).catch((err) => {
+    logJson('warn', 'better_auth_init_failed', { error: err instanceof Error ? err.message : String(err) });
+    return null;
+  });
+
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
   // HTTP gzip/brotli compression
   app.use(compression());
-  app.use(
-    express.json({
-      limit: '4mb',
-      verify: (req: Request & { rawBody?: string }, _res, buf) => {
-        if (buf && buf.length > 0) req.rawBody = buf.toString('utf8');
-      },
-    })
-  );
+
+  // Origin-checked CORS for Capacitor APKs and hosted web previews (runs before Better Auth & JSON parser)
+  app.use((req, res, next) => {
+    const allowedOrigin = resolveAllowedOrigin(req.headers.origin);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      if (allowedOrigin !== 'null') {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+      }
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Webhook-Secret, X-Request-Id, X-Visitor-Id, X-Sentinel-Visitor-Id, X-Sentinel-Request-Id, X-Sentinel-Signature, X-PoW-Challenge, X-Sentinel-PoW-Challenge, X-PoW-Reason, X-Sentinel-PoW-Reason, X-PoW-Solution, X-Sentinel-PoW-Solution, X-Api-Key, X-Signature, X-Timestamp'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Request ID tracing, structured JSON logs, latency tracking & security headers
   app.use((req, res, next) => {
@@ -927,21 +974,23 @@ async function startServer() {
     next();
   });
 
-  // Origin-checked CORS for Capacitor APKs and hosted web previews
-  app.use((req, res, next) => {
-    const allowedOrigin = resolveAllowedOrigin(req.headers.origin);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Webhook-Secret, X-Request-Id');
-    }
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
+  // Better Auth & @better-auth/infra handler (must run BEFORE express.json so request stream stays intact)
+  app.all('/api/auth/*', (req, res, next) => {
+    if (CUSTOM_AUTH_PATHS.has(req.path) || !betterAuthSetup) {
+      next();
       return;
     }
-    next();
+    void betterAuthSetup.handler(req, res).catch(next);
   });
+
+  app.use(
+    express.json({
+      limit: '4mb',
+      verify: (req: Request & { rawBody?: string }, _res, buf) => {
+        if (buf && buf.length > 0) req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   // Rate limit mutating API endpoints against accidental loops or abuse
   app.use('/api', (req, res, next) => {
@@ -991,6 +1040,8 @@ async function startServer() {
       sms_provider: getSmsProviderName(),
       sms_providers: getConfiguredSmsProviders(),
       supabase_configured: supabaseMirror.isConfigured(),
+      better_auth_configured: Boolean(betterAuthSetup),
+      better_auth_dash_configured: Boolean(betterAuthSetup?.dashConfigured),
     });
   });
 
@@ -1041,7 +1092,13 @@ async function startServer() {
     const scoped = db.orders.filter((o) => {
       if (session.role === 'admin') return true;
       if (session.role === 'shop') return canManageShop(req, o.shop_id);
-      if (session.role === 'delivery') return Boolean(staffEntry?.rider_id && o.rider_id === staffEntry.rider_id);
+      if (session.role === 'delivery') {
+        const matchedRider =
+          (staffEntry?.rider_id && db.riders.find((r) => r.id === staffEntry.rider_id)) ||
+          db.riders.find((r) => sessionLast10 && r.phone_e164.replace(/\D/g, '').slice(-10) === sessionLast10) ||
+          null;
+        return Boolean(matchedRider && o.rider_id === matchedRider.id);
+      }
       return Boolean(sessionLast10 && o.customer_phone.replace(/\D/g, '').slice(-10) === sessionLast10);
     });
     res.setHeader('Cache-Control', 'no-store');
@@ -1787,6 +1844,20 @@ async function startServer() {
         ? 'Cancelled by customer.'
         : `Status updated to ${nextStatus}.`;
     const note = String(req.body?.note || defaultNote).slice(0, 200);
+    if (
+      verifiedSession?.role === 'delivery' &&
+      !order.rider_id &&
+      (nextStatus === 'out_for_delivery' || nextStatus === 'delivered')
+    ) {
+      const riderLast10 = verifiedSession.phone_e164.replace(/\D/g, '').slice(-10);
+      const matchedRider =
+        (staffEntry?.rider_id && db.riders.find((r) => r.id === staffEntry.rider_id)) ||
+        db.riders.find((r) => riderLast10 && r.phone_e164.replace(/\D/g, '').slice(-10) === riderLast10) ||
+        null;
+      if (matchedRider) {
+        order.rider_id = matchedRider.id;
+      }
+    }
     order.status = nextStatus;
     order.events.push({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,

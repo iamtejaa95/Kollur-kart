@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
@@ -245,6 +245,7 @@ export default function App() {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [shopConflictProduct, setShopConflictProduct] = useState<ShopProduct | null>(null);
   const [dismissedProgressKey, setDismissedProgressKey] = useState<string | null>(null);
+  const [previewRiderId, setPreviewRiderId] = useState<string | null>(null);
 
   const [showHeaderThemeToggle] = useState<boolean>(() => {
     try {
@@ -306,9 +307,30 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = effectiveTheme;
+    const isDark = effectiveTheme === 'dark';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', effectiveTheme === 'dark' ? '#12170D' : '#EFE5D4');
+      metaTheme.setAttribute('content', isDark ? '#12170D' : '#EFE5D4');
+    }
+    try {
+      const win = window as unknown as {
+        KollurNative?: { setStatusBarTheme?: (dark: boolean) => void };
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          getPlatform?: () => string;
+          Plugins?: {
+            StatusBar?: {
+              setStyle?: (opts: { style: 'DARK' | 'LIGHT' }) => Promise<void>;
+            };
+          };
+        };
+      };
+      win.KollurNative?.setStatusBarTheme?.(isDark);
+      if (win.Capacitor?.isNativePlatform?.() && win.Capacitor?.getPlatform?.() === 'android') {
+        void win.Capacitor?.Plugins?.StatusBar?.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' }).catch(() => {});
+      }
+    } catch {
+      // Ignore on web browsers
     }
   }, [effectiveTheme]);
 
@@ -420,10 +442,15 @@ export default function App() {
     return () => setAuthRefreshHandler(null);
   }, [applySavedProfile]);
 
-  // Configure Capacitor StatusBar / Android WebView safe-area fallback on mobile APK
+  // Configure transparent Capacitor StatusBar overlay + Android safe-area variables so UI never clips behind status bar
   useEffect(() => {
     try {
-      const cap = (window as unknown as {
+      const win = window as unknown as {
+        KollurNative?: {
+          getSafeAreaTopPx?: () => number;
+          getSafeAreaBottomPx?: () => number;
+          setStatusBarTheme?: (dark: boolean) => void;
+        };
         Capacitor?: {
           isNativePlatform?: () => boolean;
           getPlatform?: () => string;
@@ -431,23 +458,34 @@ export default function App() {
             StatusBar?: {
               setOverlaysWebView?: (opts: { overlay: boolean }) => Promise<void>;
               setStyle?: (opts: { style: 'DARK' | 'LIGHT' }) => Promise<void>;
-              setBackgroundColor?: (opts: { color: string }) => Promise<void>;
             };
           };
         };
-      }).Capacitor;
-      const isAndroidNative = Boolean(cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'android');
+      };
+      const isAndroidNative = Boolean(
+        win.KollurNative || (win.Capacitor?.isNativePlatform?.() && win.Capacitor?.getPlatform?.() === 'android')
+      );
       if (isAndroidNative) {
-        const sb = cap?.Plugins?.StatusBar;
+        const sb = win.Capacitor?.Plugins?.StatusBar;
         if (sb?.setOverlaysWebView) {
-          void sb.setOverlaysWebView({ overlay: false }).catch(() => {});
+          void sb.setOverlaysWebView({ overlay: true }).catch(() => {});
         }
-        const darkMode = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const isDark = document.documentElement.dataset.theme === 'dark';
         if (sb?.setStyle) {
-          void sb.setStyle({ style: darkMode ? 'DARK' : 'LIGHT' }).catch(() => {});
+          void sb.setStyle({ style: isDark ? 'DARK' : 'LIGHT' }).catch(() => {});
         }
-        if (sb?.setBackgroundColor) {
-          void sb.setBackgroundColor({ color: darkMode ? '#161B11' : '#FAF8F2' }).catch(() => {});
+        win.KollurNative?.setStatusBarTheme?.(isDark);
+
+        const topPx = Number(win.KollurNative?.getSafeAreaTopPx?.() ?? 0);
+        const bottomPx = Number(win.KollurNative?.getSafeAreaBottomPx?.() ?? 0);
+        const currentNativeTop = getComputedStyle(document.documentElement).getPropertyValue('--kk-native-top').trim();
+        if (topPx > 0) {
+          document.documentElement.style.setProperty('--kk-native-top', `${topPx}px`);
+        } else if (!currentNativeTop || currentNativeTop === '0px') {
+          document.documentElement.style.setProperty('--kk-native-top', '28px');
+        }
+        if (bottomPx > 0) {
+          document.documentElement.style.setProperty('--kk-native-bottom', `${bottomPx}px`);
         }
       }
     } catch {
@@ -1031,8 +1069,36 @@ export default function App() {
 
   const activeShopForPortal =
     state.shops.find((s) => s.id === session?.shop_id) || state.shops[0];
-  const activeRiderForPortal =
-    state.riders.find((r) => r.id === session?.rider_id) || state.riders[0];
+  const sessionLast10 = (session?.phone_e164 || '').replace(/\D/g, '').slice(-10);
+  const activeRiderForPortal = useMemo(() => {
+    if (session?.role === 'admin' && previewRiderId) {
+      const chosen = state.riders.find((r) => r.id === previewRiderId);
+      if (chosen) return chosen;
+    }
+    const byId = session?.rider_id ? state.riders.find((r) => r.id === session.rider_id) : undefined;
+    if (byId) return byId;
+    const byPhone = sessionLast10
+      ? state.riders.find((r) => r.phone_e164.replace(/\D/g, '').slice(-10) === sessionLast10)
+      : undefined;
+    if (byPhone) return byPhone;
+    const withActiveOrder = state.riders.find((r) =>
+      state.orders.some(
+        (o) =>
+          o.rider_id === r.id &&
+          !['rejected', 'auto_rejected', 'cancelled'].includes(o.status)
+      )
+    );
+    if (withActiveOrder) return withActiveOrder;
+    if (state.riders[0]) return state.riders[0];
+    return {
+      id: session?.rider_id || 'rider-1',
+      name: session?.label || 'Delivery Partner',
+      phone_e164: session?.phone_e164 || '+919000000000',
+      assigned_complex_ids: [1, 2, 3] as (1 | 2 | 3)[],
+      cash_limit_inr: 5000,
+      is_active: true,
+    };
+  }, [session?.rider_id, session?.role, session?.label, session?.phone_e164, sessionLast10, previewRiderId, state.riders, state.orders]);
 
   const handleAuthenticated = (user: SessionUser & { profile?: SavedUserProfile | null }) => {
     const { profile, ...sessionData } = user;
@@ -1551,9 +1617,12 @@ export default function App() {
           />
         )}
 
-        {portal === 'delivery' && activeRiderForPortal && (
+        {portal === 'delivery' && (
           <RiderPortal
             rider={activeRiderForPortal}
+            allRiders={state.riders}
+            isAdminPreview={session?.role === 'admin'}
+            onSelectRider={(riderId) => setPreviewRiderId(riderId)}
             orders={state.orders}
             shops={state.shops}
             ledger={state.ledger}

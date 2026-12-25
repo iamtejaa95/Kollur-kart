@@ -1,6 +1,14 @@
 import crypto from 'crypto';
+import { sendSMS as sendBetterAuthSms } from '@better-auth/infra';
 
-export type SmsProvider = 'twilio' | 'msg91' | 'fast2sms' | 'prismswift' | 'fast2factor' | null;
+export type SmsProvider =
+  | 'twilio'
+  | 'msg91'
+  | 'fast2sms'
+  | 'prismswift'
+  | 'fast2factor'
+  | 'betterauth'
+  | null;
 
 export const DEFAULT_PRISMSWIFT_URL = 'https://dbuddyz.prismswift.com/send/';
 
@@ -24,13 +32,16 @@ export function getSmsProviderName(): SmsProvider {
   if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
     return 'fast2factor';
   }
+  if ((process.env.BETTER_AUTH_API_KEY || '').trim() && process.env.BETTER_AUTH_SMS_ENABLED !== 'false') {
+    return 'betterauth';
+  }
   return null;
 }
 
 /**
  * Returns the ordered failover chain of configured SMS providers.
  * Prism Swift is tried first when PRISMSWIFT_TOKEN is set (unless SMS_PRIMARY_PROVIDER overrides it)
- * and automatically falls back to Fast2SMS / other configured providers on any failure.
+ * and automatically falls back to Fast2SMS / Better Auth / other configured providers on any failure.
  */
 export function getConfiguredSmsProviders(): Exclude<SmsProvider, null>[] {
   const configured: Exclude<SmsProvider, null>[] = [];
@@ -39,6 +50,9 @@ export function getConfiguredSmsProviders(): Exclude<SmsProvider, null>[] {
   }
   if ((process.env.FAST2SMS_API_KEY || '').trim()) {
     configured.push('fast2sms');
+  }
+  if ((process.env.BETTER_AUTH_API_KEY || '').trim() && process.env.BETTER_AUTH_SMS_ENABLED !== 'false') {
+    configured.push('betterauth');
   }
   if (
     process.env.TWILIO_ACCOUNT_SID &&
@@ -163,25 +177,47 @@ async function sendSingleFast2SmsAttempt(
     headers: {
       authorization: apiKey,
       'Content-Type': 'application/json',
+      Accept: 'application/json',
     },
     body: JSON.stringify(payload),
     signal,
   });
-  let data: { return?: boolean; message?: string | string[] } | null = null;
+  let data: { return?: boolean; status_code?: number; message?: string | string[] } | null = null;
+  const rawText = await res.text().catch(() => '');
   try {
-    data = (await res.json()) as { return?: boolean; message?: string | string[] };
+    data = rawText ? (JSON.parse(rawText) as { return?: boolean; status_code?: number; message?: string | string[] }) : null;
   } catch {
     data = null;
   }
-  if (!res.ok || data?.return !== true) {
+  const accepted = res.ok && (data?.return === true || Number(data?.status_code) === 200);
+  if (!accepted) {
     const detail = Array.isArray(data?.message)
       ? data.message.join(' ')
       : typeof data?.message === 'string'
         ? data.message
-        : `HTTP ${res.status}`;
-    return { ok: false, error: `Fast2SMS error: ${detail}` };
+        : rawText.slice(0, 140) || `HTTP ${res.status}`;
+    return { ok: false, error: `Fast2SMS (${String(payload.route || 'q')}): ${detail}` };
   }
   return { ok: true };
+}
+
+export function buildFast2SmsFallbackPayload(
+  primaryPayload: Record<string, string | number>,
+  params: { last10: string; otpCode: string; messageText: string }
+): Record<string, string | number> {
+  if (primaryPayload.route === 'q') {
+    return buildFast2SmsPayload({
+      last10: params.last10,
+      otpCode: params.otpCode,
+      messageText: params.messageText,
+      route: 'otp',
+    });
+  }
+  return buildFast2SmsPayload({
+    last10: params.last10,
+    otpCode: params.otpCode,
+    messageText: params.messageText,
+  });
 }
 
 async function dispatchToSingleProvider(
@@ -246,6 +282,9 @@ async function dispatchToSingleProvider(
 
     if (provider === 'fast2sms') {
       const apiKey = (process.env.FAST2SMS_API_KEY || '').trim();
+      if (!apiKey) {
+        return { sent: false, provider, error: 'Fast2SMS API key is missing.' };
+      }
       const primaryPayload = buildFast2SmsPayload({
         last10: params.last10,
         otpCode: params.otpCode,
@@ -259,30 +298,46 @@ async function dispatchToSingleProvider(
         return { sent: true, provider };
       }
 
-      // If OTP/DLT route failed (for example Website Verification/DLT not yet approved on account),
-      // automatically retry with Quick SMS ('q') so Fast2SMS still succeeds reliably.
-      if (primaryPayload.route !== 'q') {
-        const quickFallbackPayload = buildFast2SmsPayload({
-          last10: params.last10,
-          otpCode: params.otpCode,
-          messageText: params.text,
-        });
-        const retryAttempt = await sendSingleFast2SmsAttempt(
-          apiKey,
-          quickFallbackPayload,
-          controller.signal
-        );
-        if (retryAttempt.ok) {
-          return { sent: true, provider };
-        }
+      // Bidirectional Fast2SMS failover:
+      // - If 'q' (Quick SMS) fails (account uses OTP route), retry with 'otp'.
+      // - If 'otp' or 'dlt' fails, retry with 'q' (Quick SMS).
+      const fallbackPayload = buildFast2SmsFallbackPayload(primaryPayload, {
+        last10: params.last10,
+        otpCode: params.otpCode,
+        messageText: params.text,
+      });
+      const retryAttempt = await sendSingleFast2SmsAttempt(apiKey, fallbackPayload, controller.signal);
+      if (retryAttempt.ok) {
+        return { sent: true, provider };
+      }
+      return {
+        sent: false,
+        provider,
+        error: `${firstAttempt.error || 'Fast2SMS failed'} | Retry: ${retryAttempt.error || 'failed'}`,
+      };
+    }
+
+    if (provider === 'betterauth') {
+      const apiKey = (process.env.BETTER_AUTH_API_KEY || '').trim();
+      if (!apiKey) {
+        return { sent: false, provider, error: 'Better Auth API key is missing.' };
+      }
+      const res = await sendBetterAuthSms(
+        {
+          to: params.e164,
+          code: params.otpCode,
+          template: 'sign-in-otp',
+        },
+        { apiKey }
+      );
+      if (!res.success) {
         return {
           sent: false,
           provider,
-          error: `${firstAttempt.error || 'Fast2SMS failed'} | Quick retry: ${retryAttempt.error || 'failed'}`,
+          error: res.error || 'Better Auth SMS failed.',
         };
       }
-
-      return { sent: false, provider, error: firstAttempt.error };
+      return { sent: true, provider };
     }
 
     if (provider === 'twilio') {

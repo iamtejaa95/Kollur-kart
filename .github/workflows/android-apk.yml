@@ -251,6 +251,8 @@ jobs:
           import android.content.ClipData;
           import android.content.Intent;
           import android.content.pm.PackageManager;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
@@ -269,6 +271,7 @@ jobs:
           import androidx.core.view.ViewCompat;
           import androidx.core.view.WindowCompat;
           import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
           import java.util.ArrayList;
@@ -279,6 +282,8 @@ jobs:
               private static final int STARTUP_PERMISSION_REQ = 1001;
               private static final int SHOPKEEPER_CAMERA_REQ = 1002;
               private ValueCallback<Uri[]> pendingFileCallback;
+              private int lastSafeTopDp = 0;
+              private int lastSafeBottomDp = 0;
 
               private final ActivityResultLauncher<Intent> filePickerLauncher =
                   registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -305,18 +310,58 @@ jobs:
                       pendingFileCallback = null;
                   });
 
+              private void applySystemBarAppearance(boolean darkTheme) {
+                  getWindow().setStatusBarColor(Color.TRANSPARENT);
+                  getWindow().setNavigationBarColor(Color.TRANSPARENT);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      getWindow().setStatusBarContrastEnforced(false);
+                      getWindow().setNavigationBarContrastEnforced(false);
+                  }
+                  WindowInsetsControllerCompat controller =
+                      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  if (controller != null) {
+                      controller.setAppearanceLightStatusBars(!darkTheme);
+                      controller.setAppearanceLightNavigationBars(!darkTheme);
+                  }
+              }
+
+              private void pushSafeAreaCssVars() {
+                  if (getBridge() == null || getBridge().getWebView() == null) return;
+                  final int top = lastSafeTopDp;
+                  final int bottom = lastSafeBottomDp;
+                  final String js = "try{"
+                      + "document.documentElement.style.setProperty('--kk-native-top','" + top + "px');"
+                      + "document.documentElement.style.setProperty('--kk-native-bottom','" + bottom + "px');"
+                      + "}catch(e){}";
+                  getBridge().getWebView().post(() -> {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          getBridge().getWebView().evaluateJavascript(js, null);
+                      }
+                  });
+              }
+
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  boolean nightMode = (getResources().getConfiguration().uiMode
+                      & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  applySystemBarAppearance(nightMode);
+
                   View rootView = findViewById(android.R.id.content);
                   if (rootView != null) {
                       ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
                           Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
                           Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-                          int bottomPad = Math.max(bars.bottom, ime.bottom);
-                          v.setPadding(bars.left, bars.top, bars.right, bottomPad);
-                          return WindowInsetsCompat.CONSUMED;
+                          float density = Math.max(1f, getResources().getDisplayMetrics().density);
+                          lastSafeTopDp = Math.max(0, Math.round(bars.top / density));
+                          lastSafeBottomDp = Math.max(0, Math.round(bars.bottom / density));
+                          // Keep top = 0 on WebView container so status bar stays transparent edge-to-edge;
+                          // only apply IME height when keyboard opens while CSS uses --kk-native-top / --kk-native-bottom.
+                          int imeExtraBottom = Math.max(0, ime.bottom - bars.bottom);
+                          v.setPadding(bars.left, 0, bars.right, imeExtraBottom);
+                          pushSafeAreaCssVars();
+                          return insets;
                       });
                   }
                   createNotificationChannel();
@@ -355,6 +400,21 @@ jobs:
                       }
                       runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, SHOPKEEPER_CAMERA_REQ));
                       return "prompt";
+                  }
+
+                  @JavascriptInterface
+                  public int getSafeAreaTopPx() {
+                      return lastSafeTopDp;
+                  }
+
+                  @JavascriptInterface
+                  public int getSafeAreaBottomPx() {
+                      return lastSafeBottomDp;
+                  }
+
+                  @JavascriptInterface
+                  public void setStatusBarTheme(final boolean darkTheme) {
+                      runOnUiThread(() -> applySystemBarAppearance(darkTheme));
                   }
               }
 
@@ -514,6 +574,12 @@ jobs:
                           }
                       });
                       getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                          @Override
+                          public void onPageFinished(WebView view, String url) {
+                              super.onPageFinished(view, url);
+                              pushSafeAreaCssVars();
+                          }
+
                           @Override
                           public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                               if (request != null && handleExternalUpiUri(request.getUrl())) {
