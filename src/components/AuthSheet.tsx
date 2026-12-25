@@ -21,7 +21,6 @@ import {
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import { useScrollLock } from '../lib/useScrollLock';
-import { useFirebase } from './FirebaseProvider';
 import type { Dictionary } from '../lib/i18n';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
 
@@ -66,7 +65,6 @@ export function AuthSheet({
   onClose,
 }: AuthSheetProps) {
   useScrollLock(true);
-  const { firebaseUser, isFirebaseAdmin, signInWithGoogle, signOutFirebase } = useFirebase();
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [step, setStep] = useState<AuthStep>('phone');
   const [phone, setPhone] = useState(currentPhone || '');
@@ -80,35 +78,6 @@ export function AuthSheet({
   const [adminShortcutMode, setAdminShortcutMode] = useState(false);
 
   const showingSavedAccount = Boolean(currentPhone) && !switchingAccount && (step === 'phone' || step === 'otp');
-
-  const handleGoogleSignIn = async () => {
-    playClickTick();
-    setLoading(true);
-    setError(null);
-    setInfoMessage(null);
-    try {
-      const res = await signInWithGoogle();
-      if (currentPhone && currentRole) {
-        setInfoMessage(`Cloud backup linked (${res.user.email || 'Google'}).`);
-        return;
-      }
-      onAuthenticated({
-        phone_e164: res.profile?.phone_e164 || `uid:${res.user.uid.slice(0, 12)}`,
-        role: res.role,
-        shop_id: null,
-        rider_id: null,
-        label: res.user.displayName || res.profile?.full_name || 'Verified Resident',
-        token: await res.user.getIdToken(),
-        refresh_expires_at: Date.now() + 90 * 24 * 3600 * 1000,
-        profile: res.profile,
-      });
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to complete Google sign in.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleSendOtp = async (e?: FormEvent, overrideInput?: string) => {
     if (e) e.preventDefault();
@@ -153,10 +122,15 @@ export function AuthSheet({
         return;
       }
       setAdminShortcutMode(false);
-      if (res.openwa_sent) {
+      if (res.sms_sent || res.openwa_sent) {
         setStep('otp');
         setOtp('');
-        setInfoMessage(res.message || '4-digit OTP sent to your WhatsApp automatically.');
+        setInfoMessage(
+          res.message ||
+            (res.sms_sent
+              ? '4-digit verification code sent via SMS.'
+              : '4-digit OTP sent to your WhatsApp automatically.')
+        );
         return;
       }
       if (res.whatsapp_url) {
@@ -385,36 +359,6 @@ export function AuthSheet({
               <p className="text-[11px] pt-1" style={{ color: 'var(--kk-ink-muted)' }}>
                 Signed in for up to 90 days automatically — no repeat WhatsApp OTP needed.
               </p>
-              <div
-                className="pt-2 mt-1 flex items-center justify-between gap-2 text-xs"
-                style={{ borderTop: '1px solid var(--kk-border)' }}
-              >
-                <span style={{ color: 'var(--kk-ink-muted)' }}>
-                  {firebaseUser
-                    ? `Cloud sync: ${firebaseUser.email || 'Connected'}${isFirebaseAdmin ? ' (Admin)' : ''}`
-                    : 'Cloud backup not linked'}
-                </span>
-                {firebaseUser ? (
-                  <button
-                    type="button"
-                    onClick={() => void signOutFirebase()}
-                    className="font-semibold cursor-pointer hover:underline"
-                    style={{ color: 'var(--kk-ink-muted)' }}
-                  >
-                    Unlink
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleGoogleSignIn()}
-                    className="font-semibold cursor-pointer hover:underline disabled:opacity-60"
-                    style={{ color: 'var(--kk-primary)' }}
-                  >
-                    Connect Google
-                  </button>
-                )}
-              </div>
             </div>
           ) : (
             <div className="space-y-3.5">
@@ -473,46 +417,6 @@ export function AuthSheet({
                   <p className="text-[11px] text-center" style={{ color: 'var(--kk-ink-muted)' }}>
                     Verify once via WhatsApp and stay signed in on this phone.
                   </p>
-
-                  <div className="relative flex items-center py-1">
-                    <div className="flex-grow border-t" style={{ borderColor: 'var(--kk-border)' }} />
-                    <span className="px-2.5 text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      or sign in instantly
-                    </span>
-                    <div className="flex-grow border-t" style={{ borderColor: 'var(--kk-border)' }} />
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleGoogleSignIn()}
-                    className="w-full py-3 px-4 rounded-2xl text-sm font-semibold flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 transition-all kk-morph-btn"
-                    style={{
-                      backgroundColor: 'var(--kk-surface-muted)',
-                      border: '1px solid var(--kk-border-strong)',
-                      color: 'var(--kk-ink)',
-                    }}
-                  >
-                    <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
-                    <span>Continue with Google</span>
-                  </button>
                 </form>
               )}
 

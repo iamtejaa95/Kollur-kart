@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import zlib from 'zlib';
+import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
@@ -41,8 +41,25 @@ import {
   normalizeDoorPayMode,
   parseUpiPaymentNotification,
 } from './src/lib/upi.ts';
+import { NeonDatabase } from './server/db.ts';
+import {
+  dispatchSmsOtp,
+  getSmsProviderName,
+  isSmsConfigured,
+  verifyNeonWebhookSignature,
+} from './server/sms.ts';
+import {
+  LatencyTracker,
+  RateLimiter,
+  TtlCache,
+  getClientKey,
+  hashSecretCode,
+  logJson,
+  verifySecretCode,
+} from './server/security.ts';
 import type {
   AppStatePayload,
+  CashLedgerEntry,
   ComplexId,
   DeliverySlot,
   DoorPayMode,
@@ -53,6 +70,7 @@ import type {
   PaymentStatus,
   PlatformConfig,
   PortalRole,
+  RiderProfile,
   SavedUserProfile,
   SettlementStatus,
   Shop,
@@ -73,6 +91,7 @@ const REVOKED_TOKENS_FILE = path.resolve(process.cwd(), '.kolluru-revoked-tokens
 const UPLOADS_DIR = path.resolve(process.cwd(), '.kolluru-uploads');
 const SESSION_TTL_MS = 24 * 3600 * 1000; // 24h access token
 const REFRESH_TTL_MS = 90 * 24 * 3600 * 1000; // 90-day rotating refresh token
+const TERMINAL_ORDER_STATUSES: OrderStatus[] = ['delivered', 'cancelled', 'rejected', 'auto_rejected'];
 
 function loadOrCreateSessionSecret(): string {
   const fromEnv = (process.env.SESSION_SECRET || '').trim();
@@ -89,11 +108,10 @@ function loadOrCreateSessionSecret(): string {
   }
   const generated = crypto.randomBytes(32).toString('hex');
   try {
-    fs.writeFileSync(
-      SESSION_SECRET_FILE,
-      JSON.stringify({ secret: generated }, null, 2),
-      { encoding: 'utf-8', mode: 0o600 }
-    );
+    fs.writeFileSync(SESSION_SECRET_FILE, JSON.stringify({ secret: generated }, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
   } catch {
     // Safe fallback if read-only fs
   }
@@ -101,8 +119,28 @@ function loadOrCreateSessionSecret(): string {
 }
 
 const SESSION_SECRET = loadOrCreateSessionSecret();
+const neonDb = new NeonDatabase(process.env.DATABASE_URL, SESSION_SECRET);
+const stateCache = new TtlCache<{ publicState: AppStatePayload; adminState: AppStatePayload }>(2000);
+const latencyTracker = new LatencyTracker(250);
+const authLimiter = new RateLimiter(30, 10 * 60 * 1000);
+const mutationLimiter = new RateLimiter(180, 60 * 1000);
 
-function loadUserProfiles(): Record<string, SavedUserProfile> {
+function invalidateStateCache(): void {
+  stateCache.invalidate();
+}
+
+function normalizePhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.startsWith('91') && digits.length === 12) return `+${digits}`;
+  return phone.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Local fallback storage helpers (used only if DATABASE_URL is absent/down)
+// ---------------------------------------------------------------------------
+
+function loadUserProfilesLocal(): Record<string, SavedUserProfile> {
   try {
     if (fs.existsSync(PROFILES_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf-8')) as Record<string, SavedUserProfile>;
@@ -114,23 +152,20 @@ function loadUserProfiles(): Record<string, SavedUserProfile> {
   return {};
 }
 
-function saveUserProfiles(profiles: Record<string, SavedUserProfile>): void {
+function saveUserProfilesLocal(profiles: Record<string, SavedUserProfile>): void {
   try {
-    fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    });
+    fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles), { encoding: 'utf-8', mode: 0o600 });
   } catch {
-    // Safe fallback if read-only fs
+    // Safe fallback
   }
 }
 
-let userProfiles: Record<string, SavedUserProfile> = loadUserProfiles();
+let userProfiles: Record<string, SavedUserProfile> = loadUserProfilesLocal();
 
-function upsertUserProfile(
+async function upsertUserProfile(
   phoneRaw: string,
   updates: Partial<Omit<SavedUserProfile, 'phone_e164' | 'updated_at'>>
-): SavedUserProfile | null {
+): Promise<SavedUserProfile | null> {
   const phone = normalizePhone(phoneRaw);
   if (phone.length < 10) return null;
   const existing = userProfiles[phone];
@@ -154,10 +189,7 @@ function upsertUserProfile(
       typeof updates.block_tower === 'string' && updates.block_tower.trim()
         ? updates.block_tower.trim()
         : existing?.block_tower ?? 'Block 1',
-    flat_no:
-      typeof updates.flat_no === 'string'
-        ? updates.flat_no.trim()
-        : existing?.flat_no ?? '',
+    flat_no: typeof updates.flat_no === 'string' ? updates.flat_no.trim() : existing?.flat_no ?? '',
     is_inside_kolluru_2bhk:
       typeof updates.is_inside_kolluru_2bhk === 'boolean'
         ? updates.is_inside_kolluru_2bhk
@@ -165,35 +197,59 @@ function upsertUserProfile(
     updated_at: new Date().toISOString(),
   };
   userProfiles[phone] = next;
-  saveUserProfiles(userProfiles);
+  saveUserProfilesLocal(userProfiles);
+  if (neonDb.isConnected()) {
+    await neonDb.upsertProfile(next).catch((err) => {
+      logJson('warn', 'profile_db_write_failed', { error: String(err) });
+    });
+  }
   return next;
 }
 
+// ---------------------------------------------------------------------------
+// Admin secret PIN verification (scrypt hashed, DB + local fallback)
+// ---------------------------------------------------------------------------
+
 interface AdminSecretRecord {
-  salt: string;
+  salt?: string;
   hash: string;
   updated_at: string;
 }
 
+let cachedAdminHash: string | null = null;
+
 function readAdminSecretFile(): AdminSecretRecord | null {
   try {
     if (!fs.existsSync(ADMIN_SECRET_FILE)) return null;
-    const raw = fs.readFileSync(ADMIN_SECRET_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<AdminSecretRecord>;
-    if (typeof parsed.salt === 'string' && typeof parsed.hash === 'string' && parsed.hash.length >= 64) {
-      return { salt: parsed.salt, hash: parsed.hash, updated_at: parsed.updated_at || new Date().toISOString() };
+    const raw = JSON.parse(fs.readFileSync(ADMIN_SECRET_FILE, 'utf-8')) as Partial<AdminSecretRecord>;
+    if (typeof raw.hash === 'string' && raw.hash.length >= 64) {
+      return {
+        salt: raw.salt,
+        hash: raw.hash,
+        updated_at: raw.updated_at || new Date().toISOString(),
+      };
     }
   } catch {
-    // Ignore corrupt file
+    // Ignore
   }
   return null;
 }
 
-function saveAdminSecretCode(code: string): void {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(code, salt, 64).toString('hex');
-  const record: AdminSecretRecord = { salt, hash, updated_at: new Date().toISOString() };
-  fs.writeFileSync(ADMIN_SECRET_FILE, JSON.stringify(record), { encoding: 'utf-8', mode: 0o600 });
+async function saveAdminSecretCode(code: string): Promise<void> {
+  if (neonDb.isConnected()) {
+    cachedAdminHash = await neonDb.saveAdminSecretHash(code);
+  } else {
+    cachedAdminHash = hashSecretCode(code);
+  }
+  try {
+    fs.writeFileSync(
+      ADMIN_SECRET_FILE,
+      JSON.stringify({ hash: cachedAdminHash, updated_at: new Date().toISOString() }),
+      { encoding: 'utf-8', mode: 0o600 }
+    );
+  } catch {
+    // Safe fallback
+  }
 }
 
 function getEnvAdminCode(): string {
@@ -201,7 +257,7 @@ function getEnvAdminCode(): string {
 }
 
 function isAdminCodeConfigured(): boolean {
-  return getEnvAdminCode().length > 0 || readAdminSecretFile() !== null;
+  return getEnvAdminCode().length > 0 || cachedAdminHash !== null || readAdminSecretFile() !== null;
 }
 
 function verifyAdminCode(candidate: string): boolean {
@@ -213,17 +269,30 @@ function verifyAdminCode(candidate: string): boolean {
     const b = crypto.createHash('sha256').update(envCode).digest();
     return crypto.timingSafeEqual(a, b);
   }
+  if (cachedAdminHash && verifySecretCode(trimmed, cachedAdminHash)) {
+    return true;
+  }
   const stored = readAdminSecretFile();
   if (!stored) return false;
-  try {
-    const computed = crypto.scryptSync(trimmed, stored.salt, 64);
-    const saved = Buffer.from(stored.hash, 'hex');
-    if (computed.length !== saved.length) return false;
-    return crypto.timingSafeEqual(computed, saved);
-  } catch {
-    return false;
+  if (stored.hash.startsWith('scrypt$')) {
+    return verifySecretCode(trimmed, stored.hash);
   }
+  if (stored.salt) {
+    try {
+      const computed = crypto.scryptSync(trimmed, stored.salt, 64);
+      const saved = Buffer.from(stored.hash, 'hex');
+      if (computed.length !== saved.length) return false;
+      return crypto.timingSafeEqual(computed, saved);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
+
+// ---------------------------------------------------------------------------
+// Stateless HMAC Access Tokens + DB-Backed Rotating Refresh Tokens
+// ---------------------------------------------------------------------------
 
 function signSessionToken(phone_e164: string, role: PortalRole): string {
   const payload = Buffer.from(
@@ -276,75 +345,63 @@ function hashRefreshToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
-function loadRefreshTokens(): Record<string, RefreshTokenRecord> {
+function loadRefreshTokensLocal(): Record<string, RefreshTokenRecord> {
   try {
     if (fs.existsSync(REFRESH_TOKENS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REFRESH_TOKENS_FILE, 'utf-8')) as Record<
-        string,
-        RefreshTokenRecord
-      >;
-      if (parsed && typeof parsed === 'object') {
-        const now = Date.now();
-        const active: Record<string, RefreshTokenRecord> = {};
-        for (const [k, v] of Object.entries(parsed)) {
-          if (v && typeof v.expires_at === 'number' && v.expires_at > now) {
-            active[k] = v;
-          }
-        }
-        return active;
+      const parsed = JSON.parse(fs.readFileSync(REFRESH_TOKENS_FILE, 'utf-8')) as Record<string, RefreshTokenRecord>;
+      const now = Date.now();
+      const active: Record<string, RefreshTokenRecord> = {};
+      for (const [k, v] of Object.entries(parsed || {})) {
+        if (v && typeof v.expires_at === 'number' && v.expires_at > now) active[k] = v;
       }
+      return active;
     }
   } catch {
-    // Ignore corrupt file
+    // Ignore
   }
   return {};
 }
 
-function saveRefreshTokens(tokens: Record<string, RefreshTokenRecord>): void {
+function saveRefreshTokensLocal(tokens: Record<string, RefreshTokenRecord>): void {
   try {
-    fs.writeFileSync(REFRESH_TOKENS_FILE, JSON.stringify(tokens), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    });
-  } catch {
-    // Safe fallback if read-only fs
-  }
-}
-
-function loadRevokedTokens(): Record<string, number> {
-  try {
-    if (fs.existsSync(REVOKED_TOKENS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REVOKED_TOKENS_FILE, 'utf-8')) as Record<string, number>;
-      if (parsed && typeof parsed === 'object') {
-        const now = Date.now();
-        const active: Record<string, number> = {};
-        for (const [k, exp] of Object.entries(parsed)) {
-          if (typeof exp === 'number' && exp > now) active[k] = exp;
-        }
-        return active;
-      }
-    }
-  } catch {
-    // Ignore corrupt file
-  }
-  return {};
-}
-
-function saveRevokedTokens(revoked: Record<string, number>): void {
-  try {
-    fs.writeFileSync(REVOKED_TOKENS_FILE, JSON.stringify(revoked), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    });
+    fs.writeFileSync(REFRESH_TOKENS_FILE, JSON.stringify(tokens), { encoding: 'utf-8', mode: 0o600 });
   } catch {
     // Safe fallback
   }
 }
 
-const refreshTokens: Record<string, RefreshTokenRecord> = loadRefreshTokens();
-const revokedTokenHashes: Record<string, number> = loadRevokedTokens();
+function loadRevokedTokensLocal(): Record<string, number> {
+  try {
+    if (fs.existsSync(REVOKED_TOKENS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(REVOKED_TOKENS_FILE, 'utf-8')) as Record<string, number>;
+      const now = Date.now();
+      const active: Record<string, number> = {};
+      for (const [k, exp] of Object.entries(parsed || {})) {
+        if (typeof exp === 'number' && exp > now) active[k] = exp;
+      }
+      return active;
+    }
+  } catch {
+    // Ignore
+  }
+  return {};
+}
 
-function issueRefreshToken(phone_e164: string, role: PortalRole): { refresh_token: string; refresh_expires_at: number } {
+function saveRevokedTokensLocal(revoked: Record<string, number>): void {
+  try {
+    fs.writeFileSync(REVOKED_TOKENS_FILE, JSON.stringify(revoked), { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    // Safe fallback
+  }
+}
+
+const refreshTokensLocal: Record<string, RefreshTokenRecord> = loadRefreshTokensLocal();
+const revokedTokenHashesLocal: Record<string, number> = loadRevokedTokensLocal();
+
+async function issueRefreshToken(
+  phone_e164: string,
+  role: PortalRole
+): Promise<{ refresh_token: string; refresh_expires_at: number }> {
   const normPhone = normalizePhone(phone_e164);
   const expiresAt = Date.now() + REFRESH_TTL_MS;
   const payloadObj = {
@@ -358,13 +415,16 @@ function issueRefreshToken(phone_e164: string, role: PortalRole): { refresh_toke
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`rt:${payloadB64}`).digest('base64url');
   const signedToken = `v2.${payloadB64}.${sig}`;
   const hash = hashRefreshToken(signedToken);
-  refreshTokens[hash] = {
+  refreshTokensLocal[hash] = {
     phone_e164: normPhone,
     role,
     expires_at: expiresAt,
     created_at: new Date().toISOString(),
   };
-  saveRefreshTokens(refreshTokens);
+  saveRefreshTokensLocal(refreshTokensLocal);
+  if (neonDb.isConnected()) {
+    await neonDb.storeRefreshToken(hash, normPhone, role, expiresAt).catch(() => {});
+  }
   return { refresh_token: signedToken, refresh_expires_at: expiresAt };
 }
 
@@ -400,17 +460,37 @@ function verifySignedRefreshToken(
   }
 }
 
-function consumeAndRotateRefreshToken(
+async function consumeAndRotateRefreshToken(
   rawToken: string
-): { phone_e164: string; role: PortalRole; refresh_token: string; refresh_expires_at: number } | null {
+): Promise<{ phone_e164: string; role: PortalRole; refresh_token: string; refresh_expires_at: number } | null> {
   if (!rawToken || rawToken.length < 24) return null;
   const oldHash = hashRefreshToken(rawToken);
-  if (revokedTokenHashes[oldHash]) return null;
+  if (revokedTokenHashesLocal[oldHash]) return null;
+  if (neonDb.isConnected() && (await neonDb.isTokenRevoked(oldHash).catch(() => false))) {
+    return null;
+  }
 
-  const record = refreshTokens[oldHash];
+  let record: RefreshTokenRecord | null = null;
+  if (neonDb.isConnected()) {
+    const row = await neonDb.getRefreshToken(oldHash).catch(() => null);
+    if (row) {
+      record = {
+        phone_e164: row.phone_e164,
+        role: row.role,
+        expires_at: row.expires_at,
+        created_at: row.created_at,
+      };
+    }
+  }
+  if (!record) record = refreshTokensLocal[oldHash] ?? null;
+
   if (record && Date.now() <= record.expires_at) {
-    delete refreshTokens[oldHash];
-    const next = issueRefreshToken(record.phone_e164, record.role);
+    delete refreshTokensLocal[oldHash];
+    saveRefreshTokensLocal(refreshTokensLocal);
+    if (neonDb.isConnected()) {
+      await neonDb.deleteRefreshToken(oldHash).catch(() => {});
+    }
+    const next = await issueRefreshToken(record.phone_e164, record.role);
     return {
       phone_e164: record.phone_e164,
       role: record.role,
@@ -419,10 +499,9 @@ function consumeAndRotateRefreshToken(
     };
   }
 
-  // Fallback for stateless v2 HMAC tokens across container restarts
   const verified = verifySignedRefreshToken(rawToken);
   if (verified) {
-    const next = issueRefreshToken(verified.phone_e164, verified.role);
+    const next = await issueRefreshToken(verified.phone_e164, verified.role);
     return {
       phone_e164: verified.phone_e164,
       role: verified.role,
@@ -430,23 +509,39 @@ function consumeAndRotateRefreshToken(
       refresh_expires_at: next.refresh_expires_at,
     };
   }
-
-  if (record) {
-    delete refreshTokens[oldHash];
-    saveRefreshTokens(refreshTokens);
-  }
   return null;
 }
 
-function revokeRefreshToken(rawToken: string): void {
+async function revokeRefreshToken(rawToken: string): Promise<void> {
   if (!rawToken) return;
   const hash = hashRefreshToken(rawToken);
-  revokedTokenHashes[hash] = Date.now() + REFRESH_TTL_MS;
-  saveRevokedTokens(revokedTokenHashes);
-  if (refreshTokens[hash]) {
-    delete refreshTokens[hash];
-    saveRefreshTokens(refreshTokens);
+  const exp = Date.now() + REFRESH_TTL_MS;
+  revokedTokenHashesLocal[hash] = exp;
+  saveRevokedTokensLocal(revokedTokenHashesLocal);
+  delete refreshTokensLocal[hash];
+  saveRefreshTokensLocal(refreshTokensLocal);
+  if (neonDb.isConnected()) {
+    await neonDb.revokeToken(hash, exp).catch(() => {});
   }
+}
+
+function getActiveStaffEntry(session: { phone_e164: string; role: PortalRole } | null): StaffAllowlistEntry | null {
+  if (!session) return null;
+  return (
+    db.staff_allowlist.find(
+      (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(session.phone_e164)
+    ) ?? null
+  );
+}
+
+function canManageShop(req: Request, shopId: string): boolean {
+  const session = extractVerifiedSession(req);
+  if (!session) return false;
+  if (session.role === 'admin') return true;
+  if (session.role !== 'shop') return false;
+  const staff = getActiveStaffEntry(session);
+  if (!staff) return false;
+  return staff.shop_id === shopId || !staff.shop_id;
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
@@ -458,7 +553,9 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-const TERMINAL_ORDER_STATUSES: OrderStatus[] = ['delivered', 'cancelled', 'rejected', 'auto_rejected'];
+// ---------------------------------------------------------------------------
+// Payment proof file cleanup
+// ---------------------------------------------------------------------------
 
 function deleteProofFileIfLocal(url?: string): void {
   const val = (url || '').trim();
@@ -468,22 +565,14 @@ function deleteProofFileIfLocal(url?: string): void {
   const target = path.resolve(proofsDir, match[1]);
   if (!target.startsWith(proofsDir + path.sep)) return;
   try {
-    if (fs.existsSync(target)) {
-      fs.unlinkSync(target);
-    }
+    if (fs.existsSync(target)) fs.unlinkSync(target);
   } catch {
-    // Safe ignore if already removed
+    // Ignore
   }
 }
 
-/**
- * Removes customer UPI payment screenshot from order record & deletes local proof image
- * once an order completes (delivered, cancelled, rejected, auto_rejected) so the DB stays data-only.
- */
 function cleanupOrderPaymentProof(order: Order): boolean {
-  if (!order.payment_screenshot_url && !order.payment_screenshot_at) {
-    return false;
-  }
+  if (!order.payment_screenshot_url && !order.payment_screenshot_at) return false;
   deleteProofFileIfLocal(order.payment_screenshot_url);
   delete order.payment_screenshot_url;
   delete order.payment_screenshot_at;
@@ -501,27 +590,24 @@ function sweepOrphanedProofFiles(orders: Order[]): void {
     );
     for (const file of fs.readdirSync(proofsDir)) {
       const publicUrl = `/uploads/proofs/${file}`;
-      if (!activeFiles.has(publicUrl)) {
-        deleteProofFileIfLocal(publicUrl);
-      }
+      if (!activeFiles.has(publicUrl)) deleteProofFileIfLocal(publicUrl);
     }
   } catch {
-    // Ignore cleanup sweep errors
+    // Ignore
   }
 }
 
-let db: AppStatePayload = loadDatabase();
+// ---------------------------------------------------------------------------
+// In-memory working mirror synchronized with Neon PostgreSQL
+// ---------------------------------------------------------------------------
 
-function loadDatabase(): AppStatePayload {
+function loadLocalDatabase(): AppStatePayload {
   try {
     if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as AppStatePayload;
+      const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')) as AppStatePayload;
       if (parsed && Array.isArray(parsed.shops) && Array.isArray(parsed.products)) {
-        // Strip legacy seeded demo orders/ledger so only real placed orders exist
         parsed.orders = (parsed.orders || []).filter((o) => !o.id.startsWith('ord-seed-'));
         parsed.ledger = (parsed.ledger || []).filter((l) => !l.id.startsWith('led-seed-'));
-        // Complex distance charges removed + normalize config.layout defaults
         parsed.config = {
           ...DEFAULT_CONFIG,
           ...(parsed.config || {}),
@@ -529,116 +615,77 @@ function loadDatabase(): AppStatePayload {
           surcharge_far_inr: 0,
           coupons: Array.isArray(parsed.config?.coupons) ? parsed.config.coupons : [...DEFAULT_COUPONS],
           blocked_phones: Array.isArray(parsed.config?.blocked_phones) ? parsed.config.blocked_phones : [],
+          categories: normalizeCategories(parsed.config?.categories || DEFAULT_CATEGORIES),
           layout: normalizeLayoutConfig(parsed.config?.layout),
         };
-        parsed.milk_subscriptions = Array.isArray(parsed.milk_subscriptions)
-          ? parsed.milk_subscriptions
-          : [];
-        // Ensure Teja (+919030197951) is always the active admin owner (replace legacy placeholder admin)
-        const allowlist = Array.isArray(parsed.staff_allowlist) ? parsed.staff_allowlist : [];
-        parsed.staff_allowlist = allowlist.filter((e) => normalizePhone(e.phone_e164) !== '+919848099999');
-        const tejaIdx = parsed.staff_allowlist.findIndex((e) => normalizePhone(e.phone_e164) === '+919030197951');
-        const tejaEntry: StaffAllowlistEntry = {
-          phone_e164: '+919030197951',
-          role: 'admin',
-          shop_id: null,
-          rider_id: null,
-          label: 'Teja (Admin Owner)',
-          approved_by: '+919030197951',
-          is_active: true,
-          login_code: '9963',
-        };
-        if (tejaIdx >= 0) {
-          parsed.staff_allowlist[tejaIdx] = { ...parsed.staff_allowlist[tejaIdx], ...tejaEntry };
-        } else {
-          parsed.staff_allowlist.unshift(tejaEntry);
-        }
-        // Backfill default short login_code for seeded shop/rider entries if absent
-        const defaultCodes: Record<string, string> = {
-          '+919848022334': 'shop1',
-          '+919848022336': 'shop2',
-          '+919848033445': 'rider1',
-          '+919848033446': 'rider2',
-        };
-        parsed.staff_allowlist = parsed.staff_allowlist.map((entry) => {
-          const norm = normalizePhone(entry.phone_e164);
-          if (!entry.login_code && defaultCodes[norm]) {
-            return { ...entry, login_code: defaultCodes[norm] };
-          }
-          return entry;
-        });
-        // Ensure every shop sits strictly INSIDE its Complex 1-3 real Kollur 2BHK boundary
-        const seedShops = createSeedState().shops;
-        parsed.shops = parsed.shops.map((shop, idx) => {
-          const seeded = seedShops.find((s) => s.id === shop.id);
-          const candidateCoords = seeded
-            ? { lat: seeded.lat, lng: seeded.lng }
-            : { lat: shop.lat, lng: shop.lng };
-          const inside = ensurePointInsideComplex(shop.complex_id, candidateCoords, idx);
-          return {
-            ...shop,
-            lat: inside.lat,
-            lng: inside.lng,
-            upi_id: isValidUpiId(shop.upi_id) ? shop.upi_id : seeded?.upi_id || `${shop.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}@okicici`,
-            upi_name: shop.upi_name || shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
-            name_i18n: {
-              en: shop.name_i18n.en.replace(/Kolluru/gi, 'Kollur'),
-              te: shop.name_i18n.te.replace(/కొల్లూరు/g, 'కొల్లూర్'),
-              hi: shop.name_i18n.hi.replace(/कोल्लूरू/g, 'कोल्लूर'),
-              ur: shop.name_i18n.ur.replace(/کولورو/g, 'کولور'),
-            },
-          };
-        });
-        parsed.orders = parsed.orders.map((order) => {
-          const nextOrder: Order = {
-            ...order,
-            door_pay_mode: normalizeDoorPayMode(order.door_pay_mode),
-          };
-          if (TERMINAL_ORDER_STATUSES.includes(nextOrder.status)) {
-            cleanupOrderPaymentProof(nextOrder);
-          }
-          return nextOrder;
-        });
-        sweepOrphanedProofFiles(parsed.orders);
+        parsed.milk_subscriptions = Array.isArray(parsed.milk_subscriptions) ? parsed.milk_subscriptions : [];
         return parsed;
       }
     }
   } catch {
-    // Fall back to fresh seed
+    // Fall back to seed
   }
   const seed = createSeedState();
-  saveDatabase(seed);
+  saveDatabaseLocal(seed);
   return seed;
 }
 
-function saveDatabase(state: AppStatePayload): void {
+function saveDatabaseLocal(state: AppStatePayload): void {
+  invalidateStateCache();
   try {
     fs.writeFileSync(DB_FILE, JSON.stringify(state), 'utf-8');
   } catch {
-    // Safe fallback if read-only fs
+    // Safe fallback
   }
 }
 
-function nextOrderCode(): string {
-  const num = 1042 + db.orders.length;
-  return `KK-${num}`;
+let db: AppStatePayload = loadLocalDatabase();
+
+function sanitizeProductThumbUrl(raw?: string): string | null {
+  const val = (raw || '').trim();
+  if (!val) return null;
+  if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
+  if (/^\/uploads\/(products|proofs)\/[a-zA-Z0-9._-]+$/.test(val) && val.length <= 256) return val;
+  if (/^https:\/\//i.test(val) && val.length <= 512) return val;
+  if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 3_000_000) {
+    return val;
+  }
+  return null;
 }
 
-function normalizePhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.startsWith('91') && digits.length === 12) return `+${digits}`;
-  return phone.trim();
+function normalizeAdminAllowlistMirror(): void {
+  const allowlist = Array.isArray(db.staff_allowlist) ? db.staff_allowlist : [];
+  db.staff_allowlist = allowlist.filter((e) => normalizePhone(e.phone_e164) !== '+919848099999');
+  const tejaIdx = db.staff_allowlist.findIndex((e) => normalizePhone(e.phone_e164) === '+919030197951');
+  const tejaEntry: StaffAllowlistEntry = {
+    phone_e164: '+919030197951',
+    role: 'admin',
+    shop_id: null,
+    rider_id: null,
+    label: 'Teja (Admin Owner)',
+    approved_by: '+919030197951',
+    is_active: true,
+    login_code: db.staff_allowlist[tejaIdx]?.login_code || '9963',
+  };
+  if (tejaIdx >= 0) db.staff_allowlist[tejaIdx] = { ...db.staff_allowlist[tejaIdx], ...tejaEntry };
+  else db.staff_allowlist.unshift(tejaEntry);
 }
 
-function resolveLoginIdentifier(rawInput: string): {
+async function resolveLoginIdentifier(rawInput: string): Promise<{
   phone: string;
   allow: StaffAllowlistEntry | null;
   usedCode: boolean;
-} {
+}> {
   const trimmed = rawInput.trim();
   const lowered = trimmed.toLowerCase();
   if (lowered) {
+    // Check hashed codes in Neon DB first
+    if (neonDb.isConnected()) {
+      const matchedDb = await neonDb.verifyStaffLoginCode(lowered).catch(() => null);
+      if (matchedDb) {
+        return { phone: normalizePhone(matchedDb.phone_e164), allow: matchedDb, usedCode: true };
+      }
+    }
     const byCode = db.staff_allowlist.find(
       (entry) =>
         entry.is_active &&
@@ -658,9 +705,8 @@ function resolveLoginIdentifier(rawInput: string): {
     }
   }
   const phone = normalizePhone(trimmed);
-  const byPhone = db.staff_allowlist.find(
-    (entry) => entry.is_active && normalizePhone(entry.phone_e164) === phone
-  ) ?? null;
+  const byPhone =
+    db.staff_allowlist.find((entry) => entry.is_active && normalizePhone(entry.phone_e164) === phone) ?? null;
   return { phone, allow: byPhone, usedCode: false };
 }
 
@@ -677,13 +723,26 @@ function pickAvailableRider(shopComplex: ComplexId): string | null {
   return localMatch ? localMatch.id : pool[0]?.id ?? null;
 }
 
-/**
- * Server-side 3-minute SLA auto-reject sweep.
- * Transitions any order stuck in `placed` beyond accept_deadline_at to `auto_rejected`.
- */
+async function generateOrderCode(): Promise<string> {
+  if (neonDb.isConnected()) {
+    try {
+      return await neonDb.nextOrderCode();
+    } catch {
+      // Fallback below
+    }
+  }
+  const maxNum = db.orders.reduce((max, o) => {
+    const m = o.order_code.match(/(\d+)$/);
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 1041);
+  return `KK-${maxNum + 1}`;
+}
+
 function runAutoRejectSweep(): boolean {
   const now = Date.now();
   let changed = false;
+  const updatedOrders: Order[] = [];
+  const updatedShops: Shop[] = [];
   for (const order of db.orders) {
     if (order.status === 'placed') {
       const deadlineMs = new Date(order.accept_deadline_at).getTime();
@@ -697,67 +756,53 @@ function runAutoRejectSweep(): boolean {
           note: 'Auto-rejected after 3-minute SLA expired without shop response.',
           created_at: new Date(now).toISOString(),
         });
+        updatedOrders.push(order);
         const shop = db.shops.find((s) => s.id === order.shop_id);
         if (shop) {
           shop.sla_miss_count += 1;
+          updatedShops.push(shop);
         }
         changed = true;
       }
     }
   }
   if (changed) {
-    saveDatabase(db);
+    saveDatabaseLocal(db);
+    if (neonDb.isConnected()) {
+      for (const ord of updatedOrders) {
+        void neonDb.syncOrderSnapshot(ord).catch(() => {});
+      }
+      for (const sh of updatedShops) {
+        void neonDb.upsertShop(sh).catch(() => {});
+      }
+    }
   }
   return changed;
 }
 
-setInterval(() => {
-  runAutoRejectSweep();
-}, 5000);
-
-function sanitizeProductThumbUrl(raw?: string): string | null {
-  const val = (raw || '').trim();
-  if (!val) return null;
-  if (val.startsWith('/src/') || val.startsWith('/assets/')) return val;
-  if (/^\/uploads\/(products|proofs)\/[a-zA-Z0-9._-]+$/.test(val) && val.length <= 256) return val;
-  if (/^https:\/\//i.test(val) && val.length <= 512) return val;
-  // Allow clean WebP/JPEG/PNG data URLs for product photos & payment screenshots; strictly disallow SVG/HTML scripts
-  if (/^data:image\/(webp|jpeg|jpg|png);base64,[a-zA-Z0-9+/=]+$/.test(val) && val.length <= 3_000_000) {
-    return val;
-  }
-  return null;
-}
+// ---------------------------------------------------------------------------
+// WhatsApp OTP Gateway Helpers
+// ---------------------------------------------------------------------------
 
 function normalizeGatewayBaseUrl(rawUrl: string): string {
-  return rawUrl
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\/api$/i, '');
+  return rawUrl.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
 }
 
 async function dispatchWahaCoreMessage(waPhoneDigits: string, message: string): Promise<boolean> {
-  const rawBaseUrl = process.env.WAHA_BASE_URL || '';
-  const baseUrl = normalizeGatewayBaseUrl(rawBaseUrl);
+  const baseUrl = normalizeGatewayBaseUrl(process.env.WAHA_BASE_URL || '');
   if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
-
   const session = (process.env.WAHA_SESSION || 'default').trim() || 'default';
   const apiKey = (process.env.WAHA_API_KEY || '').trim();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    // Matches devlikeapro/waha Core REST API: POST /api/sendText
-    const endpoint = `${baseUrl}/api/sendText`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers['X-Api-Key'] = apiKey;
-    const resp = await fetch(endpoint, {
+    const resp = await fetch(`${baseUrl}/api/sendText`, {
       method: 'POST',
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        session,
-        chatId: `${waPhoneDigits}@c.us`,
-        text: message,
-      }),
+      body: JSON.stringify({ session, chatId: `${waPhoneDigits}@c.us`, text: message }),
     });
     return resp.ok;
   } catch {
@@ -768,27 +813,20 @@ async function dispatchWahaCoreMessage(waPhoneDigits: string, message: string): 
 }
 
 async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Promise<boolean> {
-  const rawBaseUrl = process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL || '';
-  const baseUrl = normalizeGatewayBaseUrl(rawBaseUrl);
+  const baseUrl = normalizeGatewayBaseUrl(process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL || '');
   if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return false;
-
   const sessionId = (process.env.OPENWA_SESSION_ID || 'default').trim() || 'default';
   const apiKey = (process.env.OPENWA_API_KEY || '').trim();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    // Matches rmyndharis/OpenWA REST API: POST /api/sessions/{sessionId}/messages
-    const endpoint = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers['X-API-Key'] = apiKey;
-    const resp = await fetch(endpoint, {
+    const resp = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        chatId: `${waPhoneDigits}@c.us`,
-        text: message,
-      }),
+      body: JSON.stringify({ chatId: `${waPhoneDigits}@c.us`, text: message }),
     });
     return resp.ok;
   } catch {
@@ -797,6 +835,10 @@ async function dispatchOpenWaMessage(waPhoneDigits: string, message: string): Pr
     clearTimeout(timer);
   }
 }
+
+// ---------------------------------------------------------------------------
+// CORS helper (supports Capacitor APKs, Cloud Run previews, and ALLOWED_ORIGINS)
+// ---------------------------------------------------------------------------
 
 function resolveAllowedOrigin(originHeader?: string): string | null {
   if (!originHeader) return null;
@@ -809,67 +851,97 @@ function resolveAllowedOrigin(originHeader?: string): string | null {
     'http://127.0.0.1:3000',
   ]);
   const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  const extraOrigin = (process.env.ALLOWED_ORIGIN || '').trim().replace(/\/+$/, '');
   if (appUrl) fixedAllowed.add(appUrl);
-  if (extraOrigin) fixedAllowed.add(extraOrigin);
+  const extraRaw = `${process.env.ALLOWED_ORIGIN || ''},${process.env.ALLOWED_ORIGINS || ''}`;
+  for (const part of extraRaw.split(',')) {
+    const cleaned = part.trim().replace(/\/+$/, '');
+    if (cleaned) fixedAllowed.add(cleaned);
+  }
   if (fixedAllowed.has(origin)) return origin;
   if (/^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin)) return origin;
   return null;
 }
 
-async function startServer() {
-  const app = express();
-  app.use(express.json({ limit: '4mb' }));
+// ---------------------------------------------------------------------------
+// Server Bootstrap
+// ---------------------------------------------------------------------------
 
-  // Compress API JSON responses automatically via gzip to save bandwidth on mobile/APK
-  app.use('/api', (req, res, next) => {
-    const acceptEnc = String(req.headers['accept-encoding'] || '');
-    if (!/\bgzip\b/i.test(acceptEnc)) {
-      next();
-      return;
+async function startServer() {
+  // Connect to Neon PostgreSQL & hydrate mirror before accepting requests
+  const dbReady = await neonDb.init();
+  if (dbReady) {
+    try {
+      db = await neonDb.loadState({ includePartnerCodes: true });
+      normalizeAdminAllowlistMirror();
+      userProfiles = await neonDb.loadProfiles();
+      cachedAdminHash = await neonDb.getAdminSecretHash();
+      sweepOrphanedProofFiles(db.orders);
+    } catch (err) {
+      logJson('error', 'db_hydrate_failed', { error: String(err) });
     }
-    const origJson = res.json.bind(res);
-    res.json = ((body: unknown) => {
-      const jsonStr = JSON.stringify(body);
-      if (Buffer.byteLength(jsonStr, 'utf-8') < 1024) {
-        return origJson(body);
+  } else {
+    normalizeAdminAllowlistMirror();
+    sweepOrphanedProofFiles(db.orders);
+  }
+
+  // Background SLA auto-reject sweep & periodic artifact cleanup
+  setInterval(() => {
+    runAutoRejectSweep();
+  }, 5000);
+  setInterval(() => {
+    authLimiter.prune();
+    mutationLimiter.prune();
+    if (neonDb.isConnected()) {
+      void neonDb.cleanupExpiredArtifacts().catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // HTTP gzip/brotli compression
+  app.use(compression());
+  app.use(
+    express.json({
+      limit: '4mb',
+      verify: (req: Request & { rawBody?: string }, _res, buf) => {
+        if (buf && buf.length > 0) req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
+
+  // Request ID tracing, structured JSON logs, latency tracking & security headers
+  app.use((req, res, next) => {
+    const reqId = String(req.headers['x-request-id'] || crypto.randomUUID().slice(0, 12));
+    res.setHeader('X-Request-Id', reqId);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const started = Date.now();
+    res.on('finish', () => {
+      const durationMs = Date.now() - started;
+      if (req.path.startsWith('/api/')) {
+        latencyTracker.record(durationMs);
+        logJson('info', 'http_request', {
+          req_id: reqId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          duration_ms: durationMs,
+        });
       }
-      const gz = zlib.gzipSync(jsonStr, { level: 6 });
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Length', String(gz.length));
-      return res.send(gz);
-    }) as Response['json'];
+    });
     next();
   });
 
-  // Simple in-memory rate limit on auth code/OTP routes to block brute force
-  const authAttemptLog = new Map<string, { count: number; resetAt: number }>();
-  const checkAuthRateLimit = (req: Request, res: Response): boolean => {
-    const ip = req.ip || req.socket.remoteAddress || 'local';
-    const now = Date.now();
-    const cur = authAttemptLog.get(ip);
-    if (!cur || now > cur.resetAt) {
-      authAttemptLog.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
-      return true;
-    }
-    if (cur.count >= 30) {
-      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
-      return false;
-    }
-    cur.count += 1;
-    return true;
-  };
-
-  // Origin-checked CORS for Capacitor Android/iOS apps and hosted Cloud Run previews
+  // Origin-checked CORS for Capacitor APKs and hosted web previews
   app.use((req, res, next) => {
     const allowedOrigin = resolveAllowedOrigin(req.headers.origin);
     if (allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Webhook-Secret');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Webhook-Secret, X-Request-Id');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -878,7 +950,22 @@ async function startServer() {
     next();
   });
 
-  // Serve compressed user/shop uploads safely from confined directory
+  // Rate limit mutating API endpoints against accidental loops or abuse
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const result = mutationLimiter.allow(getClientKey(req));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      res.status(429).json({ error: 'Too many requests. Please slow down and try again shortly.' });
+      return;
+    }
+    next();
+  });
+
+  // Confined static uploads
   fs.mkdirSync(path.join(UPLOADS_DIR, 'products'), { recursive: true });
   fs.mkdirSync(path.join(UPLOADS_DIR, 'proofs'), { recursive: true });
   app.use(
@@ -891,42 +978,81 @@ async function startServer() {
     express.static(UPLOADS_DIR)
   );
 
-  app.get('/api/health', (_req, res) => {
+  // Health & readiness probe (Docker / Kubernetes / uptime checks)
+  app.get('/api/health', async (_req, res) => {
+    const dbPing = neonDb.isConfigured() ? await neonDb.ping() : false;
+    const dbStatus = neonDb.getStatus();
     res.json({
       ok: true,
+      db: {
+        engine: neonDb.isConfigured() ? 'neon_postgres' : 'local_json',
+        configured: dbStatus.configured,
+        connected: dbPing || dbStatus.connected,
+        circuit_open: dbStatus.circuit_open,
+      },
+      latency: latencyTracker.stats(),
       server_time: new Date().toISOString(),
       waha_configured: Boolean(process.env.WAHA_BASE_URL),
       openwa_configured: Boolean(process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL),
+      sms_configured: isSmsConfigured(),
+      sms_provider: getSmsProviderName(),
     });
   });
 
-  app.get('/api/state', (req, res) => {
+  // Authoritative state endpoint with short TTL cache (always invalidated immediately on writes)
+  app.get('/api/state', async (req, res) => {
     runAutoRejectSweep();
-    db.server_time = new Date().toISOString();
+    res.setHeader('Cache-Control', 'no-store');
     const isAdmin = extractVerifiedSession(req)?.role === 'admin';
-    if (isAdmin) {
-      res.json(db);
+    const limitParam = req.query.limit ? Math.max(1, Math.min(500, Number(req.query.limit))) : null;
+    const offsetParam = req.query.offset ? Math.max(0, Number(req.query.offset)) : 0;
+
+    let cached = stateCache.get();
+    if (!cached) {
+      db.server_time = new Date().toISOString();
+      const adminState: AppStatePayload = { ...db, server_time: db.server_time };
+      const publicState: AppStatePayload = {
+        ...db,
+        server_time: db.server_time,
+        staff_allowlist: db.staff_allowlist.map(({ login_code: _hidden, ...rest }) => rest),
+      };
+      cached = { publicState, adminState };
+      stateCache.set(cached);
+    }
+
+    const basePayload = isAdmin ? cached.adminState : cached.publicState;
+    if (limitParam !== null && Number.isFinite(limitParam)) {
+      res.json({
+        ...basePayload,
+        orders: basePayload.orders.slice(offsetParam, offsetParam + limitParam),
+        products: basePayload.products.slice(offsetParam, offsetParam + Math.max(limitParam, 100)),
+      });
       return;
     }
-    res.json({
-      ...db,
-      staff_allowlist: db.staff_allowlist.map(({ login_code: _hidden, ...rest }) => rest),
-    });
+    res.json(basePayload);
   });
 
-  // Dispatched OTP cache for strict verification (expires after 10 minutes)
-  const pendingOtps: Record<string, { code: string; expires_at: number; created_at: string }> = {};
+  // Dispatched OTP cache fallback (primary stored scrypt-hashed in Neon Postgres)
+  const pendingOtpsLocal: Record<string, { code_hash: string; expires_at: number }> = {};
 
-  // Dispatches 4-digit verification code via WAHA/OpenWA or WhatsApp URL,
-  // routes 9963 directly to Admin PIN, and logs in shopkeepers/riders directly via their assigned partner code
+  const checkAuthRateLimit = (req: Request, res: Response): boolean => {
+    const result = authLimiter.allow(getClientKey(req));
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
+      return false;
+    }
+    return true;
+  };
+
+  // WhatsApp OTP send / Admin shortcut / Partner code direct login
   app.post('/api/auth/otp/send', async (req, res) => {
     if (!checkAuthRateLimit(req, res)) return;
     const raw = String(req.body?.phone ?? '');
-    const resolved = resolveLoginIdentifier(raw);
+    const resolved = await resolveLoginIdentifier(raw);
     const phone = resolved.phone;
     const cleanDigits = phone.replace(/\D/g, '');
 
-    // Admin shortcut strictly requires the private shortcut code (9963), never a mobile number
     if (resolved.usedCode && resolved.allow && resolved.allow.role === 'admin') {
       res.json({
         success: true,
@@ -941,12 +1067,11 @@ async function startServer() {
       return;
     }
 
-    // Shopkeeper or Delivery Rider signing in with their Admin-assigned login code
     if (resolved.usedCode && resolved.allow && (resolved.allow.role === 'shop' || resolved.allow.role === 'delivery')) {
       const role = resolved.allow.role;
       const token = signSessionToken(phone, role);
-      const refresh = issueRefreshToken(phone, role);
-      const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: resolved.allow.label });
+      const refresh = await issueRefreshToken(phone, role);
+      const savedProfile = userProfiles[phone] ?? (await upsertUserProfile(phone, { full_name: resolved.allow.label }));
       res.json({
         success: true,
         is_staff_code_login: true,
@@ -966,81 +1091,110 @@ async function startServer() {
     }
 
     if (cleanDigits.length < 10) {
-      res.status(400).json({ error: 'Please enter a valid 10-digit WhatsApp number.' });
+      res.status(400).json({ error: 'Please enter a valid 10-digit WhatsApp number or partner code.' });
       return;
     }
 
     const code = String(Math.floor(1000 + Math.random() * 9000));
-    pendingOtps[phone] = {
-      code,
-      expires_at: Date.now() + 10 * 60 * 1000,
-      created_at: new Date().toISOString(),
-    };
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    pendingOtpsLocal[phone] = { code_hash: hashSecretCode(code), expires_at: expiresAt };
+    if (neonDb.isConnected()) {
+      await neonDb.storeOtp(phone, code, expiresAt).catch(() => {});
+    }
 
     const waPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+    const smsText = `${code} is your Kollur Kart verification code. Valid for 10 minutes.`;
     const waMsg = `*${code}* is your Kollur Kart login code.`;
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(waPhone)}&text=${encodeURIComponent(waMsg)}`;
 
-    const wahaSent = await dispatchWahaCoreMessage(waPhone, waMsg);
-    const openwaSent = wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
-    const gatewaySent = wahaSent || openwaSent;
+    const smsResult = isSmsConfigured() ? await dispatchSmsOtp(phone, code, smsText) : { sent: false, provider: null };
+    const wahaSent = smsResult.sent ? false : await dispatchWahaCoreMessage(waPhone, waMsg);
+    const openwaSent = smsResult.sent || wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
+    const gatewaySent = smsResult.sent || wahaSent || openwaSent;
 
-    const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
+    const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_GATEWAY_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
     if (!gatewaySent && n8nWebhook) {
       fetch(n8nWebhook, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: waPhone,
-          otp: code,
-          message: waMsg,
-          timestamp: new Date().toISOString(),
-        }),
-      }).catch(() => {
-        // Non-blocking webhook dispatch
-      });
+        body: JSON.stringify({ phone: waPhone, otp: code, message: waMsg, timestamp: new Date().toISOString() }),
+      }).catch(() => {});
     }
 
     res.json({
       success: true,
       phone_e164: phone,
+      sms_sent: smsResult.sent,
+      sms_provider: smsResult.provider,
       openwa_sent: gatewaySent,
       waha_sent: wahaSent,
-      gateway_provider: wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
+      gateway_provider: smsResult.sent ? smsResult.provider : wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
       resolved_role: 'customer',
-      message: wahaSent
-        ? `Verification code sent via WAHA to WhatsApp (+${waPhone}).`
-        : openwaSent
-          ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
-          : `Verification code ready for WhatsApp (+${waPhone}). Enter 4-digit code to sign in.`,
+      message: smsResult.sent
+        ? `Verification code sent via SMS (${smsResult.provider}) to +${waPhone}.`
+        : wahaSent
+          ? `Verification code sent via WAHA to WhatsApp (+${waPhone}).`
+          : openwaSent
+            ? `Verification code sent via OpenWA to WhatsApp (+${waPhone}).`
+            : `Verification code ready for +${waPhone}. Enter 4-digit code to sign in.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
     });
   });
 
-  // Direct Admin Login via shortcut (9963) + private Admin Security Code (still cryptographically verified!)
-  app.post('/api/auth/admin/direct', (req, res) => {
+  // Neon Auth blocking `send.otp` webhook handler -> forwards OTP to configured SMS gateway
+  app.post('/api/webhooks/neon-auth', async (req, res) => {
+    const secret = (process.env.NEON_AUTH_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      res.status(503).json({ error: 'NEON_AUTH_WEBHOOK_SECRET is not configured on the server.' });
+      return;
+    }
+    const rawBody = (req as Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body || {});
+    const ok = verifyNeonWebhookSignature({
+      rawBody,
+      secret,
+      signatureHeader: String(req.headers['x-neon-signature'] || req.headers['x-webhook-signature'] || ''),
+      secretHeader: String(req.headers['x-webhook-secret'] || ''),
+    });
+    if (!ok) {
+      res.status(401).json({ error: 'Invalid Neon Auth webhook signature.' });
+      return;
+    }
+    const eventType = String(req.body?.type || '');
+    if (eventType !== 'send.otp') {
+      res.json({ ok: true, ignored: true, type: eventType });
+      return;
+    }
+    const phone = String(req.body?.data?.phone_number || req.body?.data?.phoneNumber || '').trim();
+    const code = String(req.body?.data?.code || '').trim();
+    if (!phone || !code) {
+      res.status(400).json({ error: 'Missing phone_number or code in send.otp event.' });
+      return;
+    }
+    const smsRes = await dispatchSmsOtp(phone, code);
+    if (!smsRes.sent) {
+      res.status(502).json({ error: smsRes.error || 'SMS provider is not configured on the server.' });
+      return;
+    }
+    res.json({ ok: true, sent: true, provider: smsRes.provider });
+  });
+
+  app.post('/api/auth/admin/direct', async (req, res) => {
     if (!checkAuthRateLimit(req, res)) return;
     const raw = String(req.body?.identifier ?? '');
     const adminCode = String(req.body?.admin_code ?? '').trim();
-    const resolved = resolveLoginIdentifier(raw);
+    const resolved = await resolveLoginIdentifier(raw);
 
     if (!resolved.usedCode || !resolved.allow || resolved.allow.role !== 'admin') {
       res.status(403).json({ error: 'Admin identifier not recognized.' });
       return;
     }
     if (!isAdminCodeConfigured()) {
-      res.json({
-        status: 'admin_setup_required',
-        phone_e164: resolved.phone,
-      });
+      res.json({ status: 'admin_setup_required', phone_e164: resolved.phone });
       return;
     }
     if (!adminCode) {
-      res.json({
-        status: 'admin_code_required',
-        phone_e164: resolved.phone,
-      });
+      res.json({ status: 'admin_code_required', phone_e164: resolved.phone });
       return;
     }
     if (!verifyAdminCode(adminCode)) {
@@ -1048,7 +1202,7 @@ async function startServer() {
       return;
     }
     const token = signSessionToken(resolved.phone, 'admin');
-    const refresh = issueRefreshToken(resolved.phone, 'admin');
+    const refresh = await issueRefreshToken(resolved.phone, 'admin');
     res.json({
       status: 'authenticated',
       phone_e164: resolved.phone,
@@ -1064,42 +1218,45 @@ async function startServer() {
     });
   });
 
-  // Strict Phone + OTP authentication (verifies OTP before authenticating)
-  app.post('/api/auth/otp', (req, res) => {
+  app.post('/api/auth/otp', async (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
     const phoneRaw = String(req.body?.phone ?? '');
     const otp = String(req.body?.otp ?? '').trim();
-    const adminCode = String(req.body?.admin_code ?? '').trim();
-    const resolved = resolveLoginIdentifier(phoneRaw);
+    const resolved = await resolveLoginIdentifier(phoneRaw);
     const phone = resolved.phone;
 
     if (phone.length < 10) {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
       return;
     }
-
-    if (!otp || otp.length !== 4) {
+    if (!/^\d{4}$/.test(otp)) {
       res.status(400).json({ error: 'Please enter the 4-digit verification code sent to your WhatsApp.' });
       return;
     }
 
-    // STRICT OTP AUTHENTICATION: Must match the dispatched WhatsApp OTP
-    const record = pendingOtps[phone];
-    const isMatchingDispatched = record && record.code === otp && Date.now() <= record.expires_at;
-
-    if (!isMatchingDispatched) {
+    let valid = false;
+    if (neonDb.isConnected()) {
+      valid = await neonDb.verifyAndConsumeOtp(phone, otp).catch(() => false);
+    }
+    if (!valid) {
+      const localRec = pendingOtpsLocal[phone];
+      if (localRec && Date.now() <= localRec.expires_at && verifySecretCode(otp, localRec.code_hash)) {
+        valid = true;
+        delete pendingOtpsLocal[phone];
+      }
+    }
+    if (!valid) {
       res.status(401).json({
         error: 'Incorrect verification code. Please check your WhatsApp and enter the 4-digit code.',
       });
       return;
     }
 
-    // Phone-number OTP logins strictly authenticate as 'customer' only.
-    // Admin, shopkeeper, and rider accounts must sign in using their assigned login code.
-    delete pendingOtps[phone];
+    delete pendingOtpsLocal[phone];
     const role: PortalRole = 'customer';
     const token = signSessionToken(phone, role);
-    const refresh = issueRefreshToken(phone, role);
-    const savedProfile = userProfiles[phone] ?? upsertUserProfile(phone, { full_name: 'Verified Resident' });
+    const refresh = await issueRefreshToken(phone, role);
+    const savedProfile = userProfiles[phone] ?? (await upsertUserProfile(phone, { full_name: 'Verified Resident' }));
     res.json({
       status: 'authenticated',
       phone_e164: phone,
@@ -1114,10 +1271,9 @@ async function startServer() {
     });
   });
 
-  // Rotate a 90-day refresh token silently so residents stay logged in for months
-  app.post('/api/auth/refresh', (req, res) => {
+  app.post('/api/auth/refresh', async (req, res) => {
     const rawRefresh = String(req.body?.refresh_token ?? '').trim();
-    const rotated = consumeAndRotateRefreshToken(rawRefresh);
+    const rotated = await consumeAndRotateRefreshToken(rawRefresh);
     if (!rotated) {
       res.status(401).json({ error: 'Session expired. Please sign in again via WhatsApp.' });
       return;
@@ -1132,7 +1288,7 @@ async function startServer() {
         ? 'customer'
         : rotated.role;
     if (rotated.role === 'admin' && effectiveRole !== 'admin') {
-      revokeRefreshToken(rotated.refresh_token);
+      await revokeRefreshToken(rotated.refresh_token);
       res.status(401).json({ error: 'Admin access revoked.' });
       return;
     }
@@ -1152,14 +1308,12 @@ async function startServer() {
     });
   });
 
-  // Revoke refresh token on explicit sign-out
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const rawRefresh = String(req.body?.refresh_token ?? '').trim();
-    if (rawRefresh) revokeRefreshToken(rawRefresh);
+    if (rawRefresh) await revokeRefreshToken(rawRefresh);
     res.json({ ok: true });
   });
 
-  // Restore saved signed-in session silently without prompting for OTP again
   app.get('/api/auth/me', (req, res) => {
     const verified = extractVerifiedSession(req);
     if (!verified) {
@@ -1187,15 +1341,14 @@ async function startServer() {
     });
   });
 
-  // Save authenticated resident address / language / name on the server
-  app.put('/api/profile', (req, res) => {
+  app.put('/api/profile', async (req, res) => {
     const verified = extractVerifiedSession(req);
     if (!verified) {
       res.status(401).json({ error: 'Sign in required to save profile.' });
       return;
     }
     const body = (req.body ?? {}) as Partial<SavedUserProfile>;
-    const updated = upsertUserProfile(verified.phone_e164, {
+    const updated = await upsertUserProfile(verified.phone_e164, {
       full_name: body.full_name,
       preferred_lang: body.preferred_lang,
       complex_id: body.complex_id,
@@ -1206,12 +1359,10 @@ async function startServer() {
     res.json({ profile: updated });
   });
 
-  // One-time first-run Admin security code claim (locks itself immediately once claimed or if ADMIN_OTP_CODE env var is set)
-  app.post('/api/auth/admin/setup', (req, res) => {
+  app.post('/api/auth/admin/setup', async (req, res) => {
     const rawPhone = String(req.body?.phone ?? '');
-    const resolved = resolveLoginIdentifier(rawPhone);
+    const resolved = await resolveLoginIdentifier(rawPhone);
     const phone = resolved.phone;
-    const otp = String(req.body?.otp ?? '').trim();
     const newCode = String(req.body?.new_code ?? '').trim();
     const confirmCode = String(req.body?.confirm_code ?? '').trim();
 
@@ -1233,10 +1384,9 @@ async function startServer() {
       return;
     }
 
-    delete pendingOtps[phone];
-    saveAdminSecretCode(newCode);
+    await saveAdminSecretCode(newCode);
     const token = signSessionToken(phone, 'admin');
-    const refresh = issueRefreshToken(phone, 'admin');
+    const refresh = await issueRefreshToken(phone, 'admin');
     res.status(201).json({
       status: 'authenticated',
       phone_e164: phone,
@@ -1252,8 +1402,10 @@ async function startServer() {
     });
   });
 
-  // Atomic checkout RPC semantics (place_order_atomic)
-  app.post('/api/orders/place', (req, res) => {
+  // -------------------------------------------------------------------------
+  // Atomic Order Placement (Neon Postgres Transaction + Idempotency Key)
+  // -------------------------------------------------------------------------
+  app.post('/api/orders/place', async (req, res) => {
     runAutoRejectSweep();
     const {
       idempotency_key,
@@ -1282,7 +1434,13 @@ async function startServer() {
       return;
     }
 
-    const normCustPhone = customer_phone ? normalizePhone(String(customer_phone)) : '';
+    const verifiedSession = extractVerifiedSession(req);
+    const normCustPhone = customer_phone
+      ? normalizePhone(String(customer_phone))
+      : verifiedSession
+        ? normalizePhone(verifiedSession.phone_e164)
+        : '';
+
     const blocked = (db.config.blocked_phones || []).map((p) => normalizePhone(p));
     if (normCustPhone && blocked.includes(normCustPhone)) {
       res.status(403).json({
@@ -1307,10 +1465,19 @@ async function startServer() {
       return;
     }
 
-    const existing = db.orders.find((o) => o.idempotency_key === idempotency_key);
-    if (existing) {
-      res.json({ order: existing, duplicate: true });
+    const existingLocal = db.orders.find((o) => o.idempotency_key === idempotency_key);
+    if (existingLocal) {
+      res.json({ order: existingLocal, duplicate: true });
       return;
+    }
+    if (neonDb.isConnected()) {
+      const existingDb = await neonDb.findOrderByIdempotency(idempotency_key).catch(() => null);
+      if (existingDb) {
+        if (!db.orders.some((o) => o.id === existingDb.id)) db.orders.unshift(existingDb);
+        invalidateStateCache();
+        res.json({ order: existingDb, duplicate: true });
+        return;
+      }
     }
 
     const shop = db.shops.find((s) => s.id === shop_id);
@@ -1396,18 +1563,20 @@ async function startServer() {
     const nowMs = Date.now();
     const deadlineIso = new Date(nowMs + db.config.sla_accept_seconds * 1000).toISOString();
     const paymentStatus: PaymentStatus | undefined = payMode === 'upi' ? 'pending' : undefined;
+    const orderCode = await generateOrderCode();
+
     const newOrder: Order = {
       id: orderId,
-      order_code: nextOrderCode(),
+      order_code: orderCode,
       idempotency_key,
-      customer_id: String(customer_id || 'cust-guest'),
+      customer_id: String(customer_id || normCustPhone || 'cust-guest'),
       customer_name: String(customer_name || 'Resident'),
       customer_phone: normCustPhone,
       complex_id: custComplex,
       block_tower: String(block_tower || ''),
       flat_no: String(flat_no || ''),
       shop_id: shop.id,
-      rider_id: shop.fulfillment_mode === 'shared_rider' ? pickAvailableRider(shop.complex_id) : 'rider-1',
+      rider_id: pickAvailableRider(shop.complex_id),
       status: 'placed',
       subtotal_inr: bill.subtotalInr,
       delivery_fee_inr: bill.deliveryFeeInr,
@@ -1440,9 +1609,17 @@ async function startServer() {
       ],
     };
 
+    if (neonDb.isConnected()) {
+      try {
+        await neonDb.insertOrderAtomic(newOrder);
+      } catch (err) {
+        logJson('error', 'order_insert_db_failed', { order_id: orderId, error: String(err) });
+      }
+    }
+
     db.orders.unshift(newOrder);
-    if (customer_phone) {
-      upsertUserProfile(String(customer_phone), {
+    if (normCustPhone) {
+      void upsertUserProfile(normCustPhone, {
         full_name: String(customer_name || 'Verified Resident'),
         complex_id: custComplex,
         block_tower: String(block_tower || ''),
@@ -1450,12 +1627,13 @@ async function startServer() {
         is_inside_kolluru_2bhk: is_inside_kolluru_2bhk !== false,
       });
     }
-    saveDatabase(db);
+    saveDatabaseLocal(db);
+    res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({ order: newOrder, duplicate: false });
   });
 
-  // Update order status (Shopkeeper / Rider transitions with handover PIN check)
-  app.post('/api/orders/:id/status', (req, res) => {
+  // Update order status (Shopkeeper / Rider / Customer cancel / Admin)
+  app.post('/api/orders/:id/status', async (req, res) => {
     runAutoRejectSweep();
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
@@ -1485,19 +1663,14 @@ async function startServer() {
       return;
     }
 
-    const terminalStatuses: OrderStatus[] = ['delivered', 'cancelled', 'rejected', 'auto_rejected'];
-    if (terminalStatuses.includes(order.status) && !isAdminBypass) {
+    if (TERMINAL_ORDER_STATUSES.includes(order.status) && !isAdminBypass) {
       res.status(409).json({ error: `Order is already ${order.status.replace(/_/g, ' ')}.` });
       return;
     }
 
-    // Strict server-side transition & ownership check
-    const staffEntry = verifiedSession
-      ? db.staff_allowlist.find(
-          (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
-        )
-      : null;
-    const isOwningShop = verifiedSession?.role === 'shop' && staffEntry?.shop_id === order.shop_id;
+    const staffEntry = getActiveStaffEntry(verifiedSession);
+    const isOwningShop =
+      verifiedSession?.role === 'shop' && (staffEntry?.shop_id === order.shop_id || !staffEntry?.shop_id);
     const isAssignedOrActiveRider = verifiedSession?.role === 'delivery';
     const isOwningCustomer =
       verifiedSession?.role === 'customer' &&
@@ -1525,7 +1698,7 @@ async function startServer() {
 
     if (nextStatus === 'delivered' && order.delivery_pin && !isAdminBypass) {
       if (!suppliedPin) {
-        res.status(400).json({ error: 'Enter the customer\'s 4-digit Delivery PIN to complete handover.' });
+        res.status(400).json({ error: "Enter the customer's 4-digit Delivery PIN to complete handover." });
         return;
       }
       if (suppliedPin !== order.delivery_pin) {
@@ -1540,9 +1713,7 @@ async function startServer() {
         : `Status updated to ${nextStatus}.`;
     const note = String(req.body?.note || defaultNote).slice(0, 200);
     order.status = nextStatus;
-    const cleanedProof = TERMINAL_ORDER_STATUSES.includes(nextStatus)
-      ? cleanupOrderPaymentProof(order)
-      : false;
+    const cleanedProof = TERMINAL_ORDER_STATUSES.includes(nextStatus) ? cleanupOrderPaymentProof(order) : false;
     order.events.push({
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       order_id: order.id,
@@ -1551,25 +1722,17 @@ async function startServer() {
       created_at: new Date().toISOString(),
     });
 
-    // Create cash_ledger_entries row when COD order is delivered
+    let createdLedger: CashLedgerEntry | null = null;
     if (nextStatus === 'delivered' && order.door_pay_mode === 'cash') {
       const existingLedger = db.ledger.find((l) => l.order_id === order.id);
       if (!existingLedger) {
         const shop = db.shops.find((s) => s.id === order.shop_id);
-        const activeQty = order.items
-          .filter((i) => i.status === 'active')
-          .reduce((a, b) => a + b.qty, 0);
-        const bill = calculateBill(
-          order.subtotal_inr,
-          activeQty,
-          order.complex_id,
-          shop?.complex_id ?? 1,
-          db.config
-        );
+        const activeQty = order.items.filter((i) => i.status === 'active').reduce((a, b) => a + b.qty, 0);
+        const bill = calculateBill(order.subtotal_inr, activeQty, order.complex_id, shop?.complex_id ?? 1, db.config);
         const commission = db.config.post_trial_commission_enabled
           ? Math.round((order.subtotal_inr * (shop?.commission_pct ?? db.config.default_commission_pct)) / 100)
           : 0;
-        db.ledger.unshift({
+        createdLedger = {
           id: `led-${Date.now()}`,
           order_id: order.id,
           order_code: order.order_code,
@@ -1581,19 +1744,28 @@ async function startServer() {
           settlement_status: 'pending',
           settled_at: null,
           created_at: new Date().toISOString(),
-        });
+        };
+        db.ledger.unshift(createdLedger);
       }
     }
 
-    saveDatabase(db);
+    if (neonDb.isConnected()) {
+      await neonDb.syncOrderSnapshot(order, createdLedger).catch((err) => {
+        logJson('error', 'order_sync_db_failed', { order_id: order.id, error: String(err) });
+      });
+    }
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Mark individual order item Out-of-Stock -> auto-drops and recalculates COD total
-  app.post('/api/orders/:id/item-oos', (req, res) => {
+  app.post('/api/orders/:id/item-oos', async (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!canManageShop(req, order.shop_id)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can mark items out of stock.' });
       return;
     }
     const itemId = String(req.body?.item_id || '');
@@ -1602,7 +1774,6 @@ async function startServer() {
       res.status(404).json({ error: 'Order item not found.' });
       return;
     }
-
     targetItem.status = 'auto_dropped_oos';
     const shop = db.shops.find((s) => s.id === order.shop_id);
     const updatedTotals = recalculateOrderTotalAfterOOS(
@@ -1614,7 +1785,7 @@ async function startServer() {
     order.subtotal_inr = updatedTotals.subtotal_inr;
     order.delivery_fee_inr = updatedTotals.delivery_fee_inr;
     order.surcharge_inr = updatedTotals.surcharge_inr;
-    order.total_inr = updatedTotals.total_inr;
+    order.total_inr = Math.max(0, updatedTotals.total_inr + (order.surge_fee_inr || 0) - (order.discount_inr || 0));
     if (order.door_pay_mode === 'cash' && order.booked_note_inr && order.booked_note_inr < order.total_inr) {
       order.booked_note_inr = order.total_inr;
     }
@@ -1625,25 +1796,29 @@ async function startServer() {
       note: `${targetItem.title_snapshot} marked out-of-stock; bill recalculated to ₹${order.total_inr}.`,
       created_at: new Date().toISOString(),
     });
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Rider "No change - ask for QR" toggle
-  app.post('/api/orders/:id/no-change-qr', (req, res) => {
+  app.post('/api/orders/:id/no-change-qr', async (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    const session = extractVerifiedSession(req);
+    if (!session || (session.role !== 'admin' && session.role !== 'delivery' && !canManageShop(req, order.shop_id))) {
+      res.status(403).json({ error: 'Only the delivery rider, shopkeeper, or admin can request QR change.' });
+      return;
+    }
     order.rider_no_change_qr_requested = Boolean(req.body?.requested);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Server-verified Payment Webhook (HMAC/shared secret via UPI_WEBHOOK_SECRET or PAYMENT_WEBHOOK_SECRET,
-  // or authenticated Admin / owning Shopkeeper session). Customers cannot self-mark orders paid.
-  app.post('/api/payments/upi-webhook', (req, res) => {
+  app.post('/api/payments/upi-webhook', async (req, res) => {
     const webhookSecret = (process.env.UPI_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
     const headerSecret = String(req.headers['x-webhook-secret'] || '').trim();
     const verifiedSession = extractVerifiedSession(req);
@@ -1664,7 +1839,6 @@ async function startServer() {
       return;
     }
 
-    // Structured payment gateway webhook support: { order_code, amount_inr, payment_ref, upi_app }
     if (typeof req.body?.order_code === 'string' && typeof req.body?.amount_inr === 'number') {
       const code = req.body.order_code.trim().toUpperCase();
       const paidAmount = Math.round(req.body.amount_inr);
@@ -1701,7 +1875,8 @@ async function startServer() {
         note: `Server-verified payment webhook confirmed (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
         created_at: paidAt,
       });
-      saveDatabase(db);
+      if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(targetOrder).catch(() => {});
+      saveDatabaseLocal(db);
       res.json({
         matched: true,
         order_id: targetOrder.id,
@@ -1729,9 +1904,7 @@ async function startServer() {
 
     let scopedShopId = typeof req.body?.shop_id === 'string' ? req.body.shop_id : null;
     if (verifiedSession?.role === 'shop') {
-      const allow = db.staff_allowlist.find(
-        (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
-      );
+      const allow = getActiveStaffEntry(verifiedSession);
       if (allow?.shop_id) scopedShopId = allow.shop_id;
     }
 
@@ -1740,11 +1913,7 @@ async function startServer() {
       direction: 'credit',
     });
     if (!matched) {
-      res.json({
-        matched: false,
-        amount_inr: parsed.amountInr,
-        order_code: parsed.orderCode,
-      });
+      res.json({ matched: false, amount_inr: parsed.amountInr, order_code: parsed.orderCode });
       return;
     }
 
@@ -1753,9 +1922,7 @@ async function startServer() {
     matched.payment_confirm_source = 'shop_alert';
     matched.paid_at = paidAt;
     matched.upi_app = matched.upi_app || parsed.appDetected;
-    if (parsed.paymentRef) {
-      matched.payment_ref = parsed.paymentRef;
-    }
+    if (parsed.paymentRef) matched.payment_ref = parsed.paymentRef;
     matched.events.push({
       id: `ev-upi-${Date.now()}`,
       order_id: matched.id,
@@ -1763,8 +1930,8 @@ async function startServer() {
       note: `Server-verified UPI alert confirmed (${parsed.appDetected.toUpperCase()}${parsed.paymentRef ? ` · Ref ${parsed.paymentRef}` : ''}).`,
       created_at: paidAt,
     });
-    saveDatabase(db);
-
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(matched).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({
       matched: true,
       order_id: matched.id,
@@ -1775,8 +1942,7 @@ async function startServer() {
     });
   });
 
-  // Save customer UPI payment screenshot proof on an order so shopkeeper can verify and mark paid
-  app.post('/api/orders/:id/payment-proof', (req, res) => {
+  app.post('/api/orders/:id/payment-proof', async (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
@@ -1797,9 +1963,7 @@ async function startServer() {
     const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
     const uploadedAt = new Date().toISOString();
     order.door_pay_mode = 'upi';
-    if (validApps.includes(req.body?.upi_app)) {
-      order.upi_app = req.body.upi_app;
-    }
+    if (validApps.includes(req.body?.upi_app)) order.upi_app = req.body.upi_app;
     order.payment_screenshot_url = safeProof;
     order.payment_screenshot_at = uploadedAt;
     order.events.push({
@@ -1809,12 +1973,12 @@ async function startServer() {
       note: 'Customer uploaded UPI payment screenshot.',
       created_at: uploadedAt,
     });
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Explicit UPI payment confirmation (strictly Shopkeeper of that shop or Admin — never customer self-verify)
-  app.post('/api/orders/:id/confirm-upi', (req, res) => {
+  app.post('/api/orders/:id/confirm-upi', async (req, res) => {
     const verifiedSession = extractVerifiedSession(req);
     if (!verifiedSession || (verifiedSession.role !== 'admin' && verifiedSession.role !== 'shop')) {
       res.status(403).json({
@@ -1827,23 +1991,15 @@ async function startServer() {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const staffEntry = verifiedSession
-      ? db.staff_allowlist.find(
-          (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
-        )
-      : null;
-    const isAdmin = verifiedSession?.role === 'admin';
-    const isOwningShop = verifiedSession?.role === 'shop' && staffEntry?.shop_id === order.shop_id;
-    if (!isAdmin && !isOwningShop) {
-      res.status(403).json({
-        error: 'Only the shopkeeper or admin can mark UPI payment as received. Upload your payment screenshot instead.',
-      });
+    if (!canManageShop(req, order.shop_id)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can mark UPI payment as received.' });
       return;
     }
     const validApps: UpiAppId[] = ['gpay', 'phonepe', 'paytm', 'fampay', 'other'];
     const appId: UpiAppId = validApps.includes(req.body?.upi_app) ? req.body.upi_app : order.upi_app || 'other';
     const ref = typeof req.body?.payment_ref === 'string' ? req.body.payment_ref.trim().slice(0, 35) : '';
     const paidAt = new Date().toISOString();
+    const isAdmin = verifiedSession.role === 'admin';
     order.door_pay_mode = 'upi';
     order.payment_status = 'paid';
     order.payment_confirm_source = 'manual';
@@ -1857,12 +2013,12 @@ async function startServer() {
       note: `UPI payment verified & marked Paid by ${isAdmin ? 'Admin' : 'Shopkeeper'} (${appId.toUpperCase()}${ref ? ` · Ref ${ref}` : ''}).`,
       created_at: paidAt,
     });
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Post-delivery 5-star rating
-  app.post('/api/orders/:id/rate', (req, res) => {
+  app.post('/api/orders/:id/rate', async (req, res) => {
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
@@ -1878,16 +2034,12 @@ async function startServer() {
       return;
     }
     const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
-    order.rating = {
-      stars: rawStars,
-      note,
-      created_at: new Date().toISOString(),
-    };
-    saveDatabase(db);
+    order.rating = { stars: rawStars, note, created_at: new Date().toISOString() };
+    if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ order });
   });
 
-  // Compressed photo uploader: Cloudinary -> ImgBB -> confined local /uploads storage
   app.post('/api/upload-image', async (req, res) => {
     const rawDataUrl = String(req.body?.data_url ?? '').trim();
     const match = rawDataUrl.match(/^data:image\/(webp|jpeg|jpg|png);base64,([a-zA-Z0-9+/=]+)$/);
@@ -1900,7 +2052,6 @@ async function startServer() {
     const base64Body = match[2];
     const folder = req.body?.folder === 'proofs' ? 'proofs' : 'products';
 
-    // 1) Optional free Cloudinary CDN upload (unsigned preset configured in server env)
     const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
     const uploadPreset = (process.env.CLOUDINARY_UPLOAD_PRESET || '').trim();
     if (cloudName && uploadPreset) {
@@ -1922,11 +2073,10 @@ async function startServer() {
           }
         }
       } catch {
-        // Fall through cleanly to next free host / local storage
+        // Fallback
       }
     }
 
-    // 2) Optional free ImgBB hosting
     const imgbbKey = (process.env.IMGBB_API_KEY || '').trim();
     if (imgbbKey) {
       try {
@@ -1946,11 +2096,10 @@ async function startServer() {
           }
         }
       } catch {
-        // Fall through to local confined uploads storage
+        // Fallback
       }
     }
 
-    // 3) Confined local uploads directory (/uploads/...)
     const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
     const targetDir = path.resolve(UPLOADS_DIR, folder);
     const resolvedFile = path.resolve(targetDir, fileName);
@@ -1963,13 +2112,11 @@ async function startServer() {
       fs.writeFileSync(resolvedFile, Buffer.from(base64Body, 'base64'));
       res.json({ url: `/uploads/${folder}/${fileName}`, provider: 'local' });
     } catch {
-      // Safe fallback to compact WebP/JPEG data URL on read-only serverless fs
       res.json({ url: rawDataUrl, provider: 'inline' });
     }
   });
 
-  // Live Rider GPS heartbeat (updates rider location & active delivery orders)
-  app.post('/api/rider/location', (req, res) => {
+  app.post('/api/rider/location', async (req, res) => {
     const verifiedSession = extractVerifiedSession(req);
     if (!verifiedSession || (verifiedSession.role !== 'delivery' && verifiedSession.role !== 'admin')) {
       res.status(403).json({ error: 'Only an authenticated delivery rider or admin can broadcast GPS location.' });
@@ -1983,9 +2130,7 @@ async function startServer() {
     }
     const heading = typeof req.body?.heading === 'number' && Number.isFinite(req.body.heading) ? Math.round(req.body.heading) : undefined;
     const accuracy = typeof req.body?.accuracy === 'number' && Number.isFinite(req.body.accuracy) ? Math.round(req.body.accuracy) : undefined;
-    const staffEntry = db.staff_allowlist.find(
-      (s) => s.is_active && normalizePhone(s.phone_e164) === normalizePhone(verifiedSession.phone_e164)
-    );
+    const staffEntry = getActiveStaffEntry(verifiedSession);
     const requestedRiderId = typeof req.body?.rider_id === 'string' ? req.body.rider_id.trim() : '';
     const riderId =
       verifiedSession.role === 'admin' && requestedRiderId
@@ -1998,6 +2143,7 @@ async function startServer() {
       riderProfile.last_lat = Number(lat.toFixed(6));
       riderProfile.last_lng = Number(lng.toFixed(6));
       riderProfile.last_location_at = nowIso;
+      if (neonDb.isConnected()) await neonDb.upsertRider(riderProfile).catch(() => {});
     }
 
     const riderLocation = {
@@ -2016,36 +2162,36 @@ async function startServer() {
       ) {
         order.rider_location = riderLocation;
         updatedOrderIds.push(order.id);
+        if (neonDb.isConnected()) void neonDb.syncOrderSnapshot(order).catch(() => {});
       }
     }
-    saveDatabase(db);
-    res.json({ ok: true, rider_id: riderId, rider_location: riderLocation, updated_order_ids: updatedOrderIds });
+    saveDatabaseLocal(db);
+    res.json({ ok: true, rider_id: riderId, location: riderLocation, rider_location: riderLocation, updated_order_ids: updatedOrderIds });
   });
 
-  // Shopkeeper self-service Open / Holiday Pause toggle
-  app.patch('/api/shops/:id/status', (req, res) => {
+  app.patch('/api/shops/:id/status', async (req, res) => {
     const shop = db.shops.find((s) => s.id === req.params.id);
     if (!shop) {
       res.status(404).json({ error: 'Shop not found.' });
       return;
     }
-    if (typeof req.body?.is_open === 'boolean') {
-      shop.is_open = req.body.is_open;
+    if (!canManageShop(req, shop.id)) {
+      res.status(403).json({ error: 'Only the shopkeeper or admin can change shop availability.' });
+      return;
     }
-    if (typeof req.body?.holiday_note === 'string') {
-      shop.holiday_note = req.body.holiday_note.trim().slice(0, 120);
-    }
-    saveDatabase(db);
+    if (typeof req.body?.is_open === 'boolean') shop.is_open = req.body.is_open;
+    if (typeof req.body?.holiday_note === 'string') shop.holiday_note = req.body.holiday_note.trim().slice(0, 120);
+    if (neonDb.isConnected()) await neonDb.upsertShop(shop).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ shop });
   });
 
-  // Daily Milk Subscriptions (ONLY for milk products)
   app.get('/api/milk-subscriptions', (_req, res) => {
     db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
     res.json({ milk_subscriptions: db.milk_subscriptions });
   });
 
-  app.post('/api/milk-subscriptions', (req, res) => {
+  app.post('/api/milk-subscriptions', async (req, res) => {
     const body = req.body ?? {};
     const product = db.products.find((p) => p.id === body.product_id);
     if (!product) {
@@ -2093,34 +2239,26 @@ async function startServer() {
     };
     db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
     db.milk_subscriptions.unshift(sub);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertMilkSub(sub).catch(() => {});
+    saveDatabaseLocal(db);
     res.status(201).json({ subscription: sub });
   });
 
-  app.patch('/api/milk-subscriptions/:id', (req, res) => {
+  app.patch('/api/milk-subscriptions/:id', async (req, res) => {
     db.milk_subscriptions = Array.isArray(db.milk_subscriptions) ? db.milk_subscriptions : [];
     const sub = db.milk_subscriptions.find((s) => s.id === req.params.id);
     if (!sub) {
       res.status(404).json({ error: 'Subscription not found.' });
       return;
     }
-    if (req.body?.status === 'active' || req.body?.status === 'paused') {
-      sub.status = req.body.status;
-    }
+    if (req.body?.status === 'active' || req.body?.status === 'paused') sub.status = req.body.status;
     if (req.body?.payment_status === 'advance_paid' || req.body?.payment_status === 'advance_pending') {
       sub.payment_status = req.body.payment_status;
     }
-    if (req.body?.slot === 'morning_6_8' || req.body?.slot === 'evening_5_7') {
-      sub.slot = req.body.slot;
-    }
-    const nextQty =
-      typeof req.body?.qty === 'number'
-        ? Math.max(1, Math.min(10, Math.round(req.body.qty)))
-        : sub.qty;
+    if (req.body?.slot === 'morning_6_8' || req.body?.slot === 'evening_5_7') sub.slot = req.body.slot;
+    const nextQty = typeof req.body?.qty === 'number' ? Math.max(1, Math.min(10, Math.round(req.body.qty))) : sub.qty;
     const nextMonths =
-      typeof req.body?.months === 'number'
-        ? clampSubscriptionMonths(req.body.months)
-        : clampSubscriptionMonths(sub.months ?? 1);
+      typeof req.body?.months === 'number' ? clampSubscriptionMonths(req.body.months) : clampSubscriptionMonths(sub.months ?? 1);
     if (typeof req.body?.qty === 'number' || typeof req.body?.months === 'number') {
       const product = db.products.find((p) => p.id === sub.product_id) ?? {
         price_inr: sub.unit_price_inr,
@@ -2142,71 +2280,89 @@ async function startServer() {
       sub.starts_on = quote.startsOn;
       sub.ends_on = quote.endsOn;
     }
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertMilkSub(sub).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ subscription: sub });
   });
 
-  app.delete('/api/milk-subscriptions/:id', (req, res) => {
+  app.delete('/api/milk-subscriptions/:id', async (req, res) => {
+    const session = extractVerifiedSession(req);
+    const sub = (db.milk_subscriptions || []).find((s) => s.id === req.params.id);
+    if (!sub) {
+      res.status(404).json({ error: 'Subscription not found.' });
+      return;
+    }
+    const isOwner =
+      session?.role === 'customer' && normalizePhone(session.phone_e164) === normalizePhone(sub.customer_phone);
+    if (session?.role !== 'admin' && !isOwner && !canManageShop(req, sub.shop_id)) {
+      res.status(403).json({ error: 'Unauthorized to remove this subscription.' });
+      return;
+    }
     db.milk_subscriptions = (db.milk_subscriptions || []).filter((s) => s.id !== req.params.id);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.deleteMilkSub(req.params.id).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ ok: true });
   });
 
-  app.post('/api/products/:id/like', (req, res) => {
+  app.post('/api/products/:id/like', async (req, res) => {
     const prod = db.products.find((p) => p.id === req.params.id);
     if (!prod) {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
     const liked = Boolean(req.body?.liked);
-    const current =
-      typeof prod.likes_count === 'number' && Number.isFinite(prod.likes_count)
-        ? prod.likes_count
-        : 0;
+    const current = typeof prod.likes_count === 'number' && Number.isFinite(prod.likes_count) ? prod.likes_count : 0;
     const next = Math.max(0, current + (liked ? 1 : -1));
     prod.likes_count = next;
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertProduct(prod).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ product_id: prod.id, likes_count: next });
   });
 
-  // Cash ledger settlement sign-off or dispute
-  app.post('/api/ledger/:id/settle', (req, res) => {
+  app.post('/api/ledger/:id/settle', async (req, res) => {
     const entry = db.ledger.find((l) => l.id === req.params.id);
     if (!entry) {
       res.status(404).json({ error: 'Ledger entry not found.' });
+      return;
+    }
+    const session = extractVerifiedSession(req);
+    if (!session || (session.role !== 'admin' && session.role !== 'delivery' && !canManageShop(req, entry.shop_id))) {
+      res.status(403).json({ error: 'Only the shopkeeper, rider, or admin can settle cash ledger entries.' });
       return;
     }
     const status: SettlementStatus =
       req.body?.status === 'disputed' ? 'disputed' : req.body?.status === 'confirmed' ? 'confirmed' : 'pending';
     entry.settlement_status = status;
     entry.settled_at = status === 'confirmed' ? new Date().toISOString() : null;
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertLedgerEntry(entry).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ entry });
   });
 
-  // Shopkeeper & Admin product create/update/toggle
-  app.post('/api/products', (req, res) => {
+  app.post('/api/products', async (req, res) => {
     const payload = req.body as Partial<ShopProduct>;
     const englishName = payload.name_i18n?.en?.trim() || '';
     if (!englishName || !payload.shop_id) {
       res.status(400).json({ error: 'Product name and shop_id are required.' });
       return;
     }
+    if (!canManageShop(req, payload.shop_id)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can add products.' });
+      return;
+    }
     if (isRestrictedItemQuery(englishName)) {
       res.status(403).json({ error: 'Restricted non-grocery items cannot be added to catalog.' });
       return;
     }
-
     const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
     const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
     const monthlySubPrice =
       typeof payload.monthly_sub_price_inr === 'number' && payload.monthly_sub_price_inr > 0
         ? Math.round(payload.monthly_sub_price_inr)
         : undefined;
-
     const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
     const newProduct: ShopProduct = {
-      id: `p-${Date.now()}`,
+      id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       shop_id: payload.shop_id,
       name_i18n: {
         en: englishName,
@@ -2232,15 +2388,20 @@ async function startServer() {
       likes_count: 0,
     };
     db.products.unshift(newProduct);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertProduct(newProduct).catch(() => {});
+    saveDatabaseLocal(db);
     res.status(201).json({ product: newProduct });
   });
 
-  app.post('/api/products/bulk', (req, res) => {
+  app.post('/api/products/bulk', async (req, res) => {
     const shopId = typeof req.body?.shop_id === 'string' ? req.body.shop_id.trim() : '';
     const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Partial<ShopProduct>>) : [];
     if (!shopId || !db.shops.some((s) => s.id === shopId)) {
       res.status(400).json({ error: 'Valid shop_id is required for bulk catalog import.' });
+      return;
+    }
+    if (!canManageShop(req, shopId)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can bulk import items.' });
       return;
     }
     if (rawItems.length === 0) {
@@ -2251,11 +2412,9 @@ async function startServer() {
       res.status(400).json({ error: 'Maximum 250 products per bulk import batch.' });
       return;
     }
-
     const created: ShopProduct[] = [];
     const skipped: string[] = [];
     const baseTs = Date.now();
-
     rawItems.forEach((payload, idx) => {
       const englishName = payload?.name_i18n?.en?.trim() || '';
       if (!englishName) {
@@ -2266,7 +2425,6 @@ async function startServer() {
         skipped.push(`${englishName}: Restricted non-grocery item skipped.`);
         return;
       }
-
       const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
       const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
       const monthlySubPrice =
@@ -2274,8 +2432,7 @@ async function startServer() {
           ? Math.round(payload.monthly_sub_price_inr)
           : undefined;
       const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
-
-      const newProduct: ShopProduct = {
+      created.push({
         id: `p-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         shop_id: shopId,
         name_i18n: {
@@ -2300,71 +2457,60 @@ async function startServer() {
             ? payload.description.trim().slice(0, 400)
             : undefined,
         likes_count: 0,
-      };
-      created.push(newProduct);
+      });
     });
-
     if (created.length === 0) {
       res.status(400).json({ error: skipped[0] || 'No valid grocery items found to import.' });
       return;
     }
-
     db.products = [...created, ...db.products];
-    saveDatabase(db);
+    if (neonDb.isConnected()) {
+      for (const p of created) {
+        await neonDb.upsertProduct(p).catch(() => {});
+      }
+    }
+    saveDatabaseLocal(db);
     res.status(201).json({ products: created, skipped });
   });
 
-  app.patch('/api/products/:id', (req, res) => {
+  app.patch('/api/products/:id', async (req, res) => {
     const prod = db.products.find((p) => p.id === req.params.id);
     if (!prod) {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
+    if (!canManageShop(req, prod.shop_id)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can edit this product.' });
+      return;
+    }
     if (typeof req.body?.price_inr === 'number' && Number.isFinite(req.body.price_inr)) {
       prod.price_inr = Math.max(1, Math.round(req.body.price_inr));
-      if (prod.mrp_inr < prod.price_inr) {
-        prod.mrp_inr = prod.price_inr;
-      }
+      if (prod.mrp_inr < prod.price_inr) prod.mrp_inr = prod.price_inr;
     }
     if (typeof req.body?.mrp_inr === 'number' && Number.isFinite(req.body.mrp_inr)) {
       prod.mrp_inr = Math.max(1, Math.round(req.body.mrp_inr));
     }
     if (typeof req.body?.monthly_sub_price_inr === 'number' && Number.isFinite(req.body.monthly_sub_price_inr)) {
-      if (req.body.monthly_sub_price_inr > 0) {
-        prod.monthly_sub_price_inr = Math.round(req.body.monthly_sub_price_inr);
-      } else {
-        delete prod.monthly_sub_price_inr;
-      }
+      if (req.body.monthly_sub_price_inr > 0) prod.monthly_sub_price_inr = Math.round(req.body.monthly_sub_price_inr);
+      else delete prod.monthly_sub_price_inr;
     } else if (req.body?.monthly_sub_price_inr === null) {
       delete prod.monthly_sub_price_inr;
     }
-    if (typeof req.body?.in_stock === 'boolean') {
-      prod.in_stock = req.body.in_stock;
-    }
-    if (typeof req.body?.low_stock === 'boolean') {
-      prod.low_stock = req.body.low_stock;
-    }
-    if (typeof req.body?.is_milk === 'boolean') {
-      prod.is_milk = req.body.is_milk;
-    }
-    if (typeof req.body?.unit_label === 'string' && req.body.unit_label.trim()) {
-      prod.unit_label = req.body.unit_label.trim();
-    }
+    if (typeof req.body?.in_stock === 'boolean') prod.in_stock = req.body.in_stock;
+    if (typeof req.body?.low_stock === 'boolean') prod.low_stock = req.body.low_stock;
+    if (typeof req.body?.is_milk === 'boolean') prod.is_milk = req.body.is_milk;
+    if (typeof req.body?.unit_label === 'string' && req.body.unit_label.trim()) prod.unit_label = req.body.unit_label.trim();
     if (typeof req.body?.category === 'string') {
       const slug = slugifyCategoryId(req.body.category);
       if (slug && slug !== 'all') prod.category = slug;
     }
     if (typeof req.body?.name === 'string' && req.body.name.trim()) {
-      const cleanName = req.body.name.trim().slice(0, 80);
-      prod.name_i18n = { ...prod.name_i18n, en: cleanName };
+      prod.name_i18n = { ...prod.name_i18n, en: req.body.name.trim().slice(0, 80) };
     }
     if (typeof req.body?.description === 'string') {
       const cleanDesc = req.body.description.trim().slice(0, 400);
-      if (cleanDesc) {
-        prod.description = cleanDesc;
-      } else {
-        delete prod.description;
-      }
+      if (cleanDesc) prod.description = cleanDesc;
+      else delete prod.description;
     }
     if (typeof req.body?.thumb_url === 'string') {
       const safeThumb = sanitizeProductThumbUrl(req.body.thumb_url);
@@ -2374,21 +2520,33 @@ async function startServer() {
       }
       prod.thumb_url = safeThumb;
     }
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertProduct(prod).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ product: prod });
   });
 
-  app.delete('/api/products/:id', (req, res) => {
+  app.delete('/api/products/:id', async (req, res) => {
+    const prod = db.products.find((p) => p.id === req.params.id);
+    if (!prod) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!canManageShop(req, prod.shop_id)) {
+      res.status(403).json({ error: 'Only the owning shopkeeper or admin can remove this product.' });
+      return;
+    }
     db.products = db.products.filter((p) => p.id !== req.params.id);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.deleteProduct(req.params.id).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ ok: true });
   });
 
-  // Protect all Admin routes with verified server-signed admin Bearer token
+  // -------------------------------------------------------------------------
+  // Protected Admin Routes (RBAC: verified admin Bearer token required)
+  // -------------------------------------------------------------------------
   app.use('/api/admin', requireAdmin);
 
-  // Admin: update private admin code (when not overridden by ADMIN_OTP_CODE env var)
-  app.post('/api/admin/change-code', (req, res) => {
+  app.post('/api/admin/change-code', async (req, res) => {
     if (getEnvAdminCode().length > 0) {
       res.status(409).json({
         error: 'ADMIN_OTP_CODE is managed in your server secrets settings. Update it there.',
@@ -2405,12 +2563,11 @@ async function startServer() {
       res.status(400).json({ error: 'Admin codes do not match.' });
       return;
     }
-    saveAdminSecretCode(newCode);
+    await saveAdminSecretCode(newCode);
     res.json({ ok: true });
   });
 
-  // Admin: shops, allowlist, riders, config
-  app.post('/api/admin/shops', (req, res) => {
+  app.post('/api/admin/shops', async (req, res) => {
     const name = String(req.body?.name || '').trim();
     const complexId: ComplexId = req.body?.complex_id === 2 ? 2 : req.body?.complex_id === 3 ? 3 : 1;
     if (!name) {
@@ -2447,19 +2604,41 @@ async function startServer() {
       ...(isValidTimeHHMM(req.body?.close_time) ? { close_time: String(req.body.close_time).trim() } : {}),
     };
     db.shops.push(shop);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertShop(shop).catch(() => {});
+    saveDatabaseLocal(db);
     res.status(201).json({ shop });
   });
 
-  app.patch('/api/admin/shops/:id', (req, res) => {
+  app.patch('/api/admin/shops/:id', async (req, res) => {
     const shop = db.shops.find((s) => s.id === req.params.id);
     if (!shop) {
       res.status(404).json({ error: 'Shop not found.' });
       return;
     }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      const cleanName = req.body.name.trim().slice(0, 80);
+      shop.name_i18n = { en: cleanName, te: cleanName, hi: cleanName, ur: cleanName };
+    }
+    if (req.body?.complex_id === 1 || req.body?.complex_id === 2 || req.body?.complex_id === 3) {
+      shop.complex_id = req.body.complex_id;
+    }
+    if (typeof req.body?.category === 'string' && req.body.category.trim()) {
+      shop.category = req.body.category.trim().slice(0, 50);
+    }
+    if (typeof req.body?.owner_phone === 'string' && req.body.owner_phone.trim()) {
+      shop.owner_phone = normalizePhone(req.body.owner_phone);
+    }
+    if (req.body?.fulfillment_mode === 'self' || req.body?.fulfillment_mode === 'shared_rider') {
+      shop.fulfillment_mode = req.body.fulfillment_mode;
+    }
     if (typeof req.body?.is_open === 'boolean') shop.is_open = req.body.is_open;
     if (typeof req.body?.is_approved === 'boolean') shop.is_approved = req.body.is_approved;
-    if (typeof req.body?.commission_pct === 'number') shop.commission_pct = req.body.commission_pct;
+    if (typeof req.body?.commission_pct === 'number' && Number.isFinite(req.body.commission_pct)) {
+      shop.commission_pct = Math.max(0, Math.min(50, req.body.commission_pct));
+    }
+    if (typeof req.body?.holiday_note === 'string') {
+      shop.holiday_note = req.body.holiday_note.trim().slice(0, 120);
+    }
     if (typeof req.body?.upi_id === 'string') {
       const nextUpi = req.body.upi_id.trim();
       if (nextUpi && !isValidUpiId(nextUpi)) {
@@ -2490,11 +2669,82 @@ async function startServer() {
         return;
       }
     }
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.upsertShop(shop).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ shop });
   });
 
-  app.post('/api/admin/allowlist', (req, res) => {
+  app.delete('/api/admin/shops/:id', async (req, res) => {
+    const id = req.params.id;
+    db.shops = db.shops.filter((s) => s.id !== id);
+    db.products = db.products.filter((p) => p.shop_id !== id);
+    if (neonDb.isConnected()) await neonDb.deleteShop(id).catch(() => {});
+    saveDatabaseLocal(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Delivery Drivers CRUD (fully editable)
+  app.post('/api/admin/riders', async (req, res) => {
+    const name = String(req.body?.name || '').trim().slice(0, 60);
+    const phone = normalizePhone(String(req.body?.phone_e164 || ''));
+    if (!name || phone.replace(/\D/g, '').length < 10) {
+      res.status(400).json({ error: 'Driver name and valid 10-digit phone number are required.' });
+      return;
+    }
+    const rawComplexes = Array.isArray(req.body?.assigned_complex_ids)
+      ? req.body.assigned_complex_ids.map(Number).filter((c: number) => c === 1 || c === 2 || c === 3)
+      : [1, 2, 3];
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'rider';
+    const rider: RiderProfile = {
+      id: `rider-${slug}-${Date.now().toString(36).slice(-4)}`,
+      name,
+      phone_e164: phone,
+      assigned_complex_ids: (rawComplexes.length > 0 ? rawComplexes : [1, 2, 3]) as ComplexId[],
+      cash_limit_inr: Math.max(500, Math.round(Number(req.body?.cash_limit_inr || 5000))),
+      is_active: req.body?.is_active !== false,
+    };
+    db.riders.push(rider);
+    if (neonDb.isConnected()) await neonDb.upsertRider(rider).catch(() => {});
+    saveDatabaseLocal(db);
+    res.status(201).json({ rider });
+  });
+
+  app.patch('/api/admin/riders/:id', async (req, res) => {
+    const rider = db.riders.find((r) => r.id === req.params.id);
+    if (!rider) {
+      res.status(404).json({ error: 'Driver not found.' });
+      return;
+    }
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      rider.name = req.body.name.trim().slice(0, 60);
+    }
+    if (typeof req.body?.phone_e164 === 'string' && req.body.phone_e164.trim()) {
+      const nextPhone = normalizePhone(req.body.phone_e164);
+      if (nextPhone.replace(/\D/g, '').length >= 10) rider.phone_e164 = nextPhone;
+    }
+    if (Array.isArray(req.body?.assigned_complex_ids)) {
+      const valid = req.body.assigned_complex_ids
+        .map(Number)
+        .filter((c: number): c is ComplexId => c === 1 || c === 2 || c === 3);
+      if (valid.length > 0) rider.assigned_complex_ids = Array.from(new Set(valid));
+    }
+    if (typeof req.body?.cash_limit_inr === 'number' && Number.isFinite(req.body.cash_limit_inr)) {
+      rider.cash_limit_inr = Math.max(500, Math.round(req.body.cash_limit_inr));
+    }
+    if (typeof req.body?.is_active === 'boolean') rider.is_active = req.body.is_active;
+    if (neonDb.isConnected()) await neonDb.upsertRider(rider).catch(() => {});
+    saveDatabaseLocal(db);
+    res.json({ rider });
+  });
+
+  app.delete('/api/admin/riders/:id', async (req, res) => {
+    db.riders = db.riders.filter((r) => r.id !== req.params.id);
+    if (neonDb.isConnected()) await neonDb.deleteRider(req.params.id).catch(() => {});
+    saveDatabaseLocal(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/allowlist', async (req, res) => {
     const phone = normalizePhone(String(req.body?.phone_e164 || ''));
     const role = req.body?.role as StaffAllowlistEntry['role'];
     if (!phone || phone.replace(/\D/g, '').length < 10 || !['shop', 'delivery', 'admin'].includes(role)) {
@@ -2508,14 +2758,17 @@ async function startServer() {
 
     let resolvedShopId: string | null = null;
     if (role === 'shop') {
-      const requestedShopId = typeof req.body?.shop_id === 'string' && req.body.shop_id.trim() ? req.body.shop_id.trim() : null;
+      const requestedShopId =
+        typeof req.body?.shop_id === 'string' && req.body.shop_id.trim() ? req.body.shop_id.trim() : null;
       const ownedShop = db.shops.find((s) => s.owner_phone && normalizePhone(s.owner_phone) === phone);
       resolvedShopId = requestedShopId || prev?.shop_id || ownedShop?.id || null;
     }
 
     let resolvedRiderId: string | null = null;
+    let touchedRider: RiderProfile | null = null;
     if (role === 'delivery') {
-      const requestedRiderId = typeof req.body?.rider_id === 'string' && req.body.rider_id.trim() ? req.body.rider_id.trim() : null;
+      const requestedRiderId =
+        typeof req.body?.rider_id === 'string' && req.body.rider_id.trim() ? req.body.rider_id.trim() : null;
       const existingRider =
         (requestedRiderId && db.riders.find((r) => r.id === requestedRiderId)) ||
         (prev?.rider_id && db.riders.find((r) => r.id === prev.rider_id)) ||
@@ -2525,27 +2778,26 @@ async function startServer() {
       if (existingRider) {
         existingRider.name = cleanLabel;
         existingRider.phone_e164 = phone;
-        if (typeof req.body?.is_active === 'boolean') {
-          existingRider.is_active = req.body.is_active;
-        }
+        if (typeof req.body?.is_active === 'boolean') existingRider.is_active = req.body.is_active;
         resolvedRiderId = existingRider.id;
+        touchedRider = existingRider;
       } else {
         const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'rider';
-        const newRider = {
+        const newRider: RiderProfile = {
           id: `rider-${slug}-${Date.now().toString(36).slice(-4)}`,
           name: cleanLabel,
           phone_e164: phone,
-          assigned_complex_ids: [1, 2, 3] as ComplexId[],
+          assigned_complex_ids: [1, 2, 3],
           cash_limit_inr: 5000,
           is_active: typeof req.body?.is_active === 'boolean' ? req.body.is_active : true,
         };
         db.riders.push(newRider);
         resolvedRiderId = newRider.id;
+        touchedRider = newRider;
       }
     }
 
-    const requestedCode =
-      typeof req.body?.login_code === 'string' ? req.body.login_code.trim().slice(0, 16) : '';
+    const requestedCode = typeof req.body?.login_code === 'string' ? req.body.login_code.trim().slice(0, 16) : '';
     let resolvedLoginCode = requestedCode || prev?.login_code;
     if (!resolvedLoginCode && (role === 'shop' || role === 'delivery')) {
       const prefix = role === 'shop' ? 's' : 'r';
@@ -2579,16 +2831,17 @@ async function startServer() {
       is_active: isPrimary ? true : typeof req.body?.is_active === 'boolean' ? req.body.is_active : prev?.is_active ?? true,
       login_code: resolvedLoginCode,
     };
-    if (existingIdx >= 0) {
-      db.staff_allowlist[existingIdx] = { ...db.staff_allowlist[existingIdx], ...entry };
-    } else {
-      db.staff_allowlist.push(entry);
+    if (existingIdx >= 0) db.staff_allowlist[existingIdx] = { ...db.staff_allowlist[existingIdx], ...entry };
+    else db.staff_allowlist.push(entry);
+
+    if (neonDb.isConnected()) {
+      if (touchedRider) await neonDb.upsertRider(touchedRider).catch(() => {});
+      await neonDb.upsertAllowlist(entry, resolvedLoginCode).catch(() => {});
     }
-    saveDatabase(db);
+    saveDatabaseLocal(db);
     res.status(201).json({ entry });
   });
 
-  // Admin: one-click file download for billing, orders, shops, items, settlements, or full backup
   app.get('/api/admin/export', (req, res) => {
     const rawFormat = String(req.query?.format || 'full_json');
     const validFormats: ExportFormat[] = ['full_json', 'orders_csv', 'catalog_csv', 'settlements_csv'];
@@ -2603,53 +2856,30 @@ async function startServer() {
     res.send(content);
   });
 
-  app.delete('/api/admin/allowlist/:phone', (req, res) => {
+  app.delete('/api/admin/allowlist/:phone', async (req, res) => {
     const target = normalizePhone(decodeURIComponent(req.params.phone || ''));
     if (target === '+919030197951') {
       res.status(400).json({ error: 'Primary admin Teja cannot be removed.' });
       return;
     }
     db.staff_allowlist = db.staff_allowlist.filter((s) => normalizePhone(s.phone_e164) !== target);
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.deleteAllowlist(target).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/shops/:id', (req, res) => {
-    const id = req.params.id;
-    db.shops = db.shops.filter((s) => s.id !== id);
-    db.products = db.products.filter((p) => p.shop_id !== id);
-    saveDatabase(db);
-    res.json({ ok: true });
-  });
-
-  app.post('/api/admin/clear-demo', (_req, res) => {
+  app.post('/api/admin/clear-demo', async (_req, res) => {
     db.orders = [];
     db.ledger = [];
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.clearOrdersAndLedger().catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ ok: true });
   });
 
-  app.patch('/api/admin/riders/:id', (req, res) => {
-    const rider = db.riders.find((r) => r.id === req.params.id);
-    if (!rider) {
-      res.status(404).json({ error: 'Rider not found.' });
-      return;
-    }
-    if (typeof req.body?.cash_limit_inr === 'number') {
-      rider.cash_limit_inr = Math.max(500, Math.round(req.body.cash_limit_inr));
-    }
-    if (typeof req.body?.is_active === 'boolean') rider.is_active = req.body.is_active;
-    saveDatabase(db);
-    res.json({ rider });
-  });
-
-  app.patch('/api/admin/config', (req, res) => {
+  app.patch('/api/admin/config', async (req, res) => {
     const updates = (req.body ?? {}) as Partial<PlatformConfig>;
     const mergedLayout = updates.layout
-      ? normalizeLayoutConfig({
-          ...normalizeLayoutConfig(db.config.layout),
-          ...updates.layout,
-        })
+      ? normalizeLayoutConfig({ ...normalizeLayoutConfig(db.config.layout), ...updates.layout })
       : normalizeLayoutConfig(db.config.layout);
 
     db.config = {
@@ -2685,16 +2915,14 @@ async function startServer() {
         : normalizeCategories(db.config.categories || DEFAULT_CATEGORIES),
       layout: mergedLayout,
     };
-    saveDatabase(db);
+    if (neonDb.isConnected()) await neonDb.saveConfig(db.config).catch(() => {});
+    saveDatabaseLocal(db);
     res.json({ config: db.config });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -2705,7 +2933,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kollur Kart server listening on http://localhost:${PORT}`);
+    logJson('info', 'server_listening', {
+      port: PORT,
+      db_engine: neonDb.isConnected() ? 'neon_postgres' : 'local_json',
+      env: isProd ? 'production' : 'development',
+    });
   });
 }
 

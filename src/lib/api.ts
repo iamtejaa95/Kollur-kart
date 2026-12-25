@@ -85,6 +85,16 @@ export function isStrictBrowserOffline(): boolean {
   return typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+export function isNativeShellMissingApiBase(): boolean {
+  if (typeof window === 'undefined' || API_BASE) return false;
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  const port = window.location.port;
+  if (proto === 'capacitor:' || proto === 'file:' || proto === 'ionic:') return true;
+  if ((host === 'localhost' || host === '127.0.0.1') && !port) return true;
+  return false;
+}
+
 function normalizePhone(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   if (digits.length === 10) return `+91${digits}`;
@@ -224,12 +234,21 @@ function isHttpBusinessError(err: unknown): boolean {
   if (err instanceof OfflineError || isStrictBrowserOffline()) return true;
   if (!(err instanceof Error)) return false;
   const status = (err as Error & { status?: number }).status;
-  return typeof status === 'number' && status >= 400 && status < 500;
+  return typeof status === 'number' && status >= 400 && status < 600;
 }
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 12000;
 
 async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
   if (isStrictBrowserOffline()) {
     throw new OfflineError();
+  }
+  if (isNativeShellMissingApiBase()) {
+    const e = new Error(
+      'Backend server URL is not configured in this APK build. Rebuild with VITE_API_BASE_URL set to your live server URL.'
+    ) as Error & { status?: number };
+    e.status = 503;
+    throw e;
   }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -238,10 +257,28 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
   if (inMemoryAuthToken) {
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
-  const res = await fetch(resolveApiUrl(url), {
-    ...options,
-    headers,
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
+      : null;
+  let res: Response;
+  try {
+    res = await fetch(resolveApiUrl(url), {
+      ...options,
+      headers,
+      ...(controller && !options?.signal ? { signal: controller.signal } : {}),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
   if (
     res.status === 401 &&
     !retried &&
@@ -385,6 +422,8 @@ export interface SendWhatsAppOtpResponse {
   whatsapp_url?: string;
   expires_in_seconds?: number;
   offline_code?: string;
+  sms_sent?: boolean;
+  sms_provider?: string | null;
   openwa_sent?: boolean;
   is_admin_shortcut?: boolean;
   admin_setup_required?: boolean;
@@ -1479,6 +1518,12 @@ export function adminAddShop(payload: {
 export function adminPatchShop(
   id: string,
   updates: {
+    name?: string;
+    complex_id?: ComplexId;
+    category?: string;
+    owner_phone?: string;
+    fulfillment_mode?: 'self' | 'shared_rider';
+    holiday_note?: string;
     is_open?: boolean;
     is_approved?: boolean;
     commission_pct?: number;
@@ -1499,6 +1544,10 @@ export function adminPatchShop(
     const state = loadOfflineState();
     const shop = state.shops.find((s) => s.id === id);
     if (!shop) throw new Error('Shop not found.');
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      const cleanName = updates.name.trim();
+      shop.name_i18n = { en: cleanName, te: cleanName, hi: cleanName, ur: cleanName };
+    }
     Object.assign(shop, updates);
     saveOfflineState(state);
     return { shop };
@@ -1591,7 +1640,52 @@ export function adminSaveAllowlist(entry: Partial<StaffAllowlistEntry>): Promise
   });
 }
 
-export function adminPatchRider(id: string, updates: { cash_limit_inr?: number; is_active?: boolean }) {
+export function adminAddRider(payload: {
+  name: string;
+  phone_e164: string;
+  assigned_complex_ids?: ComplexId[];
+  cash_limit_inr?: number;
+  is_active?: boolean;
+}) {
+  return requestJson('/api/admin/riders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    const cleanName = payload.name.trim();
+    const phone = normalizePhone(payload.phone_e164);
+    if (!cleanName || phone.replace(/\D/g, '').length < 10) {
+      throw new Error('Driver name and valid 10-digit phone number are required.');
+    }
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 16) || 'rider';
+    const rider = {
+      id: `rider-${slug}-${Date.now().toString(36).slice(-4)}`,
+      name: cleanName,
+      phone_e164: phone,
+      assigned_complex_ids:
+        payload.assigned_complex_ids && payload.assigned_complex_ids.length > 0
+          ? payload.assigned_complex_ids
+          : ([1, 2, 3] as ComplexId[]),
+      cash_limit_inr: Math.max(500, Math.round(Number(payload.cash_limit_inr || 5000))),
+      is_active: payload.is_active !== false,
+    };
+    state.riders.push(rider);
+    saveOfflineState(state);
+    return { rider };
+  });
+}
+
+export function adminPatchRider(
+  id: string,
+  updates: {
+    name?: string;
+    phone_e164?: string;
+    assigned_complex_ids?: ComplexId[];
+    cash_limit_inr?: number;
+    is_active?: boolean;
+  }
+) {
   return requestJson(`/api/admin/riders/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(updates),
@@ -1600,9 +1694,31 @@ export function adminPatchRider(id: string, updates: { cash_limit_inr?: number; 
     const state = loadOfflineState();
     const rider = state.riders.find((r) => r.id === id);
     if (!rider) throw new Error('Rider not found.');
-    Object.assign(rider, updates);
+    if (typeof updates.name === 'string' && updates.name.trim()) rider.name = updates.name.trim();
+    if (typeof updates.phone_e164 === 'string' && updates.phone_e164.trim()) {
+      rider.phone_e164 = normalizePhone(updates.phone_e164);
+    }
+    if (Array.isArray(updates.assigned_complex_ids) && updates.assigned_complex_ids.length > 0) {
+      rider.assigned_complex_ids = updates.assigned_complex_ids;
+    }
+    if (typeof updates.cash_limit_inr === 'number') {
+      rider.cash_limit_inr = Math.max(500, Math.round(updates.cash_limit_inr));
+    }
+    if (typeof updates.is_active === 'boolean') rider.is_active = updates.is_active;
     saveOfflineState(state);
     return { rider };
+  });
+}
+
+export function adminDeleteRider(id: string) {
+  return requestJson(`/api/admin/riders/${id}`, {
+    method: 'DELETE',
+  }).catch((err) => {
+    if (isHttpBusinessError(err)) throw err;
+    const state = loadOfflineState();
+    state.riders = state.riders.filter((r) => r.id !== id);
+    saveOfflineState(state);
+    return { ok: true };
   });
 }
 

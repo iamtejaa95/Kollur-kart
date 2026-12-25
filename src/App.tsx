@@ -48,7 +48,6 @@ import { FeedSkeleton } from './components/FeedSkeleton';
 import { KolluruLogo } from './components/KolluruLogo';
 import { LanguageMorph } from './components/LanguageMorph';
 import { MobileBottomNav, type MobileNavTab } from './components/MobileBottomNav';
-import { NoInternetGate } from './components/NoInternetGate';
 import { OrderProgressBar } from './components/OrderProgressBar';
 import { OrderTracker } from './components/OrderTracker';
 import { selectPrimaryConfirmedOrder } from './lib/orderProgress';
@@ -60,12 +59,6 @@ import { SearchPage } from './components/SearchPage';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
 import { ThemeMorphToggle } from './components/ThemeMorphToggle';
 import { UpdateBanner } from './components/UpdateBanner';
-import { useFirebase } from './components/FirebaseProvider';
-import {
-  savePrivateProfileToFirestore,
-  syncOrderCreatedToFirestore,
-  syncOrderStatusToFirestore,
-} from './lib/firebase';
 import type {
   AppStatePayload,
   CartEntry,
@@ -141,14 +134,6 @@ export default function App() {
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
   const [nativeHydrated, setNativeHydrated] = useState<boolean>(() => readSavedSession() !== null);
 
-  const {
-    firebaseUser,
-    isFirebaseAdmin,
-    cloudProfile,
-    cloudOrdersOverlay,
-    signOutFirebase,
-    seedInitialCloudCatalogIfAdmin,
-  } = useFirebase();
   const [session, setSession] = useState<SessionUser | null>(() => readSavedSession());
   const [portal, setPortal] = useState<PortalRole>(() => readSavedSession()?.role ?? 'customer');
 
@@ -250,6 +235,7 @@ export default function App() {
   const [freeDeliveryToast, setFreeDeliveryToast] = useState(false);
   const prevSubtotalRef = useRef(0);
   const prevOrdersRef = useRef<Order[] | null>(null);
+  const recentlyPlacedOrdersRef = useRef<Record<string, Order>>({});
   const [authOpen, setAuthOpen] = useState(false);
   const [addressOpen, setAddressOpen] = useState(false);
   const [pendingOrderAfterAuth, setPendingOrderAfterAuth] = useState(false);
@@ -563,11 +549,22 @@ export default function App() {
             void showSystemPushNotification(alert);
           }
         }
-        prevOrdersRef.current = latest.orders;
-        setState(latest);
-        if (isFirebaseAdmin && latest.shops.length > 0) {
-          void seedInitialCloudCatalogIfAdmin(latest);
+        const mergedOrders = [...latest.orders];
+        const serverIds = new Set(mergedOrders.map((o) => o.id));
+        for (const [id, recent] of Object.entries(recentlyPlacedOrdersRef.current)) {
+          if (serverIds.has(id)) {
+            delete recentlyPlacedOrdersRef.current[id];
+          } else {
+            mergedOrders.unshift(recent);
+            serverIds.add(id);
+          }
         }
+        const mergedState: AppStatePayload =
+          mergedOrders.length === latest.orders.length
+            ? latest
+            : { ...latest, orders: mergedOrders };
+        prevOrdersRef.current = mergedState.orders;
+        setState(mergedState);
       }
     } catch {
       consecutiveNetErrRef.current += 1;
@@ -594,7 +591,7 @@ export default function App() {
     } finally {
       setInitialLoadDone(true);
     }
-  }, [session, portal, myOrderIds, isFirebaseAdmin, seedInitialCloudCatalogIfAdmin]);
+  }, [session, portal, myOrderIds]);
 
   const handleRetryConnection = useCallback(async () => {
     setIsOnline(true);
@@ -850,18 +847,21 @@ export default function App() {
         delivery_instructions: payload.deliveryInstructions,
         delivery_note: payload.deliveryNote,
       });
+      recentlyPlacedOrdersRef.current[res.order.id] = res.order;
       setMyOrderIds((prev) => (prev.includes(res.order.id) ? prev : [res.order.id, ...prev]));
-      if (firebaseUser?.uid && firebaseUser.emailVerified) {
-        void syncOrderCreatedToFirestore(res.order, firebaseUser.uid).catch(() => {});
-      }
+      setState((prev) => {
+        const nextOrders = [res.order, ...prev.orders.filter((o) => o.id !== res.order.id)];
+        prevOrdersRef.current = nextOrders;
+        return { ...prev, orders: nextOrders };
+      });
       setCart([]);
       setCartOpen(false);
       setCheckoutOpen(false);
       playSuccessChime();
-      await refreshState();
       setMobileTab('orders');
       setReceiptOrderId(res.order.id);
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      void refreshState();
       if (!seenTips.orders) {
         window.setTimeout(() => triggerContextTip('orders'), 260);
       }
@@ -879,12 +879,6 @@ export default function App() {
 
   const handleConfirmUpiOrder = async (orderId: string, upiApp?: UpiAppId) => {
     await confirmOrderUpiPayment(orderId, { upi_app: upiApp });
-    if (firebaseUser?.uid && firebaseUser.emailVerified) {
-      const target = state.orders.find((o) => o.id === orderId);
-      if (target) {
-        void syncOrderStatusToFirestore(orderId, target.status, 'paid').catch(() => {});
-      }
-    }
     playSuccessChime();
     await refreshState();
   };
@@ -897,9 +891,6 @@ export default function App() {
 
   const handleCancelOrder = async (orderId: string) => {
     await cancelOrder(orderId, 'Cancelled by customer.');
-    if (firebaseUser?.uid && firebaseUser.emailVerified) {
-      void syncOrderStatusToFirestore(orderId, 'cancelled').catch(() => {});
-    }
     await refreshState();
   };
 
@@ -978,32 +969,19 @@ export default function App() {
     ? state.orders.find((o) => o.id === receiptOrderId) || null
     : null;
 
-  // Hydrate saved cloud address & language when Firebase Google profile loads
-  useEffect(() => {
-    if (cloudProfile) {
-      applySavedProfile(cloudProfile);
-    }
-  }, [cloudProfile, applySavedProfile]);
-
   // Privacy: Customer storefront only displays THIS customer's own placed orders (never neighbors' or staff data)
-  const customerVisibleOrders = state.orders
-    .filter(
-      (order) =>
-        myOrderIds.includes(order.id) ||
-        (session && session.phone_e164 && order.customer_phone === session.phone_e164)
-    )
-    .map((order) => {
-      const overlay = cloudOrdersOverlay[order.id];
-      if (!overlay) return order;
-      return {
-        ...order,
-        ...(overlay.status ? { status: overlay.status as Order['status'] } : {}),
-        ...(overlay.payment_status ? { payment_status: overlay.payment_status as Order['payment_status'] } : {}),
-      };
-    });
-  const customerVisibleMilkSubs = (state.milk_subscriptions || []).filter((sub) =>
-    Boolean(session?.phone_e164 && sub.customer_phone === session.phone_e164)
-  );
+  const sessionPhoneLast10 = session?.phone_e164
+    ? session.phone_e164.replace(/\D/g, '').slice(-10)
+    : '';
+  const customerVisibleOrders = state.orders.filter((order) => {
+    if (myOrderIds.includes(order.id)) return true;
+    if (!sessionPhoneLast10) return false;
+    return (order.customer_phone || '').replace(/\D/g, '').slice(-10) === sessionPhoneLast10;
+  });
+  const customerVisibleMilkSubs = (state.milk_subscriptions || []).filter((sub) => {
+    if (!sessionPhoneLast10) return false;
+    return (sub.customer_phone || '').replace(/\D/g, '').slice(-10) === sessionPhoneLast10;
+  });
   const hasOrderedBefore = customerVisibleOrders.length > 0;
   const lastCustomerOrder = customerVisibleOrders[0] ?? null;
   const confirmedActiveOrder = selectPrimaryConfirmedOrder(customerVisibleOrders);
@@ -1105,17 +1083,6 @@ export default function App() {
         is_inside_kolluru_2bhk: inside,
       }).catch(() => {});
     }
-    if (firebaseUser?.uid && firebaseUser.emailVerified) {
-      void savePrivateProfileToFirestore(firebaseUser.uid, {
-        phone_e164: session?.phone_e164 || '',
-        full_name: session?.label || firebaseUser.displayName || 'Verified Resident',
-        preferred_lang: lang,
-        complex_id: complex,
-        block_tower: block,
-        flat_no: flat,
-        is_inside_kolluru_2bhk: inside,
-      }).catch(() => {});
-    }
     triggerHomeTourIfUnseen();
   };
 
@@ -1127,9 +1094,6 @@ export default function App() {
   const handleSignOut = () => {
     if (session?.refresh_token) {
       void logoutSession(session.refresh_token);
-    }
-    if (firebaseUser) {
-      void signOutFirebase().catch(() => {});
     }
     setAuthToken(null);
     setSession(null);

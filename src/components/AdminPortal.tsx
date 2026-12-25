@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Ban,
   BarChart3,
+  Bike,
   Check,
   Clock,
   Copy,
@@ -15,20 +16,24 @@ import {
   KeyRound,
   LayoutGrid,
   Milk,
+  Pencil,
   Plus,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Store,
   Tag,
   Trash2,
   UserPlus,
   Wrench,
 } from 'lucide-react';
 import {
+  adminAddRider,
   adminAddShop,
   adminChangeCode,
   adminClearDemoData,
   adminDeleteAllowlist,
+  adminDeleteRider,
   adminDeleteShop,
   adminDownloadExport,
   adminPatchRider,
@@ -64,7 +69,6 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
-import { WorkspaceWeeklySummaryCard } from './WorkspaceWeeklySummaryCard';
 import type {
   AppStatePayload,
   CardDensityMode,
@@ -121,9 +125,36 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
 
   const [staffPhone, setStaffPhone] = useState('');
   const [staffRole, setStaffRole] = useState<StaffAllowlistEntry['role']>('shop');
+  const [staffShopId, setStaffShopId] = useState<string>('');
   const [staffLabel, setStaffLabel] = useState('');
   const [staffLoginCode, setStaffLoginCode] = useState('');
   const [copiedStaffCode, setCopiedStaffCode] = useState<string | null>(null);
+  const [peopleSection, setPeopleSection] = useState<'shops' | 'drivers' | 'authorize' | 'categories'>('shops');
+  const [editingShopId, setEditingShopId] = useState<string | null>(null);
+  const [shopEditDraft, setShopEditDraft] = useState<{
+    name: string;
+    complex_id: ComplexId;
+    category: string;
+    owner_phone: string;
+    fulfillment_mode: 'self' | 'shared_rider';
+    commission_pct: string;
+    upi_id: string;
+    upi_name: string;
+    open_time: string;
+    close_time: string;
+  } | null>(null);
+
+  const [newDriverName, setNewDriverName] = useState('');
+  const [newDriverPhone, setNewDriverPhone] = useState('');
+  const [newDriverCashLimit, setNewDriverCashLimit] = useState('5000');
+  const [newDriverComplexes, setNewDriverComplexes] = useState<ComplexId[]>([1, 2, 3]);
+  const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
+  const [driverEditDraft, setDriverEditDraft] = useState<{
+    name: string;
+    phone_e164: string;
+    cash_limit_inr: string;
+    assigned_complex_ids: ComplexId[];
+  } | null>(null);
 
   const [threshold, setThreshold] = useState(String(state.config.free_delivery_threshold_inr));
   const [slabSmall, setSlabSmall] = useState(String(state.config.fee_slab_small_inr));
@@ -156,10 +187,6 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   );
   const [milkPriceDrafts, setMilkPriceDrafts] = useState<
     Record<string, { price: string; monthly: string }>
-  >({});
-  const [adminPriceShopFilter, setAdminPriceShopFilter] = useState<string>('all');
-  const [adminItemDrafts, setAdminItemDrafts] = useState<
-    Record<string, { price: string; mrp: string; monthly: string }>
   >({});
   const [layoutDraft, setLayoutDraft] = useState<LayoutConfig>(() =>
     normalizeLayoutConfig(state.config.layout)
@@ -341,16 +368,51 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         adminSaveAllowlist({
           phone_e164: staffPhone.trim(),
           role: staffRole,
-          label: staffLabel.trim() || `${staffRole === 'delivery' ? 'Rider' : staffRole === 'shop' ? 'Shopkeeper' : 'Admin'} Partner`,
+          ...(staffRole === 'shop' && staffShopId ? { shop_id: staffShopId } : {}),
+          label: staffLabel.trim() || `${staffRole === 'delivery' ? 'Driver' : staffRole === 'shop' ? 'Shopkeeper' : 'Admin'}`,
           login_code: staffLoginCode.trim() || undefined,
           is_active: true,
         }),
-      'Partner account approved and login code saved.'
+      'Access approved and login code saved.'
     ).then(() => {
       setStaffPhone('');
       setStaffLabel('');
+      setStaffShopId('');
       setStaffLoginCode('');
     });
+  };
+
+  const handleAddDriver = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanName = newDriverName.trim();
+    const digits = newDriverPhone.replace(/\D/g, '');
+    if (!cleanName || digits.length < 10) {
+      setNotice('Enter driver name and a valid 10-digit phone number.');
+      return;
+    }
+    void exec(
+      () =>
+        adminAddRider({
+          name: cleanName,
+          phone_e164: newDriverPhone.trim(),
+          assigned_complex_ids: newDriverComplexes.length > 0 ? newDriverComplexes : [1, 2, 3],
+          cash_limit_inr: Math.max(500, Math.round(Number(newDriverCashLimit) || 5000)),
+          is_active: true,
+        }),
+      `Added driver "${cleanName}".`
+    ).then(() => {
+      setNewDriverName('');
+      setNewDriverPhone('');
+      setNewDriverCashLimit('5000');
+      setNewDriverComplexes([1, 2, 3]);
+    });
+  };
+
+  const toggleComplexInList = (list: ComplexId[], c: ComplexId): ComplexId[] => {
+    if (list.includes(c)) {
+      return list.length > 1 ? list.filter((x) => x !== c) : list;
+    }
+    return [...list, c].sort() as ComplexId[];
   };
 
   const handleDownload = async (format: ExportFormat) => {
@@ -539,7 +601,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         {(
           [
             { id: 'dashboard', label: 'Overview', icon: BarChart3 },
-            { id: 'shops', label: 'Shops & Staff', icon: ShieldCheck },
+            { id: 'shops', label: 'Shops & Drivers', icon: ShieldCheck },
             { id: 'pricing', label: 'Pricing & Layout', icon: LayoutGrid },
             { id: 'coupons', label: 'Coupons & Safety', icon: Tag },
             { id: 'milk', label: `Milk (${activeMilkSubs})`, icon: Milk },
@@ -834,10 +896,9 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         </div>
       )}
 
-      {/* TAB: Weekly Google Sheets/Drive Summaries + One-Click Local Downloads */}
+      {/* TAB: One-Click Local Downloads */}
       {adminTab === 'downloads' && (
         <div className="space-y-4">
-          <WorkspaceWeeklySummaryCard state={state} />
           <section
             className="p-5 sm:p-6 rounded-2xl space-y-4"
             style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
@@ -1817,587 +1878,988 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       </>
       )}
 
-      {/* Shops Management */}
+      {/* Shops & Shopkeepers, Delivery Drivers, Authorizing & Categories */}
       {adminTab === 'shops' && (
-      <>
-      {/* Manage Product Categories */}
-      <section
-        className="p-4 sm:p-5 rounded-2xl space-y-3"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Product Categories
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-              Add or remove categories shown to customers and shopkeepers.
-            </p>
-          </div>
-          <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-            {categories.length} active
-          </span>
-        </div>
-
-        <form onSubmit={handleAddCategory} className="space-y-2.5">
-          <div className="flex flex-wrap gap-2 items-center">
-            <input
-              type="text"
-              value={newCategoryLabel}
-              onChange={(e) => setNewCategoryLabel(e.target.value)}
-              placeholder="New category (e.g. Fruits, Bakery, Pooja)"
-              className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs sm:text-sm"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-            <label
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
-              style={{
-                backgroundColor: 'var(--kk-canvas)',
-                border: '1px solid var(--kk-border-strong)',
-                color: 'var(--kk-ink)',
-                opacity: uploadingCategoryImg ? 0.6 : 1,
-              }}
-            >
-              <ImagePlus size={14} aria-hidden="true" />
-              <span>{uploadingCategoryImg ? 'Uploading...' : newCategoryImage ? 'Change Image' : 'Upload Image'}</span>
-              <input
-                type="file"
-                accept="image/*"
-                className="sr-only"
-                disabled={uploadingCategoryImg}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  void handleCategoryImageUpload(file);
-                }}
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={uploadingCategoryImg}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
-              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>Add Category</span>
-            </button>
-          </div>
-          {newCategoryImage && (
-            <div className="flex items-center gap-2.5 text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-              <img
-                src={newCategoryImage}
-                alt="Category preview"
-                className="w-10 h-10 rounded-xl object-cover"
-                referrerPolicy="no-referrer"
-              />
-              <span>Image ready for new category</span>
+      <div className="space-y-4">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {(
+            [
+              { id: 'shops', label: `Shops (${state.shops.length})`, icon: Store },
+              { id: 'drivers', label: `Drivers (${state.riders.length})`, icon: Bike },
+              { id: 'authorize', label: `Authorize (${state.staff_allowlist.length})`, icon: ShieldCheck },
+              { id: 'categories', label: `Categories (${categories.length})`, icon: Tag },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = peopleSection === id;
+            return (
               <button
+                key={id}
                 type="button"
-                onClick={() => setNewCategoryImage('')}
-                className="underline cursor-pointer"
-                style={{ color: 'var(--kk-status-red)' }}
-              >
-                Remove
-              </button>
-            </div>
-          )}
-        </form>
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          {categories.map((cat) => {
-            const confirming = confirmDeleteCatId === cat.id;
-            return (
-              <div
-                key={cat.id}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium"
+                onClick={() => {
+                  playClickTick();
+                  setPeopleSection(id);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--kk-canvas)',
-                  border: `1px solid ${confirming ? 'var(--kk-status-red)' : 'var(--kk-border)'}`,
-                  color: 'var(--kk-ink)',
+                  backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
+                  color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                  border: `1px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
                 }}
               >
-                {cat.image && (
-                  <img
-                    src={cat.image}
-                    alt=""
-                    aria-hidden="true"
-                    className="w-5 h-5 rounded-md object-cover shrink-0"
-                    referrerPolicy="no-referrer"
-                  />
-                )}
-                <span>{cat.label}</span>
-                {confirming ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteCategory(cat.id, cat.label)}
-                      className="font-bold cursor-pointer"
-                      style={{ color: 'var(--kk-status-red)' }}
-                    >
-                      Remove
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteCatId(null)}
-                      className="cursor-pointer"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    aria-label={`Delete category ${cat.label}`}
-                    onClick={() => setConfirmDeleteCatId(cat.id)}
-                    className="p-0.5 cursor-pointer rounded"
-                    style={{ color: 'var(--kk-ink-subtle)' }}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+                <Icon size={14} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
             );
           })}
         </div>
-      </section>
 
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Shops, Hours &amp; UPI
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-              Add shops, set daily open/close times, and configure direct UPI payee IDs.
-            </p>
-          </div>
-          <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-            {state.shops.length} total
-          </span>
-        </div>
-        <form
-          onSubmit={handleAddShop}
-          className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"
-          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-        >
-          <input
-            type="text"
-            value={shopName}
-            onChange={(e) => setShopName(e.target.value)}
-            placeholder="New shop name"
-            className="sm:col-span-2 px-3 py-2 rounded-xl text-sm"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <select
-            value={shopComplex}
-            onChange={(e) => setShopComplex(Number(e.target.value) as ComplexId)}
-            className="px-3 py-2 rounded-xl text-sm"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          >
-            <option value={1}>Complex 1</option>
-            <option value={2}>Complex 2</option>
-            <option value={3}>Complex 3</option>
-          </select>
-          <input
-            type="tel"
-            value={shopPhone}
-            onChange={(e) => setShopPhone(e.target.value)}
-            dir="ltr"
-            placeholder="+91 9XXXXXXXXX"
-            className="px-3 py-2 rounded-xl text-sm tabular-nums"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <input
-            type="text"
-            value={shopUpiIdInput}
-            onChange={(e) => setShopUpiIdInput(e.target.value)}
-            dir="ltr"
-            placeholder="Shop UPI ID (e.g. kirana@okicici)"
-            className="px-3 py-2 rounded-xl text-xs font-mono"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <input
-            type="text"
-            value={shopUpiNameInput}
-            onChange={(e) => setShopUpiNameInput(e.target.value)}
-            placeholder="Payee Name"
-            className="px-3 py-2 rounded-xl text-xs"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <div className="sm:col-span-2">
-            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-              Opening Time
-            </label>
-            <input
-              type="time"
-              value={shopOpenTimeInput}
-              onChange={(e) => setShopOpenTimeInput(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-              Closing Time
-            </label>
-            <input
-              type="time"
-              value={shopCloseTimeInput}
-              onChange={(e) => setShopCloseTimeInput(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-          </div>
-          <button
-            type="submit"
-            className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer h-[36px]"
-            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-          >
-            <Plus size={14} /> Add Shop
-          </button>
-        </form>
-
-        <div
-          className="rounded-2xl divide-y overflow-hidden"
-          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-        >
-          {state.shops.map((shop) => {
-            const upiDraft = shopUpiDrafts[shop.id] ?? {
-              upi_id: resolveShopUpiId(shop),
-              upi_name: resolveShopUpiName(shop),
-            };
-            const hoursDraft = shopHoursDrafts[shop.id] ?? {
-              open_time: shop.open_time || '',
-              close_time: shop.close_time || '',
-            };
-            const openNow = isShopCurrentlyOpen(shop);
-            const hoursLabel = formatShopHours(shop);
-            return (
-              <div
-                key={shop.id}
-                className="p-4 space-y-3"
-                style={{ borderColor: 'var(--kk-border)' }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
-                      <span>{pickText(shop.name_i18n, lang)}</span>
-                      <span
-                        className="text-[11px] font-medium"
-                        style={{ color: openNow ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
-                      >
-                        {openNow ? 'Live Open' : 'Currently Closed'}
-                      </span>
-                    </p>
-                    <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
-                      Complex {shop.complex_id} · SLA misses: {shop.sla_miss_count} · Owner {shop.owner_phone}
-                      {hoursLabel ? ` · ${hoursLabel}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void exec(
-                          () => adminPatchShop(shop.id, { is_open: !shop.is_open }),
-                          `Shop ${shop.is_open ? 'marked closed' : 'opened'}.`
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
-                        color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
-                      }}
-                    >
-                      {shop.is_open ? 'Open' : 'Closed'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void exec(
-                          () => adminPatchShop(shop.id, { is_approved: !shop.is_approved }),
-                          `Shop ${shop.is_approved ? 'suspended' : 'approved'}.`
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: shop.is_approved ? 'var(--kk-primary-soft)' : 'var(--kk-status-red-soft)',
-                        color: shop.is_approved ? 'var(--kk-primary)' : 'var(--kk-status-red)',
-                      }}
-                    >
-                      {shop.is_approved ? 'Approved' : 'Suspended'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void exec(() => adminDeleteShop(shop.id), `Removed ${pickText(shop.name_i18n, lang)}.`)
-                      }
-                      aria-label={`Delete ${pickText(shop.name_i18n, lang)}`}
-                      className="p-1.5 rounded-lg cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--kk-surface-muted)',
-                        color: 'var(--kk-status-red)',
-                      }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Shop Direct UPI ID & Payee Name */}
-                <div
-                  className="p-2.5 rounded-xl flex flex-wrap items-end gap-2"
-                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-                >
-                  <div className="flex-1 min-w-[160px]">
-                    <label
-                      htmlFor={`admin-upi-id-${shop.id}`}
-                      className="block text-[10px] font-semibold mb-0.5"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Shop UPI ID
-                    </label>
-                    <input
-                      id={`admin-upi-id-${shop.id}`}
-                      type="text"
-                      dir="ltr"
-                      value={upiDraft.upi_id}
-                      onChange={(e) =>
-                        setShopUpiDrafts((prev) => ({
-                          ...prev,
-                          [shop.id]: { ...upiDraft, upi_id: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono"
-                      style={{
-                        backgroundColor: 'var(--kk-surface)',
-                        border: '1px solid var(--kk-border)',
-                        color: 'var(--kk-teal)',
-                      }}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-[140px]">
-                    <label
-                      htmlFor={`admin-upi-name-${shop.id}`}
-                      className="block text-[10px] font-semibold mb-0.5"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Payee Display Name
-                    </label>
-                    <input
-                      id={`admin-upi-name-${shop.id}`}
-                      type="text"
-                      value={upiDraft.upi_name}
-                      onChange={(e) =>
-                        setShopUpiDrafts((prev) => ({
-                          ...prev,
-                          [shop.id]: { ...upiDraft, upi_name: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
-                      style={{
-                        backgroundColor: 'var(--kk-surface)',
-                        border: '1px solid var(--kk-border)',
-                        color: 'var(--kk-ink)',
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isValidUpiId(upiDraft.upi_id)) {
-                        setNotice('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
-                        return;
-                      }
-                      void exec(
-                        () =>
-                          adminPatchShop(shop.id, {
-                            upi_id: upiDraft.upi_id.trim(),
-                            upi_name: upiDraft.upi_name.trim(),
-                          }),
-                        `Saved UPI details for ${pickText(shop.name_i18n, lang)}.`
-                      );
-                    }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-                  >
-                    Save UPI
-                  </button>
-                </div>
-
-                {/* Shop Auto Opening & Closing Hours */}
-                <div
-                  className="p-2.5 rounded-xl flex flex-wrap items-end gap-2"
-                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-                >
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold pb-1.5 pe-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                    <Clock size={13} aria-hidden="true" style={{ color: 'var(--kk-primary)' }} />
-                    <span>Auto Hours</span>
-                  </div>
-                  <div className="flex-1 min-w-[120px]">
-                    <label
-                      htmlFor={`admin-open-${shop.id}`}
-                      className="block text-[10px] font-semibold mb-0.5"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Opens At
-                    </label>
-                    <input
-                      id={`admin-open-${shop.id}`}
-                      type="time"
-                      value={hoursDraft.open_time}
-                      onChange={(e) =>
-                        setShopHoursDrafts((prev) => ({
-                          ...prev,
-                          [shop.id]: { ...hoursDraft, open_time: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
-                      style={{
-                        backgroundColor: 'var(--kk-surface)',
-                        border: '1px solid var(--kk-border)',
-                        color: 'var(--kk-ink)',
-                      }}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-[120px]">
-                    <label
-                      htmlFor={`admin-close-${shop.id}`}
-                      className="block text-[10px] font-semibold mb-0.5"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Closes At
-                    </label>
-                    <input
-                      id={`admin-close-${shop.id}`}
-                      type="time"
-                      value={hoursDraft.close_time}
-                      onChange={(e) =>
-                        setShopHoursDrafts((prev) => ({
-                          ...prev,
-                          [shop.id]: { ...hoursDraft, close_time: e.target.value },
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg text-xs"
-                      style={{
-                        backgroundColor: 'var(--kk-surface)',
-                        border: '1px solid var(--kk-border)',
-                        color: 'var(--kk-ink)',
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void exec(
-                        () =>
-                          adminPatchShop(shop.id, {
-                            open_time: hoursDraft.open_time.trim(),
-                            close_time: hoursDraft.close_time.trim(),
-                          }),
-                        `Saved shop hours for ${pickText(shop.name_i18n, lang)}.`
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
-                  >
-                    Save Hours
-                  </button>
-                  {(shop.open_time || shop.close_time) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShopHoursDrafts((prev) => ({
-                          ...prev,
-                          [shop.id]: { open_time: '', close_time: '' },
-                        }));
-                        void exec(
-                          () => adminPatchShop(shop.id, { open_time: '', close_time: '' }),
-                          `Cleared scheduled hours for ${pickText(shop.name_i18n, lang)}.`
-                        );
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                      style={{ color: 'var(--kk-ink-muted)' }}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Staff Allowlist & Rider Cash-Hand Limits */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="space-y-3">
-          <div>
-            <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              Staff Allowlist
-            </h2>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-              Add shopkeepers, delivery riders, or admins. Partners can sign in using their phone or short code.
-            </p>
-          </div>
-
-          <form
-            onSubmit={handleAddAllowlist}
-            className="p-4 sm:p-5 rounded-2xl space-y-3.5"
+        {/* SECTION: Product Categories */}
+        {peopleSection === 'categories' && (
+          <section
+            className="p-4 sm:p-5 rounded-2xl space-y-3"
             style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Product Categories
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Add or remove categories shown to customers and shopkeepers.
+                </p>
+              </div>
+              <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                {categories.length} active
+              </span>
+            </div>
+
+            <form onSubmit={handleAddCategory} className="space-y-2.5">
+              <div className="flex flex-wrap gap-2 items-center">
+                <input
+                  type="text"
+                  value={newCategoryLabel}
+                  onChange={(e) => setNewCategoryLabel(e.target.value)}
+                  placeholder="New category (e.g. Fruits, Bakery, Pooja)"
+                  className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs sm:text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
                 <label
-                  htmlFor="staff-name-input"
-                  className="block text-xs font-semibold mb-1.5"
-                  style={{ color: 'var(--kk-ink-muted)' }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                  style={{
+                    backgroundColor: 'var(--kk-canvas)',
+                    border: '1px solid var(--kk-border-strong)',
+                    color: 'var(--kk-ink)',
+                    opacity: uploadingCategoryImg ? 0.6 : 1,
+                  }}
                 >
-                  Partner Name
+                  <ImagePlus size={14} aria-hidden="true" />
+                  <span>{uploadingCategoryImg ? 'Uploading...' : newCategoryImage ? 'Change Image' : 'Upload Image'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    disabled={uploadingCategoryImg}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleCategoryImageUpload(file);
+                    }}
+                  />
                 </label>
+                <button
+                  type="submit"
+                  disabled={uploadingCategoryImg}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
+                  style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>Add Category</span>
+                </button>
+              </div>
+              {newCategoryImage && (
+                <div className="flex items-center gap-2.5 text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <img
+                    src={newCategoryImage}
+                    alt="Category preview"
+                    className="w-10 h-10 rounded-xl object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                  <span>Image ready for new category</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewCategoryImage('')}
+                    className="underline cursor-pointer"
+                    style={{ color: 'var(--kk-status-red)' }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </form>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              {categories.map((cat) => {
+                const confirming = confirmDeleteCatId === cat.id;
+                return (
+                  <div
+                    key={cat.id}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium"
+                    style={{
+                      backgroundColor: 'var(--kk-canvas)',
+                      border: `1px solid ${confirming ? 'var(--kk-status-red)' : 'var(--kk-border)'}`,
+                      color: 'var(--kk-ink)',
+                    }}
+                  >
+                    {cat.image && (
+                      <img
+                        src={cat.image}
+                        alt=""
+                        aria-hidden="true"
+                        className="w-5 h-5 rounded-md object-cover shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                    )}
+                    <span>{cat.label}</span>
+                    {confirming ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCategory(cat.id, cat.label)}
+                          className="font-bold cursor-pointer"
+                          style={{ color: 'var(--kk-status-red)' }}
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCatId(null)}
+                          className="cursor-pointer"
+                          style={{ color: 'var(--kk-ink-muted)' }}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Delete category ${cat.label}`}
+                        onClick={() => setConfirmDeleteCatId(cat.id)}
+                        className="p-0.5 cursor-pointer rounded"
+                        style={{ color: 'var(--kk-ink-subtle)' }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION: Shops & Shopkeepers (Fully Editable) */}
+        {peopleSection === 'shops' && (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Shops &amp; Shopkeepers
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Add or edit every shop&apos;s name, complex, owner phone, hours, commission, and UPI details.
+                </p>
+              </div>
+              <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                {state.shops.length} total
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleAddShop}
+              className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              <input
+                type="text"
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder="New shop name"
+                className="sm:col-span-2 px-3 py-2 rounded-xl text-sm"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <select
+                value={shopComplex}
+                onChange={(e) => setShopComplex(Number(e.target.value) as ComplexId)}
+                className="px-3 py-2 rounded-xl text-sm"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              >
+                <option value={1}>Complex 1</option>
+                <option value={2}>Complex 2</option>
+                <option value={3}>Complex 3</option>
+              </select>
+              <input
+                type="tel"
+                value={shopPhone}
+                onChange={(e) => setShopPhone(e.target.value)}
+                dir="ltr"
+                placeholder="+91 9XXXXXXXXX"
+                className="px-3 py-2 rounded-xl text-sm tabular-nums"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <input
+                type="text"
+                value={shopUpiIdInput}
+                onChange={(e) => setShopUpiIdInput(e.target.value)}
+                dir="ltr"
+                placeholder="Shop UPI ID (e.g. kirana@okicici)"
+                className="px-3 py-2 rounded-xl text-xs font-mono"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <input
+                type="text"
+                value={shopUpiNameInput}
+                onChange={(e) => setShopUpiNameInput(e.target.value)}
+                placeholder="Payee Name"
+                className="px-3 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              />
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Opening Time
+                </label>
+                <input
+                  type="time"
+                  value={shopOpenTimeInput}
+                  onChange={(e) => setShopOpenTimeInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-xs"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Closing Time
+                </label>
+                <input
+                  type="time"
+                  value={shopCloseTimeInput}
+                  onChange={(e) => setShopCloseTimeInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-xs"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <button
+                type="submit"
+                className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer h-[36px]"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                <Plus size={14} /> Add Shop
+              </button>
+            </form>
+
+            <div
+              className="rounded-2xl divide-y overflow-hidden"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              {state.shops.map((shop) => {
+                const isEditing = editingShopId === shop.id && shopEditDraft !== null;
+                const openNow = isShopCurrentlyOpen(shop);
+                const hoursLabel = formatShopHours(shop);
+                const upiDraft = shopUpiDrafts[shop.id] ?? {
+                  upi_id: resolveShopUpiId(shop),
+                  upi_name: resolveShopUpiName(shop),
+                };
+                const hoursDraft = shopHoursDrafts[shop.id] ?? {
+                  open_time: shop.open_time || '',
+                  close_time: shop.close_time || '',
+                };
+                const linkedAuth = state.staff_allowlist.find(
+                  (e) => e.role === 'shop' && (e.shop_id === shop.id || e.phone_e164 === shop.owner_phone)
+                );
+                return (
+                  <div
+                    key={shop.id}
+                    className="p-4 space-y-3"
+                    style={{ borderColor: 'var(--kk-border)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
+                          <span>{pickText(shop.name_i18n, lang)}</span>
+                          <span
+                            className="text-[11px] font-medium"
+                            style={{ color: openNow ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
+                          >
+                            {openNow ? 'Live Open' : 'Currently Closed'}
+                          </span>
+                        </p>
+                        <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                          Complex {shop.complex_id} · {shop.category} · {shop.owner_phone}
+                          {hoursLabel ? ` · ${hoursLabel}` : ''}
+                          {linkedAuth?.login_code ? ` · Code: ${linkedAuth.login_code}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            if (isEditing) {
+                              setEditingShopId(null);
+                              setShopEditDraft(null);
+                            } else {
+                              setEditingShopId(shop.id);
+                              setShopEditDraft({
+                                name: shop.name_i18n.en,
+                                complex_id: shop.complex_id,
+                                category: shop.category,
+                                owner_phone: shop.owner_phone,
+                                fulfillment_mode: shop.fulfillment_mode,
+                                commission_pct: String(shop.commission_pct ?? state.config.default_commission_pct),
+                                upi_id: upiDraft.upi_id,
+                                upi_name: upiDraft.upi_name,
+                                open_time: hoursDraft.open_time,
+                                close_time: hoursDraft.close_time,
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: isEditing ? 'var(--kk-primary)' : 'var(--kk-surface-muted)',
+                            color: isEditing ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                          }}
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                          <span>{isEditing ? 'Close' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminPatchShop(shop.id, { is_open: !shop.is_open }),
+                              `Shop ${shop.is_open ? 'marked closed' : 'opened'}.`
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: shop.is_open ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                            color: shop.is_open ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                          }}
+                        >
+                          {shop.is_open ? 'Open' : 'Closed'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminPatchShop(shop.id, { is_approved: !shop.is_approved }),
+                              `Shop ${shop.is_approved ? 'suspended' : 'approved'}.`
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: shop.is_approved ? 'var(--kk-primary-soft)' : 'var(--kk-status-red-soft)',
+                            color: shop.is_approved ? 'var(--kk-primary)' : 'var(--kk-status-red)',
+                          }}
+                        >
+                          {shop.is_approved ? 'Approved' : 'Suspended'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(() => adminDeleteShop(shop.id), `Removed ${pickText(shop.name_i18n, lang)}.`)
+                          }
+                          aria-label={`Delete ${pickText(shop.name_i18n, lang)}`}
+                          className="p-1.5 rounded-lg cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--kk-surface-muted)',
+                            color: 'var(--kk-status-red)',
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditing && shopEditDraft && (
+                      <div
+                        className="p-3 rounded-xl space-y-3"
+                        style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Shop Name
+                            </label>
+                            <input
+                              type="text"
+                              value={shopEditDraft.name}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, name: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Complex
+                            </label>
+                            <select
+                              value={shopEditDraft.complex_id}
+                              onChange={(e) =>
+                                setShopEditDraft({ ...shopEditDraft, complex_id: Number(e.target.value) as ComplexId })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            >
+                              <option value={1}>Complex 1</option>
+                              <option value={2}>Complex 2</option>
+                              <option value={3}>Complex 3</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Category
+                            </label>
+                            <input
+                              type="text"
+                              value={shopEditDraft.category}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, category: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Owner Phone
+                            </label>
+                            <input
+                              type="tel"
+                              dir="ltr"
+                              value={shopEditDraft.owner_phone}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, owner_phone: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Delivery Mode
+                            </label>
+                            <select
+                              value={shopEditDraft.fulfillment_mode}
+                              onChange={(e) =>
+                                setShopEditDraft({
+                                  ...shopEditDraft,
+                                  fulfillment_mode: e.target.value as 'self' | 'shared_rider',
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            >
+                              <option value="shared_rider">Shared Driver</option>
+                              <option value="self">Self Delivery</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Commission (%)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={50}
+                              step="0.5"
+                              dir="ltr"
+                              value={shopEditDraft.commission_pct}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, commission_pct: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Shop UPI ID
+                            </label>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={shopEditDraft.upi_id}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, upi_id: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-teal)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Payee Name
+                            </label>
+                            <input
+                              type="text"
+                              value={shopEditDraft.upi_name}
+                              onChange={(e) => setShopEditDraft({ ...shopEditDraft, upi_name: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                                Opens
+                              </label>
+                              <input
+                                type="time"
+                                value={shopEditDraft.open_time}
+                                onChange={(e) => setShopEditDraft({ ...shopEditDraft, open_time: e.target.value })}
+                                className="w-full px-2 py-1.5 rounded-lg text-xs"
+                                style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                                Closes
+                              </label>
+                              <input
+                                type="time"
+                                value={shopEditDraft.close_time}
+                                onChange={(e) => setShopEditDraft({ ...shopEditDraft, close_time: e.target.value })}
+                                className="w-full px-2 py-1.5 rounded-lg text-xs"
+                                style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingShopId(null);
+                              setShopEditDraft(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (shopEditDraft.upi_id.trim() && !isValidUpiId(shopEditDraft.upi_id)) {
+                                setNotice('Enter a valid UPI ID such as shopname@okicici or 9848012345@ybl.');
+                                return;
+                              }
+                              void exec(
+                                () =>
+                                  adminPatchShop(shop.id, {
+                                    name: shopEditDraft.name.trim() || shop.name_i18n.en,
+                                    complex_id: shopEditDraft.complex_id,
+                                    category: shopEditDraft.category.trim() || shop.category,
+                                    owner_phone: shopEditDraft.owner_phone.trim() || shop.owner_phone,
+                                    fulfillment_mode: shopEditDraft.fulfillment_mode,
+                                    commission_pct: Math.max(0, Math.min(50, Number(shopEditDraft.commission_pct) || 0)),
+                                    upi_id: shopEditDraft.upi_id.trim(),
+                                    upi_name: shopEditDraft.upi_name.trim(),
+                                    open_time: shopEditDraft.open_time.trim(),
+                                    close_time: shopEditDraft.close_time.trim(),
+                                  }),
+                                `Saved changes for ${shopEditDraft.name.trim() || pickText(shop.name_i18n, lang)}.`
+                              ).then(() => {
+                                setEditingShopId(null);
+                                setShopEditDraft(null);
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                          >
+                            <Check size={13} aria-hidden="true" />
+                            <span>Save Shop</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION: Delivery Drivers (Fully Editable) */}
+        {peopleSection === 'drivers' && (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Delivery Drivers
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Add, edit, pause, or remove delivery drivers and manage their complexes and cash limits.
+                </p>
+              </div>
+              <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                {state.riders.length} total
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleAddDriver}
+              className="p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              <div>
+                <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Driver Name
+                </label>
+                <input
+                  type="text"
+                  value={newDriverName}
+                  onChange={(e) => setNewDriverName(e.target.value)}
+                  placeholder="e.g. Ravi"
+                  className="w-full px-3 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={newDriverPhone}
+                  onChange={(e) => setNewDriverPhone(e.target.value)}
+                  placeholder="+91 9XXXXXXXXX"
+                  className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Cash Limit (₹)
+                </label>
+                <input
+                  type="number"
+                  min={500}
+                  step={500}
+                  dir="ltr"
+                  value={newDriverCashLimit}
+                  onChange={(e) => setNewDriverCashLimit(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Complexes
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {([1, 2, 3] as ComplexId[]).map((c) => {
+                    const checked = newDriverComplexes.includes(c);
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setNewDriverComplexes((prev) => toggleComplexInList(prev, c))}
+                        className="flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: checked ? 'var(--kk-primary-soft)' : 'var(--kk-canvas)',
+                          color: checked ? 'var(--kk-primary)' : 'var(--kk-ink-muted)',
+                          border: `1px solid ${checked ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                        }}
+                      >
+                        C{c}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer h-[38px]"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                <Plus size={14} /> Add Driver
+              </button>
+            </form>
+
+            <div
+              className="rounded-2xl divide-y overflow-hidden"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              {state.riders.map((rider) => {
+                const isEditing = editingDriverId === rider.id && driverEditDraft !== null;
+                const linkedAuth = state.staff_allowlist.find(
+                  (e) => e.role === 'delivery' && (e.rider_id === rider.id || e.phone_e164 === rider.phone_e164)
+                );
+                return (
+                  <div
+                    key={rider.id}
+                    className="p-4 space-y-3"
+                    style={{ borderColor: 'var(--kk-border)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div>
+                        <p className="font-semibold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
+                          <span>{rider.name}</span>
+                          <span
+                            className="text-[11px] font-medium"
+                            style={{ color: rider.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)' }}
+                          >
+                            {rider.is_active ? 'Active' : 'Paused'}
+                          </span>
+                        </p>
+                        <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                          {rider.phone_e164} · Limit {formatINR(rider.cash_limit_inr)} · C{rider.assigned_complex_ids.join(', C')}
+                          {linkedAuth?.login_code ? ` · Code: ${linkedAuth.login_code}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            if (isEditing) {
+                              setEditingDriverId(null);
+                              setDriverEditDraft(null);
+                            } else {
+                              setEditingDriverId(rider.id);
+                              setDriverEditDraft({
+                                name: rider.name,
+                                phone_e164: rider.phone_e164,
+                                cash_limit_inr: String(rider.cash_limit_inr),
+                                assigned_complex_ids: [...rider.assigned_complex_ids],
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: isEditing ? 'var(--kk-primary)' : 'var(--kk-surface-muted)',
+                            color: isEditing ? 'var(--kk-primary-contrast)' : 'var(--kk-ink)',
+                          }}
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                          <span>{isEditing ? 'Close' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminPatchRider(rider.id, { cash_limit_inr: rider.cash_limit_inr + 500 }),
+                              `Cash limit updated for ${rider.name}.`
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                        >
+                          +₹500
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminPatchRider(rider.id, { cash_limit_inr: Math.max(500, rider.cash_limit_inr - 500) }),
+                              `Cash limit updated for ${rider.name}.`
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                          style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                        >
+                          -₹500
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(
+                              () => adminPatchRider(rider.id, { is_active: !rider.is_active }),
+                              `${rider.name} ${rider.is_active ? 'paused' : 'activated'}.`
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: rider.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                            color: rider.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                          }}
+                        >
+                          {rider.is_active ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void exec(() => adminDeleteRider(rider.id), `Removed driver ${rider.name}.`)
+                          }
+                          aria-label={`Delete ${rider.name}`}
+                          className="p-1.5 rounded-lg cursor-pointer"
+                          style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-status-red)' }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditing && driverEditDraft && (
+                      <div
+                        className="p-3 rounded-xl space-y-3"
+                        style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Driver Name
+                            </label>
+                            <input
+                              type="text"
+                              value={driverEditDraft.name}
+                              onChange={(e) => setDriverEditDraft({ ...driverEditDraft, name: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Phone Number
+                            </label>
+                            <input
+                              type="tel"
+                              dir="ltr"
+                              value={driverEditDraft.phone_e164}
+                              onChange={(e) => setDriverEditDraft({ ...driverEditDraft, phone_e164: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Cash Limit (₹)
+                            </label>
+                            <input
+                              type="number"
+                              min={500}
+                              step={500}
+                              dir="ltr"
+                              value={driverEditDraft.cash_limit_inr}
+                              onChange={(e) => setDriverEditDraft({ ...driverEditDraft, cash_limit_inr: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                              Assigned Complexes
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              {([1, 2, 3] as ComplexId[]).map((c) => {
+                                const checked = driverEditDraft.assigned_complex_ids.includes(c);
+                                return (
+                                  <button
+                                    key={c}
+                                    type="button"
+                                    onClick={() =>
+                                      setDriverEditDraft({
+                                        ...driverEditDraft,
+                                        assigned_complex_ids: toggleComplexInList(
+                                          driverEditDraft.assigned_complex_ids,
+                                          c
+                                        ),
+                                      })
+                                    }
+                                    className="flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                                    style={{
+                                      backgroundColor: checked ? 'var(--kk-primary-soft)' : 'var(--kk-surface)',
+                                      color: checked ? 'var(--kk-primary)' : 'var(--kk-ink-muted)',
+                                      border: `1px solid ${checked ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                                    }}
+                                  >
+                                    C{c}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDriverId(null);
+                              setDriverEditDraft(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                            style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void exec(
+                                () =>
+                                  adminPatchRider(rider.id, {
+                                    name: driverEditDraft.name.trim() || rider.name,
+                                    phone_e164: driverEditDraft.phone_e164.trim() || rider.phone_e164,
+                                    cash_limit_inr: Math.max(500, Math.round(Number(driverEditDraft.cash_limit_inr) || rider.cash_limit_inr)),
+                                    assigned_complex_ids: driverEditDraft.assigned_complex_ids,
+                                  }),
+                                `Updated driver ${driverEditDraft.name.trim() || rider.name}.`
+                              ).then(() => {
+                                setEditingDriverId(null);
+                                setDriverEditDraft(null);
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+                          >
+                            <Check size={13} aria-hidden="true" />
+                            <span>Save Driver</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION: Minimal Authorizing */}
+        {peopleSection === 'authorize' && (
+          <section className="space-y-3">
+            <div>
+              <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Authorize Access
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                Pick a role, enter name &amp; phone, and share their login code.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleAddAllowlist}
+              className="p-4 sm:p-5 rounded-2xl space-y-3"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   id="staff-name-input"
                   type="text"
                   value={staffLabel}
                   onChange={(e) => setStaffLabel(e.target.value)}
-                  placeholder="e.g. Uday or Sri Sai Store"
+                  placeholder="Name (e.g. Ravi or Sri Sai Store)"
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm"
                   style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                 />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="staff-phone-input"
-                  className="block text-xs font-semibold mb-1.5"
-                  style={{ color: 'var(--kk-ink-muted)' }}
-                >
-                  WhatsApp Mobile Number
-                </label>
                 <input
                   id="staff-phone-input"
                   type="tel"
                   inputMode="tel"
                   value={staffPhone}
                   onChange={(e) => setStaffPhone(e.target.value)}
-                  placeholder="+91 9XXXXXXXXX"
+                  placeholder="Phone (+91 9XXXXXXXXX)"
                   dir="ltr"
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm tabular-nums"
                   style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                 />
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="staff-role-select"
-                  className="block text-xs font-semibold mb-1.5"
-                  style={{ color: 'var(--kk-ink-muted)' }}
-                >
-                  Role
-                </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   id="staff-role-select"
                   value={staffRole}
@@ -2406,26 +2868,17 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                 >
                   <option value="shop">Shopkeeper</option>
-                  <option value="delivery">Delivery Rider</option>
+                  <option value="delivery">Delivery Driver</option>
                   <option value="admin">Admin</option>
                 </select>
-              </div>
 
-              <div>
-                <label
-                  htmlFor="staff-code-input"
-                  className="block text-xs font-semibold mb-1.5"
-                  style={{ color: 'var(--kk-ink-muted)' }}
-                >
-                  Private Login Code (Optional)
-                </label>
                 <div className="flex gap-2">
                   <input
                     id="staff-code-input"
                     type="text"
                     value={staffLoginCode}
                     onChange={(e) => setStaffLoginCode(e.target.value)}
-                    placeholder="e.g. r5546"
+                    placeholder="Login code (auto if blank)"
                     dir="ltr"
                     className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 rounded-xl text-sm tabular-nums"
                     style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
@@ -2435,8 +2888,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                     onClick={() => {
                       playClickTick();
                       const prefix = staffRole === 'shop' ? 's' : staffRole === 'delivery' ? 'r' : 'a';
-                      const rnd = Math.floor(1000 + Math.random() * 9000);
-                      setStaffLoginCode(`${prefix}${rnd}`);
+                      setStaffLoginCode(`${prefix}${Math.floor(1000 + Math.random() * 9000)}`);
                     }}
                     className="min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                     style={{
@@ -2449,373 +2901,157 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                   </button>
                 </div>
               </div>
-            </div>
 
-            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--kk-ink-subtle)' }}>
-              {staffRole === 'delivery'
-                ? 'A new rider profile across Complex 1–3 is created automatically when saved.'
-                : staffRole === 'shop'
-                  ? 'Links automatically to any shop matching this mobile number.'
-                  : 'Grants full Kollur Kart owner control.'}
-            </p>
-
-            <button
-              type="submit"
-              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer kk-morph-btn"
-              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-            >
-              <UserPlus size={16} aria-hidden="true" />
-              <span>Approve &amp; Save Partner</span>
-            </button>
-          </form>
-
-          <div className="space-y-2.5">
-            {state.staff_allowlist.map((entry) => {
-              const isPrimaryAdmin = entry.phone_e164 === '+919030197951';
-              const roleLabel =
-                entry.role === 'admin'
-                  ? 'Admin'
-                  : entry.role === 'shop'
-                    ? 'Shopkeeper'
-                    : 'Delivery Rider';
-              const roleBg =
-                entry.role === 'admin'
-                  ? 'var(--kk-accent-soft)'
-                  : entry.role === 'delivery'
-                    ? 'var(--kk-teal-soft)'
-                    : 'var(--kk-primary-soft)';
-              const roleFg =
-                entry.role === 'admin'
-                  ? 'var(--kk-accent)'
-                  : entry.role === 'delivery'
-                    ? 'var(--kk-teal)'
-                    : 'var(--kk-primary)';
-              const isCopied = copiedStaffCode === entry.phone_e164;
-              return (
-                <div
-                  key={entry.phone_e164}
-                  className="p-3.5 sm:p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3"
-                  style={{
-                    backgroundColor: 'var(--kk-surface)',
-                    border: '1px solid var(--kk-border)',
-                  }}
+              {staffRole === 'shop' && (
+                <select
+                  value={staffShopId}
+                  onChange={(e) => setStaffShopId(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                        {entry.label}
-                      </p>
-                      <span
-                        className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
-                        style={{ backgroundColor: roleBg, color: roleFg }}
-                      >
-                        {roleLabel}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span dir="ltr" className="tabular-nums font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
-                        {entry.phone_e164}
-                      </span>
-                      {entry.login_code && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playClickTick();
-                            if (navigator.clipboard?.writeText) {
-                              void navigator.clipboard.writeText(entry.login_code!).catch(() => {});
-                            }
-                            setCopiedStaffCode(entry.phone_e164);
-                            window.setTimeout(() => setCopiedStaffCode((cur) => (cur === entry.phone_e164 ? null : cur)), 1600);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--kk-canvas)',
-                            color: 'var(--kk-ink)',
-                            border: '1px solid var(--kk-border)',
-                          }}
-                        >
-                          {isCopied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-                          <span>{isCopied ? 'Copied' : `Code: ${entry.login_code}`}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isPrimaryAdmin ? (
-                      <span
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
-                        style={{ backgroundColor: 'var(--kk-status-green-soft)', color: 'var(--kk-status-green)' }}
-                      >
-                        Owner
-                      </span>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void exec(
-                              () =>
-                                adminSaveAllowlist({
-                                  ...entry,
-                                  is_active: !entry.is_active,
-                                }),
-                              `${entry.label} ${entry.is_active ? 'paused' : 'approved'}.`
-                            )
-                          }
-                          className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer"
-                          style={{
-                            backgroundColor: entry.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
-                            color: entry.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
-                          }}
-                        >
-                          {entry.is_active ? 'Approved' : 'Paused'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void exec(
-                              () => adminDeleteAllowlist(entry.phone_e164),
-                              `Removed ${entry.label} from allowlist.`
-                            )
-                          }
-                          aria-label={`Remove ${entry.label}`}
-                          className="min-h-[34px] w-[34px] rounded-lg inline-flex items-center justify-center cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--kk-status-red-soft)',
-                            color: 'var(--kk-status-red)',
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+                  <option value="">Auto-link shop by phone number</option>
+                  {state.shops.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Link to: {pickText(s.name_i18n, lang)} (Complex {s.complex_id})
+                    </option>
+                  ))}
+                </select>
+              )}
 
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold" style={{ color: 'var(--kk-ink)' }}>
-            Rider Cash-in-Hand Limits
-          </h2>
-          <div
-            className="rounded-2xl divide-y overflow-hidden"
-            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-          >
-            {state.riders.map((rider) => (
-              <div
-                key={rider.id}
-                className="p-4 flex items-center justify-between gap-3 text-sm"
-                style={{ borderColor: 'var(--kk-border)' }}
+              <button
+                type="submit"
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer kk-morph-btn"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
               >
-                <div>
-                  <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                    {rider.name}
-                  </p>
-                  <p className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                    Limit {formatINR(rider.cash_limit_inr)} · C{rider.assigned_complex_ids.join(', C')}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void exec(
-                        () => adminPatchRider(rider.id, { cash_limit_inr: rider.cash_limit_inr + 500 }),
-                        `Cash limit updated for ${rider.name}.`
-                      )
-                    }
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
-                  >
-                    +₹500
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void exec(
-                        () => adminPatchRider(rider.id, { cash_limit_inr: Math.max(500, rider.cash_limit_inr - 500) }),
-                        `Cash limit updated for ${rider.name}.`
-                      )
-                    }
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                    style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
-                  >
-                    -₹500
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
+                <UserPlus size={16} aria-hidden="true" />
+                <span>Approve Access</span>
+              </button>
+            </form>
 
-      {/* Item & Subscription Prices across all shops */}
-      <section
-        className="p-5 rounded-2xl space-y-4"
-        style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
-              Item &amp; Subscription Prices
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-              Set selling price, MRP, and monthly milk subscription pricing across every shop.
-            </p>
-          </div>
-          <select
-            aria-label="Filter items by shop"
-            value={adminPriceShopFilter}
-            onChange={(e) => setAdminPriceShopFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl text-xs"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          >
-            <option value="all">All Shops ({state.products.length} items)</option>
-            {state.shops.map((s) => (
-              <option key={s.id} value={s.id}>
-                {pickText(s.name_i18n, lang)}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="divide-y rounded-2xl overflow-hidden" style={{ border: '1px solid var(--kk-border)' }}>
-          {state.products
-            .filter((p) => adminPriceShopFilter === 'all' || p.shop_id === adminPriceShopFilter)
-            .map((prod) => {
-              const shop = state.shops.find((s) => s.id === prod.shop_id);
-              const isMilkItem = isMilkProduct(prod);
-              const draft = adminItemDrafts[prod.id] ?? {
-                price: String(prod.price_inr),
-                mrp: String(prod.mrp_inr),
-                monthly: String(getEffectiveMonthlySubPrice(prod)),
-              };
-              return (
-                <div
-                  key={prod.id}
-                  className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  style={{ backgroundColor: 'var(--kk-canvas)', borderColor: 'var(--kk-border)' }}
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                      {pickText(prod.name_i18n, lang)}
-                      {isMilkItem && (
+            <div className="space-y-2">
+              {state.staff_allowlist.map((entry) => {
+                const isPrimaryAdmin = entry.phone_e164 === '+919030197951';
+                const roleLabel =
+                  entry.role === 'admin'
+                    ? 'Admin'
+                    : entry.role === 'shop'
+                      ? 'Shopkeeper'
+                      : 'Driver';
+                const roleBg =
+                  entry.role === 'admin'
+                    ? 'var(--kk-accent-soft)'
+                    : entry.role === 'delivery'
+                      ? 'var(--kk-teal-soft)'
+                      : 'var(--kk-primary-soft)';
+                const roleFg =
+                  entry.role === 'admin'
+                    ? 'var(--kk-accent)'
+                    : entry.role === 'delivery'
+                      ? 'var(--kk-teal)'
+                      : 'var(--kk-primary)';
+                const isCopied = copiedStaffCode === entry.phone_e164;
+                return (
+                  <div
+                    key={entry.phone_e164}
+                    className="p-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+                    style={{
+                      backgroundColor: 'var(--kk-surface)',
+                      border: '1px solid var(--kk-border)',
+                    }}
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                          {entry.label}
+                        </p>
                         <span
-                          className="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold"
-                          style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                          style={{ backgroundColor: roleBg, color: roleFg }}
                         >
-                          Milk Plan
+                          {roleLabel}
                         </span>
-                      )}
-                    </p>
-                    <p style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {shop ? pickText(shop.name_i18n, lang) : 'Shop'} · {prod.unit_label}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-end gap-2">
-                    <div>
-                      <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-                        Price (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        dir="ltr"
-                        value={draft.price}
-                        onChange={(e) =>
-                          setAdminItemDrafts((prev) => ({
-                            ...prev,
-                            [prod.id]: { ...draft, price: e.target.value },
-                          }))
-                        }
-                        className="w-20 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
-                        style={{
-                          backgroundColor: 'var(--kk-surface)',
-                          border: '1px solid var(--kk-border)',
-                          color: 'var(--kk-ink)',
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
-                        MRP (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        dir="ltr"
-                        value={draft.mrp}
-                        onChange={(e) =>
-                          setAdminItemDrafts((prev) => ({
-                            ...prev,
-                            [prod.id]: { ...draft, mrp: e.target.value },
-                          }))
-                        }
-                        className="w-20 px-2 py-1.5 rounded-lg text-xs tabular-nums"
-                        style={{
-                          backgroundColor: 'var(--kk-surface)',
-                          border: '1px solid var(--kk-border)',
-                          color: 'var(--kk-ink)',
-                        }}
-                      />
-                    </div>
-                    {isMilkItem && (
-                      <div>
-                        <label className="block text-[10px] mb-0.5" style={{ color: 'var(--kk-primary)' }}>
-                          Monthly Sub (₹)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          dir="ltr"
-                          value={draft.monthly}
-                          onChange={(e) =>
-                            setAdminItemDrafts((prev) => ({
-                              ...prev,
-                              [prod.id]: { ...draft, monthly: e.target.value },
-                            }))
-                          }
-                          className="w-24 px-2 py-1.5 rounded-lg text-xs font-semibold tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--kk-primary-soft)',
-                            border: '1px solid var(--kk-primary)',
-                            color: 'var(--kk-primary)',
-                          }}
-                        />
                       </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
-                        const nextMrp = Math.max(nextPrice, Math.round(Number(draft.mrp) || nextPrice));
-                        const nextMonthly = Math.max(1, Math.round(Number(draft.monthly) || nextPrice * 30));
-                        void exec(
-                          () =>
-                            patchShopProduct(prod.id, {
-                              price_inr: nextPrice,
-                              mrp_inr: nextMrp,
-                              ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
-                            }),
-                          `Updated price for ${pickText(prod.name_i18n, lang)}.`
-                        );
-                      }}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                      style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-                    >
-                      Save Price
-                    </button>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span dir="ltr" className="tabular-nums font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
+                          {entry.phone_e164}
+                        </span>
+                        {entry.login_code && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playClickTick();
+                              if (navigator.clipboard?.writeText) {
+                                void navigator.clipboard.writeText(entry.login_code!).catch(() => {});
+                              }
+                              setCopiedStaffCode(entry.phone_e164);
+                              window.setTimeout(() => setCopiedStaffCode((cur) => (cur === entry.phone_e164 ? null : cur)), 1600);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--kk-canvas)',
+                              color: 'var(--kk-ink)',
+                              border: '1px solid var(--kk-border)',
+                            }}
+                          >
+                            {isCopied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                            <span>{isCopied ? 'Copied' : entry.login_code}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isPrimaryAdmin ? (
+                        <span
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                          style={{ backgroundColor: 'var(--kk-status-green-soft)', color: 'var(--kk-status-green)' }}
+                        >
+                          Owner
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void exec(
+                                () => adminSaveAllowlist({ ...entry, is_active: !entry.is_active }),
+                                `${entry.label} ${entry.is_active ? 'paused' : 'approved'}.`
+                              )
+                            }
+                            className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer"
+                            style={{
+                              backgroundColor: entry.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                              color: entry.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                            }}
+                          >
+                            {entry.is_active ? 'Active' : 'Paused'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void exec(
+                                () => adminDeleteAllowlist(entry.phone_e164),
+                                `Removed ${entry.label}.`
+                              )
+                            }
+                            aria-label={`Remove ${entry.label}`}
+                            className="min-h-[34px] w-[34px] rounded-lg inline-flex items-center justify-center cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--kk-status-red-soft)',
+                              color: 'var(--kk-status-red)',
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-        </div>
-      </section>
-      </>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
       )}
 
       {/* Private Admin Security Code Rotation */}
