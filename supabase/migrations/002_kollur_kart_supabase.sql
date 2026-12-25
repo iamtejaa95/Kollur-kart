@@ -97,3 +97,10 @@ CREATE POLICY "kk_categories_all" ON public.kk_categories
 DROP POLICY IF EXISTS "kk_profiles_all" ON public.kk_profiles;
 CREATE POLICY "kk_profiles_all" ON public.kk_profiles
   FOR ALL USING (true) WITH CHECK (true);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.kk_image_uploads TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.kk_orders TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.kk_products TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.kk_categories TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.kk_profiles TO anon, authenticated, service_role;

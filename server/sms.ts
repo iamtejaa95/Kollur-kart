@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 
-export type SmsProvider = 'twilio' | 'msg91' | 'fast2sms' | 'fast2factor' | null;
+export type SmsProvider = 'twilio' | 'msg91' | 'fast2sms' | 'prismswift' | 'fast2factor' | null;
+
+export const DEFAULT_PRISMSWIFT_URL = 'https://dbuddyz.prismswift.com/send/';
 
 export function getSmsProviderName(): SmsProvider {
   if (
@@ -16,14 +18,54 @@ export function getSmsProviderName(): SmsProvider {
   if ((process.env.FAST2SMS_API_KEY || '').trim()) {
     return 'fast2sms';
   }
+  if ((process.env.PRISMSWIFT_TOKEN || '').trim()) {
+    return 'prismswift';
+  }
   if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
     return 'fast2factor';
   }
   return null;
 }
 
+/**
+ * Returns the ordered failover chain of configured SMS providers.
+ * Prism Swift is tried first when PRISMSWIFT_TOKEN is set (unless SMS_PRIMARY_PROVIDER overrides it)
+ * and automatically falls back to Fast2SMS / other configured providers on any failure.
+ */
+export function getConfiguredSmsProviders(): Exclude<SmsProvider, null>[] {
+  const configured: Exclude<SmsProvider, null>[] = [];
+  if ((process.env.PRISMSWIFT_TOKEN || '').trim()) {
+    configured.push('prismswift');
+  }
+  if ((process.env.FAST2SMS_API_KEY || '').trim()) {
+    configured.push('fast2sms');
+  }
+  if (
+    process.env.TWILIO_ACCOUNT_SID &&
+    process.env.TWILIO_AUTH_TOKEN &&
+    process.env.TWILIO_FROM_NUMBER
+  ) {
+    configured.push('twilio');
+  }
+  if (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) {
+    configured.push('msg91');
+  }
+  if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
+    configured.push('fast2factor');
+  }
+
+  const preferred = (process.env.SMS_PRIMARY_PROVIDER || '').trim().toLowerCase() as Exclude<
+    SmsProvider,
+    null
+  >;
+  if (preferred && configured.includes(preferred)) {
+    return [preferred, ...configured.filter((p) => p !== preferred)];
+  }
+  return configured;
+}
+
 export function isSmsConfigured(): boolean {
-  return getSmsProviderName() !== null;
+  return getConfiguredSmsProviders().length > 0;
 }
 
 export function formatIndianSmsDigits(phoneE164: string): string {
@@ -90,35 +132,165 @@ export function buildFast2SmsPayload(params: Fast2SmsPayloadParams): Record<stri
   };
 }
 
-/**
- * Dispatches a numeric OTP via the configured server-side SMS gateway.
- * Supports Twilio, MSG91 (India), Fast2SMS (India), and Fast2Factor (India).
- * All API credentials remain strictly in server environment variables.
- */
-export async function dispatchSmsOtp(
-  phoneE164: string,
-  otpCode: string,
-  customMessage?: string
-): Promise<SmsDispatchResult> {
-  const provider = getSmsProviderName();
-  if (!provider) {
-    return { sent: false, provider: null };
-  }
-  const cleanDigits = formatIndianSmsDigits(phoneE164);
-  const last10 = cleanDigits.slice(-10);
-  const e164 = `+${cleanDigits}`;
-  const text = customMessage || `${otpCode} is your Kollur Kart verification code. Valid for 10 minutes.`;
+export interface PrismSwiftPayloadParams {
+  token: string;
+  otpCode: string;
+  toNumberE164: string;
+}
 
+/**
+ * Builds multipart form fields for Prism Swift OTP (`https://dbuddyz.prismswift.com/send/`).
+ */
+export function buildPrismSwiftFields(params: PrismSwiftPayloadParams): {
+  token: string;
+  otp: string;
+  tonumber: string;
+} {
+  return {
+    token: params.token.trim(),
+    otp: params.otpCode.trim(),
+    tonumber: toE164Phone(params.toNumberE164),
+  };
+}
+
+async function sendSingleFast2SmsAttempt(
+  apiKey: string,
+  payload: Record<string, string | number>,
+  signal: AbortSignal
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+    method: 'POST',
+    headers: {
+      authorization: apiKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  let data: { return?: boolean; message?: string | string[] } | null = null;
+  try {
+    data = (await res.json()) as { return?: boolean; message?: string | string[] };
+  } catch {
+    data = null;
+  }
+  if (!res.ok || data?.return !== true) {
+    const detail = Array.isArray(data?.message)
+      ? data.message.join(' ')
+      : typeof data?.message === 'string'
+        ? data.message
+        : `HTTP ${res.status}`;
+    return { ok: false, error: `Fast2SMS error: ${detail}` };
+  }
+  return { ok: true };
+}
+
+async function dispatchToSingleProvider(
+  provider: Exclude<SmsProvider, null>,
+  params: {
+    cleanDigits: string;
+    last10: string;
+    e164: string;
+    otpCode: string;
+    text: string;
+  }
+): Promise<SmsDispatchResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
+    if (provider === 'prismswift') {
+      const token = (process.env.PRISMSWIFT_TOKEN || '').trim();
+      const endpoint = (process.env.PRISMSWIFT_URL || DEFAULT_PRISMSWIFT_URL).trim();
+      if (!token || !endpoint) {
+        return { sent: false, provider, error: 'Prism Swift token is missing.' };
+      }
+      const fields = buildPrismSwiftFields({
+        token,
+        otpCode: params.otpCode,
+        toNumberE164: params.e164,
+      });
+      const form = new FormData();
+      form.append('token', fields.token);
+      form.append('otp', fields.otp);
+      form.append('tonumber', fields.tonumber);
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        body: form,
+        signal: controller.signal,
+      });
+      const rawText = await res.text().catch(() => '');
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        parsed = null;
+      }
+      const explicitFailure =
+        parsed !== null &&
+        (parsed.status === false ||
+          parsed.success === false ||
+          parsed.ok === false ||
+          String(parsed.status || '').toLowerCase() === 'error' ||
+          String(parsed.status || '').toLowerCase() === 'failed');
+
+      if (!res.ok || explicitFailure) {
+        const msg =
+          (parsed && (parsed.message || parsed.error || parsed.detail)) ||
+          rawText.slice(0, 140) ||
+          `HTTP ${res.status}`;
+        return { sent: false, provider, error: `Prism Swift error: ${String(msg)}` };
+      }
+      return { sent: true, provider };
+    }
+
+    if (provider === 'fast2sms') {
+      const apiKey = (process.env.FAST2SMS_API_KEY || '').trim();
+      const primaryPayload = buildFast2SmsPayload({
+        last10: params.last10,
+        otpCode: params.otpCode,
+        messageText: params.text,
+        route: process.env.FAST2SMS_ROUTE,
+        senderId: process.env.FAST2SMS_SENDER_ID,
+        templateId: process.env.FAST2SMS_TEMPLATE_ID,
+      });
+      const firstAttempt = await sendSingleFast2SmsAttempt(apiKey, primaryPayload, controller.signal);
+      if (firstAttempt.ok) {
+        return { sent: true, provider };
+      }
+
+      // If OTP/DLT route failed (for example Website Verification/DLT not yet approved on account),
+      // automatically retry with Quick SMS ('q') so Fast2SMS still succeeds reliably.
+      if (primaryPayload.route !== 'q') {
+        const quickFallbackPayload = buildFast2SmsPayload({
+          last10: params.last10,
+          otpCode: params.otpCode,
+          messageText: params.text,
+        });
+        const retryAttempt = await sendSingleFast2SmsAttempt(
+          apiKey,
+          quickFallbackPayload,
+          controller.signal
+        );
+        if (retryAttempt.ok) {
+          return { sent: true, provider };
+        }
+        return {
+          sent: false,
+          provider,
+          error: `${firstAttempt.error || 'Fast2SMS failed'} | Quick retry: ${retryAttempt.error || 'failed'}`,
+        };
+      }
+
+      return { sent: false, provider, error: firstAttempt.error };
+    }
+
     if (provider === 'twilio') {
       const sid = process.env.TWILIO_ACCOUNT_SID!;
       const token = process.env.TWILIO_AUTH_TOKEN!;
       const from = process.env.TWILIO_FROM_NUMBER!;
       const basicAuth = Buffer.from(`${sid}:${token}`).toString('base64');
-      const body = new URLSearchParams({ To: e164, From: from, Body: text });
+      const body = new URLSearchParams({ To: params.e164, From: from, Body: params.text });
       const res = await fetch(
         `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
         {
@@ -148,49 +320,13 @@ export async function dispatchSmsOtp(
         },
         body: JSON.stringify({
           template_id: templateId,
-          mobile: cleanDigits,
-          otp: otpCode,
+          mobile: params.cleanDigits,
+          otp: params.otpCode,
         }),
         signal: controller.signal,
       });
       if (!res.ok) {
         return { sent: false, provider, error: `MSG91 responded with ${res.status}` };
-      }
-      return { sent: true, provider };
-    }
-
-    if (provider === 'fast2sms') {
-      const apiKey = process.env.FAST2SMS_API_KEY!.trim();
-      const payload = buildFast2SmsPayload({
-        last10,
-        otpCode,
-        messageText: text,
-        route: process.env.FAST2SMS_ROUTE,
-        senderId: process.env.FAST2SMS_SENDER_ID,
-        templateId: process.env.FAST2SMS_TEMPLATE_ID,
-      });
-      const res = await fetch('https://www.fast2sms.com/dev/bulkV2', {
-        method: 'POST',
-        headers: {
-          Authorization: apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      let data: { return?: boolean; message?: string | string[] } | null = null;
-      try {
-        data = (await res.json()) as { return?: boolean; message?: string | string[] };
-      } catch {
-        data = null;
-      }
-      if (!res.ok || data?.return !== true) {
-        const detail = Array.isArray(data?.message)
-          ? data.message.join(' ')
-          : typeof data?.message === 'string'
-            ? data.message
-            : `HTTP ${res.status}`;
-        return { sent: false, provider, error: `Fast2SMS error: ${detail}` };
       }
       return { sent: true, provider };
     }
@@ -205,8 +341,8 @@ export async function dispatchSmsOtp(
         },
         body: JSON.stringify({
           route: 'otp',
-          variables_values: otpCode,
-          numbers: last10,
+          variables_values: params.otpCode,
+          numbers: params.last10,
         }),
         signal: controller.signal,
       });
@@ -226,6 +362,49 @@ export async function dispatchSmsOtp(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Dispatches a numeric OTP across configured server-side SMS gateways with automatic failover.
+ * Supports Prism Swift (`PRISMSWIFT_TOKEN`), Fast2SMS (`FAST2SMS_API_KEY`), Twilio, MSG91, and Fast2Factor.
+ * All API credentials remain strictly in server environment variables.
+ */
+export async function dispatchSmsOtp(
+  phoneE164: string,
+  otpCode: string,
+  customMessage?: string
+): Promise<SmsDispatchResult> {
+  const providers = getConfiguredSmsProviders();
+  if (providers.length === 0) {
+    return { sent: false, provider: null };
+  }
+  const cleanDigits = formatIndianSmsDigits(phoneE164);
+  const last10 = cleanDigits.slice(-10);
+  const e164 = `+${cleanDigits}`;
+  const text = customMessage || `${otpCode} is your Kollur Kart verification code. Valid for 10 minutes.`;
+
+  const errors: string[] = [];
+  for (const provider of providers) {
+    const attempt = await dispatchToSingleProvider(provider, {
+      cleanDigits,
+      last10,
+      e164,
+      otpCode,
+      text,
+    });
+    if (attempt.sent) {
+      return attempt;
+    }
+    if (attempt.error) {
+      errors.push(`${provider}: ${attempt.error}`);
+    }
+  }
+
+  return {
+    sent: false,
+    provider: providers[0],
+    error: errors.join(' | ') || 'All configured SMS providers failed.',
+  };
 }
 
 /**

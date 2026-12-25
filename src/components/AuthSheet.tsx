@@ -23,6 +23,7 @@ import {
 } from '../lib/api';
 import { playClickTick } from '../lib/audio';
 import { resolveAssetUrl } from '../lib/imageUpload';
+import { isAndroidWebViewRuntime } from '../lib/upi';
 import { useScrollLock } from '../lib/useScrollLock';
 import type { Dictionary } from '../lib/i18n';
 import type { PortalRole, SavedUserProfile } from '../types/schema';
@@ -136,6 +137,25 @@ export function AuthSheet({
       setOtpChannel(preferredChannel === 'whatsapp' || (!res.sms_sent && res.openwa_sent) ? 'whatsapp' : 'sms');
       setStep('otp');
       setOtp('');
+
+      if (preferredChannel === 'whatsapp' && res.whatsapp_url && typeof window !== 'undefined') {
+        const targetUrl = res.whatsapp_url;
+        if (isAndroidWebViewRuntime()) {
+          window.location.href = targetUrl;
+        } else {
+          const opened = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+          if (!opened) {
+            const link = document.createElement('a');
+            link.href = targetUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in. Please check your mobile number.');
     } finally {

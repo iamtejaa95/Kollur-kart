@@ -44,6 +44,7 @@ import {
 import { NeonDatabase } from './server/db.ts';
 import {
   dispatchSmsOtp,
+  getConfiguredSmsProviders,
   getSmsProviderName,
   isSmsConfigured,
   verifyNeonWebhookSignature,
@@ -988,6 +989,8 @@ async function startServer() {
       openwa_configured: Boolean(process.env.OPENWA_BASE_URL || process.env.WHATSAPP_GATEWAY_URL),
       sms_configured: isSmsConfigured(),
       sms_provider: getSmsProviderName(),
+      sms_providers: getConfiguredSmsProviders(),
+      supabase_configured: supabaseMirror.isConfigured(),
     });
   });
 

@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   buildFast2SmsPayload,
+  buildPrismSwiftFields,
   formatIndianSmsDigits,
+  getConfiguredSmsProviders,
   getSmsProviderName,
   toE164Phone,
   verifyNeonWebhookSignature,
@@ -15,7 +17,7 @@ test('formatIndianSmsDigits and toE164Phone normalize 10-digit Indian numbers', 
   assert.equal(toE164Phone('9876543210'), '+919876543210');
 });
 
-test('getSmsProviderName detects Twilio, MSG91, Fast2SMS, Fast2Factor, or null', () => {
+test('getSmsProviderName and getConfiguredSmsProviders detect Twilio, MSG91, Fast2SMS, Prism Swift, Fast2Factor, or null', () => {
   const saved = { ...process.env };
   try {
     delete process.env.TWILIO_ACCOUNT_SID;
@@ -25,13 +27,21 @@ test('getSmsProviderName detects Twilio, MSG91, Fast2SMS, Fast2Factor, or null',
     delete process.env.MSG91_TEMPLATE_ID;
     delete process.env.FAST2SMS_API_KEY;
     delete process.env.FAST2FACTOR_API_KEY;
+    delete process.env.PRISMSWIFT_TOKEN;
+    delete process.env.SMS_PRIMARY_PROVIDER;
     assert.equal(getSmsProviderName(), null);
+    assert.deepEqual(getConfiguredSmsProviders(), []);
 
     process.env.FAST2FACTOR_API_KEY = 'demo-f2f';
     assert.equal(getSmsProviderName(), 'fast2factor');
 
+    process.env.PRISMSWIFT_TOKEN = 'demo-ps';
+    assert.equal(getSmsProviderName(), 'prismswift');
+    assert.deepEqual(getConfiguredSmsProviders(), ['prismswift', 'fast2factor']);
+
     process.env.FAST2SMS_API_KEY = 'demo-f2s';
     assert.equal(getSmsProviderName(), 'fast2sms');
+    assert.deepEqual(getConfiguredSmsProviders(), ['prismswift', 'fast2sms', 'fast2factor']);
 
     process.env.MSG91_AUTH_KEY = 'auth';
     process.env.MSG91_TEMPLATE_ID = 'tpl';
@@ -44,6 +54,21 @@ test('getSmsProviderName detects Twilio, MSG91, Fast2SMS, Fast2Factor, or null',
   } finally {
     process.env = saved;
   }
+});
+
+test('buildPrismSwiftFields formats token, otp, and E.164 tonumber cleanly', () => {
+  assert.deepEqual(
+    buildPrismSwiftFields({
+      token: ' sample-token ',
+      otpCode: ' 4321 ',
+      toNumberE164: '9876543210',
+    }),
+    {
+      token: 'sample-token',
+      otp: '4321',
+      tonumber: '+919876543210',
+    }
+  );
 });
 
 test('buildFast2SmsPayload supports Quick SMS, OTP route, and DLT route', () => {

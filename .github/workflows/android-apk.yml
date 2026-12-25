@@ -221,11 +221,14 @@ jobs:
                 "        <intent><action android:name=\"android.intent.action.VIEW\" /><data android:scheme=\"phonepe\" /></intent>",
                 "        <intent><action android:name=\"android.intent.action.VIEW\" /><data android:scheme=\"paytmmp\" /></intent>",
                 "        <intent><action android:name=\"android.intent.action.VIEW\" /><data android:scheme=\"fampay\" /></intent>",
+                "        <intent><action android:name=\"android.intent.action.VIEW\" /><data android:scheme=\"whatsapp\" /></intent>",
                 "        <package android:name=\"com.google.android.apps.nbu.paisa.user\" />",
                 "        <package android:name=\"com.phonepe.app\" />",
                 "        <package android:name=\"net.one97.paytm\" />",
                 "        <package android:name=\"com.fampay.in\" />",
                 "        <package android:name=\"in.org.npci.upiapp\" />",
+                "        <package android:name=\"com.whatsapp\" />",
+                "        <package android:name=\"com.whatsapp.w4b\" />",
                 "    </queries>"
               ].join("\n");
               xml = xml.replace("</manifest>", `${queriesBlock}\n</manifest>`);
@@ -402,11 +405,30 @@ jobs:
                   }
 
                   if ("upi".equals(scheme) || "tez".equals(scheme) || "phonepe".equals(scheme)
-                          || "paytmmp".equals(scheme) || "fampay".equals(scheme)) {
+                          || "paytmmp".equals(scheme) || "fampay".equals(scheme) || "whatsapp".equals(scheme)) {
                       try {
                           Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                           intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                           startActivity(intent);
+                      } catch (ActivityNotFoundException ignored) {}
+                      return true;
+                  }
+
+                  String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                  if ("api.whatsapp.com".equals(host) || "wa.me".equals(host) || "chat.whatsapp.com".equals(host)) {
+                      String encodedQuery = uri.getEncodedQuery();
+                      if ("api.whatsapp.com".equals(host) && encodedQuery != null && !encodedQuery.isEmpty()) {
+                          try {
+                              Intent waIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://send?" + encodedQuery));
+                              waIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(waIntent);
+                              return true;
+                          } catch (ActivityNotFoundException ignored) {}
+                      }
+                      try {
+                          Intent browserIntent = new Intent(Intent.ACTION_VIEW, uri);
+                          browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(browserIntent);
                       } catch (ActivityNotFoundException ignored) {}
                       return true;
                   }
