@@ -129,5 +129,9 @@ test('computeContinuousOrderProgress advances smoothly across morph stages and l
   assert.ok(halfway.progressPct < arrived.progressPct);
   assert.equal(arrived.progressPct, 96);
   assert.equal(farOvershoot.progressPct, 62);
+  assert.equal(arrived.arrivalTimeLabel, 'Arriving now');
+  assert.match(halfway.arrivalTimeLabel, /^Arrives \d{1,2}:\d{2}\s?(AM|PM)$/i);
+  assert.doesNotMatch(halfway.shortHint, /live gps|m away/i);
+  assert.doesNotMatch(delivered.arrivalTimeLabel, /\blive\b/i);
 });
 

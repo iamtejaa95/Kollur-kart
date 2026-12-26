@@ -21,10 +21,9 @@ interface OrderProgressBarProps {
 }
 
 /**
- * Compact floating bottom progress bar shown on Home & non-Orders views
- * whenever a customer's order has been confirmed by the shop.
- * Features a continuous GPU-accelerated track with a shape-morphing icon
- * synced to live rider GPS coordinates.
+ * Minimal floating bottom progress bar shown outside Orders whenever an order
+ * is confirmed. Displays the current stage, estimated arrival clock time, and
+ * animated Pinterest-style cutout progress track — zero order-code hashes.
  */
 export function OrderProgressBar({
   order,
@@ -44,17 +43,11 @@ export function OrderProgressBar({
   if (!meta || !progress) return null;
 
   const shopLabel = shop ? pickText(shop.name_i18n, lang) : 'Your shop';
-  const minimalSubtitle =
-    order.status === 'out_for_delivery'
-      ? progress.hasLiveGps && progress.distanceMeters !== null && progress.distanceMeters <= 60
-        ? 'Arriving at your door'
-        : `${shopLabel} · On the way`
-      : shopLabel;
 
   return (
     <aside
       data-testid="confirmed-order-progress-bar"
-      aria-label={`Order ${order.order_code} progress: ${meta.label}`}
+      aria-label={`Order progress: ${meta.label}, ${progress.arrivalTimeLabel}`}
       className={`fixed inset-x-3 md:inset-x-auto md:end-5 md:w-[372px] z-40 kk-card-morph-in ${
         hasCartBar ? 'bottom-[198px] md:bottom-[204px]' : 'bottom-[78px] md:bottom-6'
       }`}
@@ -77,7 +70,7 @@ export function OrderProgressBar({
             className="min-w-0 flex-1 flex items-center justify-between gap-2.5 text-start cursor-pointer min-h-[40px]"
           >
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5 min-w-0">
+              <span className="flex items-center justify-between gap-2 min-w-0">
                 <span
                   className="text-xs font-bold truncate"
                   style={{ color: 'var(--kk-ink)' }}
@@ -85,18 +78,18 @@ export function OrderProgressBar({
                   {meta.label}
                 </span>
                 <span
-                  className="text-[10px] font-semibold shrink-0 tabular-nums"
-                  style={{ color: 'var(--kk-ink-subtle)' }}
+                  className="text-[11px] font-semibold shrink-0 tabular-nums"
+                  style={{ color: 'var(--kk-primary)' }}
                   dir="ltr"
                 >
-                  #{order.order_code}
+                  {progress.arrivalTimeLabel}
                 </span>
               </span>
               <span
                 className="block text-[11px] truncate mt-0.5 tabular-nums"
                 style={{ color: 'var(--kk-ink-muted)' }}
               >
-                {minimalSubtitle}
+                {shopLabel}
                 {order.delivery_pin ? ` · PIN ${order.delivery_pin}` : ''}
               </span>
             </span>
@@ -116,7 +109,7 @@ export function OrderProgressBar({
           </button>
         </div>
 
-        {/* Continuous shape-morphing progress bar driven by live GPS */}
+        {/* Continuous animated cutout progress track */}
         <MorphingOrderProgress progress={progress} compact />
       </div>
     </aside>

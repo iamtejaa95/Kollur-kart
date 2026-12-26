@@ -60,6 +60,61 @@
   --kk-status-red: #C83A3A;
   --kk-status-red-soft: #F9DDD8;
 
+  /* Illustrated Kollur 2BHK Colony Map (Light — Warm Cream & Olive Postcard) */
+  --kk-colony-bg: #F4EFE2;
+  --kk-colony-frame: #EAE1CE;
+  --kk-colony-road: #FCF9F2;
+  --kk-colony-road-edge: #DDD2BC;
+  --kk-colony-park: #D9E6BE;
+  --kk-colony-park-deep: #C3D79E;
+  --kk-colony-pond: #B9D8CC;
+  --kk-colony-zone: #EFE9D7;
+  --kk-colony-zone-active: #E1EBC7;
+  --kk-colony-zone-stroke: #B8AE8F;
+  --kk-colony-block: #CEC3A8;
+  --kk-colony-block-roof: #F7F2E4;
+  --kk-colony-block-active: #4D6A26;
+  --kk-colony-block-shadow: rgba(54, 46, 26, 0.17);
+  --kk-colony-tree: #6F8B42;
+  --kk-colony-tree-light: #93AE5E;
+  --kk-colony-tree-shadow: rgba(48, 56, 24, 0.14);
+  --kk-colony-cloud: rgba(255, 252, 244, 0.72);
+  --kk-colony-route-core: #2B3C18;
+  --kk-colony-route-glow: #A4C946;
+  --kk-colony-label: #2B3A19;
+  --kk-colony-label-muted: #5F644B;
+
+  /* Artistic Pinterest Kollur Township Map (Light — Warm Parchment, Sandstone & Botanical Olive) */
+  --kk-candy-canvas: #F6EFE0;
+  --kk-candy-township: #EFE5D0;
+  --kk-candy-turf: #D5E0BE;
+  --kk-candy-turf-stroke: #B8C79B;
+  --kk-candy-road: #FCF9F1;
+  --kk-candy-road-edge: #CABEA4;
+  --kk-candy-orr: #E4D6B8;
+  --kk-candy-orr-edge: #C2B08B;
+  --kk-candy-pad-cream: #FAF3E4;
+  --kk-candy-pad-butter: #E8DEC8;
+  --kk-candy-pad-sage: #CEDCB3;
+  --kk-candy-pad-peach: #DFD2B8;
+  --kk-candy-pad-bevel: #B9AA8B;
+  --kk-candy-pad-bevel-sage: #9FB17E;
+  --kk-candy-pad-stroke: rgba(46, 56, 26, 0.16);
+  --kk-candy-pad-shadow: rgba(48, 42, 24, 0.14);
+  --kk-candy-park: #C6D8A4;
+  --kk-candy-route-case: #253415;
+  --kk-candy-route-glow: #6D8C2B;
+  --kk-candy-route-dash: #FAF6E6;
+  --kk-candy-hub-teal: #345222;
+  --kk-candy-hub-butter: #5B762D;
+  --kk-candy-hub-peach: #476326;
+  --kk-candy-hub-active-ink: #FAF4E6;
+  --kk-candy-home: #2E4718;
+  --kk-candy-ink: #202C12;
+  --kk-candy-ink-soft: #596045;
+  --kk-candy-strip: #FAF3E4;
+  --kk-candy-strip-border: rgba(46, 56, 26, 0.15);
+
   /* Light Mode Cart Sheet — warm textured cream + light brownish sandstone notched sheet */
   --kk-cart-shell: linear-gradient(180deg, #EDE1CC 0%, #DFCFAF 100%);
   --kk-cart-deep: #FBF4E6;
@@ -172,6 +227,61 @@
     --kk-status-amber-soft: #382E18;
     --kk-status-red: #F48383;
     --kk-status-red-soft: #431D1D;
+
+    /* Illustrated Kollur 2BHK Colony Map (Dark — Moonlit Deep Botanical Olive) */
+    --kk-colony-bg: #151C0F;
+    --kk-colony-frame: #1E2816;
+    --kk-colony-road: #2B3621;
+    --kk-colony-road-edge: #38462A;
+    --kk-colony-park: #22321A;
+    --kk-colony-park-deep: #2C4120;
+    --kk-colony-pond: #213C35;
+    --kk-colony-zone: #1C2514;
+    --kk-colony-zone-active: #27361B;
+    --kk-colony-zone-stroke: #3F522C;
+    --kk-colony-block: #324026;
+    --kk-colony-block-roof: #425432;
+    --kk-colony-block-active: #9BC04E;
+    --kk-colony-block-shadow: rgba(0, 0, 0, 0.36);
+    --kk-colony-tree: #4A6A2C;
+    --kk-colony-tree-light: #6F9140;
+    --kk-colony-tree-shadow: rgba(0, 0, 0, 0.32);
+    --kk-colony-cloud: rgba(188, 210, 146, 0.12);
+    --kk-colony-route-core: #CBE57C;
+    --kk-colony-route-glow: #8CAE46;
+    --kk-colony-label: #EEF4DC;
+    --kk-colony-label-muted: #A9B891;
+
+    /* Artistic Pinterest Kollur Township Map (Dark — Moonlit Deep Botanical Olive & Moss) */
+    --kk-candy-canvas: #131A0E;
+    --kk-candy-township: #1A2313;
+    --kk-candy-turf: #213018;
+    --kk-candy-turf-stroke: #344825;
+    --kk-candy-road: #2B3920;
+    --kk-candy-road-edge: #3D4F2D;
+    --kk-candy-orr: #353F25;
+    --kk-candy-orr-edge: #4E5D35;
+    --kk-candy-pad-cream: #293420;
+    --kk-candy-pad-butter: #2F3C23;
+    --kk-candy-pad-sage: #263A1F;
+    --kk-candy-pad-peach: #333C26;
+    --kk-candy-pad-bevel: #161F10;
+    --kk-candy-pad-bevel-sage: #182712;
+    --kk-candy-pad-stroke: rgba(214, 228, 184, 0.12);
+    --kk-candy-pad-shadow: rgba(0, 0, 0, 0.38);
+    --kk-candy-park: #273D1C;
+    --kk-candy-route-case: #0F170A;
+    --kk-candy-route-glow: #9EC052;
+    --kk-candy-route-dash: #F5F7E6;
+    --kk-candy-hub-teal: #8CAE46;
+    --kk-candy-hub-butter: #A8C75B;
+    --kk-candy-hub-peach: #97B84F;
+    --kk-candy-hub-active-ink: #131A0E;
+    --kk-candy-home: #B4D467;
+    --kk-candy-ink: #EEF3DF;
+    --kk-candy-ink-soft: #AAB993;
+    --kk-candy-strip: #1A2413;
+    --kk-candy-strip-border: rgba(214, 228, 184, 0.12);
 
     /* Dark Mode Cart & Checkout — dedicated deep botanical olive forest palette */
     --kk-cart-shell: linear-gradient(180deg, #1E2914 0%, #131B0B 100%);
@@ -514,9 +624,9 @@ html[lang="ur"] .kk-poster-word {
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(164, 190, 96, 0.42) 0%,
-    rgba(182, 204, 124, 0.28) 38%,
-    rgba(218, 224, 186, 0.14) 68%,
+    rgba(239, 229, 212, 0.94) 0%,
+    rgba(229, 222, 200, 0.86) 44%,
+    rgba(239, 229, 212, 0.54) 74%,
     rgba(239, 229, 212, 0.0) 100%
   );
   -webkit-backdrop-filter: blur(16px) saturate(135%);
@@ -620,9 +730,9 @@ html[lang="ur"] .kk-poster-word {
 :root[data-theme="dark"] .kk-glass-bar::before {
   background: linear-gradient(
     180deg,
-    rgba(68, 92, 34, 0.46) 0%,
-    rgba(46, 64, 24, 0.30) 42%,
-    rgba(24, 34, 15, 0.14) 72%,
+    rgba(20, 26, 15, 0.95) 0%,
+    rgba(24, 34, 15, 0.88) 46%,
+    rgba(18, 23, 13, 0.56) 76%,
     rgba(18, 23, 13, 0.0) 100%
   );
   -webkit-backdrop-filter: blur(16px) saturate(135%);
@@ -1302,6 +1412,86 @@ html[lang="ur"] .kk-poster-word {
   animation: kkDestBeacon 2.2s ease-in-out infinite;
 }
 
+/* Pinterest-style Illustrated Kollur 2BHK Colony Map animations */
+@keyframes kkCloudDriftA {
+  0%, 100% { transform: translate3d(-12px, 0, 0); }
+  50% { transform: translate3d(18px, -2px, 0); }
+}
+
+@keyframes kkCloudDriftB {
+  0%, 100% { transform: translate3d(14px, 0, 0); }
+  50% { transform: translate3d(-16px, 2px, 0); }
+}
+
+@keyframes kkTreeShadowSway {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(1.6px, 1px, 0) scale(1.06); }
+}
+
+@keyframes kkIllustratedRouteGlow {
+  0% { stroke-dashoffset: 36; }
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes kkHomePinFloat {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -3.5px, 0); }
+}
+
+@keyframes kkHomePinRipple {
+  0% { transform: scale(0.65); opacity: 0.65; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+
+@keyframes kkScooterGlideBob {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -2.2px, 0); }
+}
+
+.kk-colony-cloud-a {
+  animation: kkCloudDriftA 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+.kk-colony-cloud-b {
+  animation: kkCloudDriftB 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.kk-colony-tree-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kkTreeShadowSway 6.5s ease-in-out infinite;
+}
+
+.kk-colony-route-dash {
+  animation: kkIllustratedRouteGlow 1.3s linear infinite;
+}
+
+.kk-colony-pin-float {
+  animation: kkHomePinFloat 2.1s ease-in-out infinite;
+}
+
+.kk-colony-pin-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kkHomePinRipple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.kk-colony-scooter-bob {
+  animation: kkScooterGlideBob 0.9s ease-in-out infinite;
+}
+
+.kk-colony-svg-camera {
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.kk-candy-scooter-glide {
+  transition: transform 850ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
 /* Notched Cart Sheet (textured warm cream + light brownish in Light, deep olive forest in Dark) */
 .kk-cart-deep-sheet {
   background:
@@ -1745,7 +1935,7 @@ body {
 /* Continuous GPU-composited shape-morphing order progress track */
 .kk-progress-fill {
   background: linear-gradient(90deg, #32441F 0%, #6E8A26 62%, #A4C23F 100%);
-  transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 950ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: width;
 }
 
@@ -1776,15 +1966,15 @@ body {
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(255, 252, 232, 0.62) 50%,
+    rgba(255, 252, 232, 0.56) 50%,
     transparent 100%
   );
-  animation: kk-gleam-flow 1.45s linear infinite;
+  animation: kk-gleam-flow 1.85s linear infinite;
   will-change: transform;
 }
 
 .kk-progress-mover {
-  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 950ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
@@ -1917,8 +2107,228 @@ body {
   animation: kk-ride-bounce 0.85s ease-in-out infinite;
 }
 
+/* Smooth shape-morphing cutout animations & organic backdrop morphing */
+@keyframes kkCutoutMorphPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.42, 0.32) rotate(-10deg);
+  }
+  48% {
+    opacity: 1;
+    transform: translate(-50%, -57%) scale(1.16, 0.94) rotate(3deg);
+  }
+  74% {
+    transform: translate(-50%, -49%) scale(0.96, 1.04) rotate(-1.2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1, 1) rotate(0deg);
+  }
+}
+
+@keyframes kkCutoutBurstRing {
+  0% {
+    opacity: 0.64;
+    transform: translate(-50%, -50%) scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.95);
+  }
+}
+
+@keyframes kkCutoutSpark {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  32% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx, 18px)), calc(-50% + var(--dy, -18px))) scale(0.9);
+  }
+}
+
+@keyframes kkAuraMorphBreathe {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.07, 0.95) rotate(6deg);
+  }
+}
+
+@keyframes kkStageConfirmBob {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50% { transform: translate3d(0, -2.5px, 0) rotate(2deg) scale(1.03); }
+}
+
+@keyframes kkStagePackSquash {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  45% { transform: translate3d(0, 1px, 0) scale(1.04, 0.96); }
+  75% { transform: translate3d(0, -2.5px, 0) scale(0.97, 1.03); }
+}
+
+@keyframes kkStageBikeHum {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(0.6px, -1.5px, 0) rotate(-1.5deg); }
+}
+
+@keyframes kkStageRideGlide {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0.5deg) scale(1); }
+  50% { transform: translate3d(1px, -2.4px, 0) rotate(-1.4deg) scale(1.025, 0.98); }
+}
+
+@keyframes kkStageTickBloom {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+  50% { transform: translate3d(0, -2px, 0) scale(1.06) rotate(2deg); }
+}
+
+@keyframes kkMapRiderFloat {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(0, -2.5px, 0) scale(1.03); }
+}
+
+@keyframes kkMapDriverRipple {
+  0% { opacity: 0.65; transform: translate(-50%, -50%) scale(0.5); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(2.05); }
+}
+
+.kk-morph-aura {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+  background: rgba(140, 174, 70, 0.22);
+  border: 1px solid rgba(110, 138, 38, 0.26);
+  transform: translate(-50%, -50%);
+  transition:
+    border-radius 620ms cubic-bezier(0.22, 1.24, 0.36, 1),
+    width 540ms cubic-bezier(0.22, 1.24, 0.36, 1),
+    height 540ms cubic-bezier(0.22, 1.24, 0.36, 1),
+    background-color 420ms ease,
+    border-color 420ms ease;
+  animation: kkAuraMorphBreathe 2.8s ease-in-out infinite;
+  will-change: transform, border-radius;
+}
+
+.kk-morph-aura[data-stage="confirmed"] {
+  border-radius: 38% 62% 52% 48% / 46% 38% 62% 54%;
+}
+
+.kk-morph-aura[data-stage="packing"] {
+  border-radius: 26% 74% 30% 70% / 68% 28% 72% 32%;
+}
+
+.kk-morph-aura[data-stage="ready_bike"] {
+  border-radius: 64% 36% 42% 58% / 46% 58% 42% 54%;
+}
+
+.kk-morph-aura[data-stage="riding"] {
+  border-radius: 52% 48% 36% 64% / 58% 42% 58% 42%;
+  background: rgba(140, 174, 70, 0.28);
+}
+
+.kk-morph-aura[data-stage="delivered"] {
+  border-radius: 50%;
+  background: rgba(62, 142, 59, 0.22);
+  border-color: rgba(62, 142, 59, 0.38);
+}
+
+.kk-cutout-anchor {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translate(-50%, -50%);
+  animation: kkCutoutMorphPop 680ms cubic-bezier(0.22, 1.28, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.kk-cutout-burst {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 999px;
+  border: 2px solid #8CAE46;
+  animation: kkCutoutBurstRing 860ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+}
+
+.kk-cutout-spark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #8CAE46;
+  animation: kkCutoutSpark 820ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+}
+
+.kk-cutout-img {
+  display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 7px rgba(32, 42, 16, 0.16));
+  will-change: transform;
+}
+
+:root[data-theme="dark"] .kk-cutout-img {
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45)) drop-shadow(0 0 5px rgba(180, 212, 103, 0.14));
+}
+
+.kk-cutout-stage-confirmed {
+  animation: kkStageConfirmBob 2.3s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.kk-cutout-stage-packing {
+  animation: kkStagePackSquash 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.kk-cutout-stage-ready_bike {
+  animation: kkStageBikeHum 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.kk-cutout-stage-riding {
+  animation: kkStageRideGlide 1.15s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.kk-cutout-stage-delivered {
+  animation: kkStageTickBloom 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.kk-map-driver-bob {
+  animation: kkMapRiderFloat 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  will-change: transform;
+}
+
+.kk-map-driver-ripple {
+  animation: kkMapDriverRipple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.kk-map-scooter-glide {
+  transition:
+    left 1.3s cubic-bezier(0.22, 1, 0.36, 1),
+    top 1.3s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: left, top;
+}
+
+.kk-map-heading-turn {
+  transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.kk-cutout-anchor .kk-rider-streak,
+.kk-map-driver-bob .kk-rider-streak,
 .kk-anim-ride[data-active="true"] .kk-rider-streak {
-  animation: kk-streak-pulse 0.85s ease-in-out infinite;
+  animation: kk-streak-pulse 1.05s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1954,6 +2364,24 @@ body {
   .kk-map-radar-ring,
   .kk-map-rider-bob,
   .kk-map-dest-beacon,
+  .kk-colony-cloud-a,
+  .kk-colony-cloud-b,
+  .kk-colony-tree-shadow,
+  .kk-colony-route-dash,
+  .kk-colony-pin-float,
+  .kk-colony-pin-ripple,
+  .kk-colony-scooter-bob,
+  .kk-cutout-anchor,
+  .kk-cutout-burst,
+  .kk-cutout-spark,
+  .kk-cutout-stage-confirmed,
+  .kk-cutout-stage-packing,
+  .kk-cutout-stage-ready_bike,
+  .kk-cutout-stage-riding,
+  .kk-cutout-stage-delivered,
+  .kk-map-driver-bob,
+  .kk-map-driver-ripple,
+  .kk-morph-aura,
   .kk-qty-stepper[data-active="true"] {
     animation: none !important;
   }
@@ -1976,6 +2404,9 @@ body {
   .kk-free-bar-fill,
   .kk-progress-fill,
   .kk-progress-mover,
+  .kk-morph-aura,
+  .kk-map-scooter-glide,
+  .kk-map-heading-turn,
   .kk-morph-badge,
   .kk-morph-icon-layer {
     transition-duration: 0ms !important;

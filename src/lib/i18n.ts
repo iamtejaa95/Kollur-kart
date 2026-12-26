@@ -121,7 +121,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
   en: {
     brand: 'Kollur Kart',
     navShop: 'Catalog',
-    navMap: 'Map',
+    navMap: 'Shops',
     navOrders: 'Orders',
     navPortals: 'Portals',
     signIn: 'Sign In',
@@ -130,7 +130,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
     heroSubtitle:
       'Delivery exclusively inside Kollur Double Bedroom (17,000 flats across Complex 1–3) with zero ads, transparent rupee bills, and 3-minute shop confirmation.',
     heroCta: 'Browse Essentials',
-    heroMapCta: 'View Complex Map',
+    heroMapCta: 'Browse Complex Shops',
     deliveryComplexLabel: 'Delivering to',
     flatLabel: 'Block & Flat',
     searchPlaceholder: 'Search rice, milk, vegetables, dal...',
@@ -195,7 +195,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
       cancelled: 'Cancelled',
     },
     mapTitle: 'Complex 1–3 Shop Directory',
-    mapSubtitle: 'Pick a shop across Complex 1 (Blocks 1–40), Complex 2 (41–80), and Complex 3 (81–118). Zero complex charges.',
+    mapSubtitle: 'Pick a neighborhood shop inside Complex 1, Complex 2, or Complex 3. Zero complex charges.',
     filterByShop: 'Shop filter',
     allShops: 'All Shops',
     shopClosed: 'Closed',

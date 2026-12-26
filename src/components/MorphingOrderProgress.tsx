@@ -1,4 +1,8 @@
-import { Check, Package } from 'lucide-react';
+import stickerConfirmed from '../assets/images/sticker_stage_confirmed.png';
+import stickerPacking from '../assets/images/sticker_stage_packing.png';
+import stickerBike from '../assets/images/sticker_stage_bike.png';
+import stickerRiding from '../assets/images/sticker_stage_riding.png';
+import stickerDone from '../assets/images/sticker_stage_done.png';
 import type { ContinuousOrderProgress, MorphStage } from '../lib/orderProgress';
 
 interface MorphingOrderProgressProps {
@@ -9,65 +13,25 @@ interface MorphingOrderProgressProps {
   riderName?: string | null;
 }
 
-function StageBikeIcon({ size }: { size: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="6.2" cy="17.2" r="3.1" />
-      <circle cx="17.8" cy="17.2" r="3.1" />
-      <path d="M6.2 17.2l3.8-6.4h4.8l3 6.4" />
-      <path d="M10 10.8L8.8 7.6H11" />
-      <path d="M14.8 10.8l1.6-3.4h2.1" />
-    </svg>
-  );
-}
+const STAGE_STICKERS: Record<MorphStage, { src: string; alt: string }> = {
+  confirmed: { src: stickerConfirmed, alt: 'Order confirmed grocery bag' },
+  packing: { src: stickerPacking, alt: 'Fresh vegetables and milk being packed' },
+  ready_bike: { src: stickerBike, alt: 'Olive delivery scooter ready with groceries' },
+  riding: { src: stickerRiding, alt: 'Delivery rider heading to your doorstep' },
+  delivered: { src: stickerDone, alt: 'Delivered checkmark tick' },
+};
 
-function StageRiderIcon({ size }: { size: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {/* Speed streaks */}
-      <path d="M1.8 10h2.8" opacity="0.65" className="kk-rider-streak" />
-      <path d="M1 13.4h2.2" opacity="0.45" className="kk-rider-streak" />
-      {/* Wheels */}
-      <circle cx="7.4" cy="17.6" r="2.7" />
-      <circle cx="18.2" cy="17.6" r="2.7" />
-      {/* Scooter & rider silhouette */}
-      <path d="M7.4 17.6h7.2l2.1-5.6h2.2" />
-      <path d="M10.4 14.5l1.8-4.2 3 1.4" />
-      <circle cx="13.2" cy="7.2" r="1.8" fill="currentColor" stroke="none" />
-      <path d="M7.6 11.4l2.9-1.1" />
-    </svg>
-  );
-}
-
-function getBadgeShapeClass(stage: MorphStage, compact: boolean): string {
-  const base = compact ? 'w-6 h-6' : 'w-8 h-8';
-  return `kk-morph-badge ${base}`;
-}
+const POP_SPARKS: readonly { dx: string; dy: string; size: number; delay: string }[] = [
+  { dx: '-22px', dy: '-18px', size: 6, delay: '0ms' },
+  { dx: '22px', dy: '-16px', size: 5.5, delay: '40ms' },
+  { dx: '-18px', dy: '14px', size: 4.5, delay: '70ms' },
+  { dx: '20px', dy: '13px', size: 5, delay: '90ms' },
+];
 
 /**
- * Continuous GPU-composited order progress track with a moving,
- * shape-morphing icon badge transitioning smoothly from Confirmed -> Packing
- * -> Bike Ready -> Live GPS Riding -> Delivered.
+ * Continuous GPU-composited order progress track powered by hand-painted die-cut
+ * cutout PNG illustrations that smoothly glide across the track, shape-morph pop
+ * at every stage transition, and bloom into a botanical tick upon delivery.
  */
 export function MorphingOrderProgress({
   progress,
@@ -75,56 +39,43 @@ export function MorphingOrderProgress({
   riderName,
 }: MorphingOrderProgressProps) {
   const pct = Math.max(0, Math.min(100, progress.progressPct));
-  const clampedIconPct = compact ? Math.max(6, Math.min(94, pct)) : Math.max(5, Math.min(95, pct));
+  const clampedIconPct = compact ? Math.max(9, Math.min(91, pct)) : Math.max(7, Math.min(93, pct));
   const isDelivered = progress.morphStage === 'delivered';
   const isRiding = progress.morphStage === 'riding';
-  const iconSize = compact ? 13 : 16;
+  const sticker = STAGE_STICKERS[progress.morphStage];
+  const imgSize = compact ? 42 : 58;
+  const burstSize = compact ? 40 : 54;
 
   return (
     <div
-      className={compact ? 'w-full px-3 pt-1 pb-2' : 'w-full space-y-2'}
+      className={compact ? 'w-full px-3 pt-1 pb-2.5' : 'w-full space-y-2.5'}
       data-testid={compact ? 'morph-progress-compact' : 'morph-progress-full'}
       data-morph-stage={progress.morphStage}
     >
       {!compact && (
         <div className="flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="font-semibold truncate"
-              style={{
-                color: isDelivered ? 'var(--kk-status-green)' : 'var(--kk-ink)',
-              }}
-            >
-              {progress.stageLabel}
-            </span>
-            {isRiding && progress.hasLiveGps && (
-              <span
-                className="inline-flex items-center gap-1 text-[11px] font-medium tabular-nums shrink-0"
-                style={{ color: 'var(--kk-accent-ink)' }}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full kk-rider-pulse"
-                  style={{ backgroundColor: 'var(--kk-status-green)' }}
-                  aria-hidden="true"
-                />
-                <span>Live GPS</span>
-              </span>
-            )}
-          </div>
           <span
-            className="text-[11px] tabular-nums truncate text-end"
-            style={{ color: 'var(--kk-ink-muted)' }}
+            className="font-semibold truncate"
+            style={{
+              color: isDelivered ? 'var(--kk-status-green)' : 'var(--kk-ink)',
+            }}
           >
-            {isRiding && riderName && progress.hasLiveGps
-              ? `${riderName} · ~${progress.etaMinutes} min (${progress.distanceMeters} m)`
-              : progress.shortHint}
+            {progress.stageLabel}
+          </span>
+          <span
+            className="text-[11px] font-medium tabular-nums truncate text-end"
+            style={{ color: isDelivered ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)' }}
+          >
+            {isRiding && riderName && progress.arrivalTimeLabel !== 'Arriving now'
+              ? `${riderName} · ${progress.arrivalTimeLabel}`
+              : progress.arrivalTimeLabel}
           </span>
         </div>
       )}
 
-      {/* Continuous track & GPU-translated morphing icon layer */}
+      {/* Continuous track & GPU-translated animated cutout sticker layer */}
       <div
-        className={`relative w-full flex items-center ${compact ? 'h-7' : 'h-9'}`}
+        className={`relative w-full flex items-center ${compact ? 'h-12' : 'h-16'}`}
         role="progressbar"
         aria-label={`Order progress: ${progress.stageLabel}`}
         aria-valuenow={Math.round(pct)}
@@ -133,9 +84,10 @@ export function MorphingOrderProgress({
       >
         {/* Base rounded track */}
         <div
-          className={`relative w-full overflow-hidden rounded-full ${compact ? 'h-1.5' : 'h-2'}`}
+          className={`relative w-full overflow-hidden rounded-full ${compact ? 'h-2' : 'h-2.5'}`}
           style={{
             backgroundColor: 'var(--kk-border-strong)',
+            boxShadow: 'inset 0 1px 2px rgba(32, 42, 16, 0.14)',
           }}
         >
           {/* Smooth filled bar with compositor traveling sheen */}
@@ -150,7 +102,7 @@ export function MorphingOrderProgress({
           </div>
         </div>
 
-        {/* Moving icon container translated strictly on the GPU compositor */}
+        {/* Moving animated cutout sticker container */}
         <div
           className="absolute inset-0 pointer-events-none kk-progress-mover"
           style={{
@@ -158,45 +110,70 @@ export function MorphingOrderProgress({
           }}
           aria-hidden="true"
         >
-          <div
-            className={`flex items-center justify-center ${getBadgeShapeClass(
-              progress.morphStage,
-              compact
-            )}`}
+          {/* Persistent shape-morphing organic botanical backdrop that smoothly transforms across stages */}
+          <span
+            className="kk-morph-aura"
             data-stage={progress.morphStage}
-            data-active={!isDelivered ? 'true' : 'false'}
-          >
-            {/* Crossfading / shape-morphing icon stack */}
+            style={{
+              width: compact ? 38 : 48,
+              height: compact ? 38 : 48,
+            }}
+          />
+
+          {/* Keyed by stage so every transition triggers a silky shape-morph pop + halo burst */}
+          <div key={progress.morphStage} className="kk-cutout-anchor">
+            {/* Expanding botanical halo burst on stage transition */}
             <span
-              className="kk-morph-icon-layer kk-anim-confirm"
-              data-active={progress.morphStage === 'confirmed' ? 'true' : 'false'}
-            >
-              <Check size={iconSize} strokeWidth={2.6} />
-            </span>
-            <span
-              className="kk-morph-icon-layer kk-anim-pack"
-              data-active={progress.morphStage === 'packing' ? 'true' : 'false'}
-            >
-              <Package size={iconSize} strokeWidth={2.2} />
-            </span>
-            <span
-              className="kk-morph-icon-layer kk-anim-bike"
-              data-active={progress.morphStage === 'ready_bike' ? 'true' : 'false'}
-            >
-              <StageBikeIcon size={iconSize + 1} />
-            </span>
-            <span
-              className="kk-morph-icon-layer kk-anim-ride"
-              data-active={progress.morphStage === 'riding' ? 'true' : 'false'}
-            >
-              <StageRiderIcon size={iconSize + 2} />
-            </span>
-            <span
-              className="kk-morph-icon-layer kk-anim-done"
-              data-active={progress.morphStage === 'delivered' ? 'true' : 'false'}
-            >
-              <Check size={iconSize} strokeWidth={3} />
-            </span>
+              className="kk-cutout-burst"
+              style={{ width: burstSize, height: burstSize }}
+            />
+
+            {/* Tiny floating leaf/sparkle dots popping outward on stage change */}
+            {POP_SPARKS.map((sp, i) => (
+              <span
+                key={i}
+                className="kk-cutout-spark"
+                style={
+                  {
+                    width: sp.size,
+                    height: sp.size,
+                    animationDelay: sp.delay,
+                    '--dx': sp.dx,
+                    '--dy': sp.dy,
+                  } as React.CSSProperties
+                }
+              />
+            ))}
+
+            {/* Soft animated wind wisps behind the rider (clear of the bar track) */}
+            {isRiding && (
+              <span className="absolute -left-3.5 top-[28%] flex flex-col gap-1 pointer-events-none opacity-80">
+                <span
+                  className="block w-3 h-[2px] rounded-full kk-rider-streak"
+                  style={{ backgroundColor: '#7D9B41' }}
+                />
+                <span
+                  className="block w-2 h-[2px] rounded-full kk-rider-streak"
+                  style={{ backgroundColor: '#A6BE70', animationDelay: '0.28s' }}
+                />
+              </span>
+            )}
+
+            {/* Minimal edge-less Pinterest cutout PNG with calm per-stage motion */}
+            <img
+              src={sticker.src}
+              alt={sticker.alt}
+              data-testid="progress-cutout-sticker"
+              data-stage={progress.morphStage}
+              width={imgSize}
+              height={imgSize}
+              draggable={false}
+              className={`kk-cutout-img kk-cutout-stage-${progress.morphStage}`}
+              style={{
+                width: imgSize,
+                height: imgSize,
+              }}
+            />
           </div>
         </div>
       </div>

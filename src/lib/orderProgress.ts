@@ -18,7 +18,7 @@ export type MorphStage = 'confirmed' | 'packing' | 'ready_bike' | 'riding' | 'de
 export interface OrderProgressMeta {
   stepIndex: number; // 1..4
   totalSteps: number; // 4
-  progressPct: number; // 25 | 50 | 75 | 100
+  progressPct: number; // 28 | 54 | 78 | 95
   label: string;
   shortHint: string;
   ctaLabel: string;
@@ -36,6 +36,7 @@ export interface ContinuousOrderProgress {
   morphStage: MorphStage;
   stageLabel: string;
   shortHint: string;
+  arrivalTimeLabel: string;
   hasLiveGps: boolean;
   distanceMeters: number | null;
   etaMinutes: number | null;
@@ -55,6 +56,49 @@ function isValidGeoPoint(pt?: { lat?: number | null; lng?: number | null } | nul
       Number.isFinite(pt.lat) &&
       Number.isFinite(pt.lng)
   );
+}
+
+/** Formats a timestamp as a concise 12-hour clock label (e.g. "4:25 PM"). */
+export function formatArrivalClock(timestampMs: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .format(new Date(timestampMs))
+      .toUpperCase();
+  } catch {
+    const d = new Date(timestampMs);
+    const hrs = d.getHours();
+    const mins = String(d.getMinutes()).padStart(2, '0');
+    const period = hrs >= 12 ? 'PM' : 'AM';
+    return `${hrs % 12 || 12}:${mins} ${period}`;
+  }
+}
+
+/** Formats a delivered timestamp nicely (clock time if today, else short date + time). */
+export function formatDeliveredTimestamp(iso?: string | null, nowMs = Date.now()): string {
+  if (!iso) return 'Delivered';
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return 'Delivered';
+  const d = new Date(parsed);
+  const now = new Date(nowMs);
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const time = formatArrivalClock(parsed);
+  if (sameDay) return time;
+  try {
+    const dayStr = new Intl.DateTimeFormat('en-IN', {
+      day: 'numeric',
+      month: 'short',
+    }).format(d);
+    return `${dayStr}, ${time}`;
+  } catch {
+    return time;
+  }
 }
 
 export function isConfirmedActiveOrder(order?: Pick<Order, 'status'> | null): boolean {
@@ -93,7 +137,7 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta | n
         totalSteps: 4,
         progressPct: 28,
         label: 'Order Confirmed',
-        shortHint: 'Shop accepted your order',
+        shortHint: 'Preparing your order',
         ctaLabel: 'Track',
       };
     case 'packing':
@@ -111,7 +155,7 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta | n
         totalSteps: 4,
         progressPct: 78,
         label: 'Ready for Pickup',
-        shortHint: 'Rider arriving at shop',
+        shortHint: 'Rider picking up shortly',
         ctaLabel: 'Track',
       };
     case 'out_for_delivery':
@@ -120,7 +164,7 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta | n
         totalSteps: 4,
         progressPct: 95,
         label: 'Out for Delivery',
-        shortHint: 'Rider is on the way',
+        shortHint: 'On the way',
         ctaLabel: 'Track',
       };
     default:
@@ -129,22 +173,26 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta | n
 }
 
 /**
- * Computes continuous 0..100 progress for the animated shape-morphing order bar.
- * During `out_for_delivery`, advances smoothly from 66% to 96% using live rider
- * Haversine GPS distance between the shop and the customer's apartment block.
+ * Computes continuous 0..100 progress and a calm clock arrival-time label
+ * (e.g., "Arrives 4:25 PM") without cluttering UI with "Live GPS" or meter strings.
  */
 export function computeContinuousOrderProgress(params: {
-  order: Pick<Order, 'status' | 'complex_id' | 'block_tower' | 'rider_location'>;
+  order: Pick<Order, 'status' | 'complex_id' | 'block_tower' | 'rider_location'> & {
+    events?: Order['events'];
+    created_at?: string;
+  };
   shop?: Pick<Shop, 'lat' | 'lng' | 'complex_id'> | null;
   riderLocation?: RiderLocation | GeoPoint | null;
+  nowMs?: number;
 }): ContinuousOrderProgress | null {
-  const { order, shop } = params;
+  const { order, shop, nowMs = Date.now() } = params;
   const activeRiderLoc = params.riderLocation ?? order.rider_location ?? null;
 
   let progressPct: number;
   let morphStage: MorphStage;
   let stageLabel: string;
   let shortHint: string;
+  let arrivalTimeLabel: string;
   let hasLiveGps = false;
   let distanceMeters: number | null = null;
   let etaMinutes: number | null = null;
@@ -153,31 +201,40 @@ export function computeContinuousOrderProgress(params: {
     case 'placed':
       progressPct = 6;
       morphStage = 'confirmed';
-      stageLabel = 'Waiting for Shop';
+      stageLabel = 'Confirming';
       shortHint = 'Sending order to shop';
+      arrivalTimeLabel = 'Confirming';
       break;
     case 'accepted':
       progressPct = 12;
       morphStage = 'confirmed';
       stageLabel = 'Confirmed';
-      shortHint = 'Shop accepted your order';
+      etaMinutes = 18;
+      arrivalTimeLabel = `Arrives ${formatArrivalClock(nowMs + etaMinutes * 60_000)}`;
+      shortHint = arrivalTimeLabel;
       break;
     case 'packing':
       progressPct = 34;
       morphStage = 'packing';
       stageLabel = 'Packing';
-      shortHint = 'Getting your basket ready';
+      etaMinutes = 14;
+      arrivalTimeLabel = `Arrives ${formatArrivalClock(nowMs + etaMinutes * 60_000)}`;
+      shortHint = arrivalTimeLabel;
       break;
     case 'ready_for_pickup':
       progressPct = 56;
       morphStage = 'ready_bike';
-      stageLabel = 'Bike Ready';
-      shortHint = 'Waiting for rider pickup';
+      stageLabel = 'Ready';
+      etaMinutes = 10;
+      arrivalTimeLabel = `Arrives ${formatArrivalClock(nowMs + etaMinutes * 60_000)}`;
+      shortHint = arrivalTimeLabel;
       break;
     case 'out_for_delivery': {
       morphStage = 'riding';
-      stageLabel = 'On the Way';
-      shortHint = 'Rider heading to your block';
+      stageLabel = 'On the way';
+      etaMinutes = 8;
+      arrivalTimeLabel = `Arrives ${formatArrivalClock(nowMs + etaMinutes * 60_000)}`;
+      shortHint = arrivalTimeLabel;
       progressPct = 70;
 
       const destPoint = getBlockCoordinates(order.complex_id, order.block_tower);
@@ -201,19 +258,28 @@ export function computeContinuousOrderProgress(params: {
         distanceMeters = remainingDist;
         etaMinutes = estimateEtaMinutes(riderPoint, destPoint);
         progressPct = Math.round((62 + ratio * 34) * 10) / 10;
-        shortHint =
-          remainingDist <= 60
-            ? 'Rider arriving at your door'
-            : `Live GPS · ${remainingDist} m away · ~${etaMinutes} min`;
+
+        if (remainingDist <= 60) {
+          arrivalTimeLabel = 'Arriving now';
+          shortHint = 'Arriving now';
+        } else {
+          arrivalTimeLabel = `Arrives ${formatArrivalClock(nowMs + etaMinutes * 60_000)}`;
+          shortHint = arrivalTimeLabel;
+        }
       }
       break;
     }
-    case 'delivered':
+    case 'delivered': {
       progressPct = 100;
       morphStage = 'delivered';
       stageLabel = 'Delivered';
-      shortHint = 'Delivered to your doorstep';
+      const deliveredIso =
+        order.events?.find((e) => e.status === 'delivered')?.created_at ?? order.created_at;
+      const deliveredAt = formatDeliveredTimestamp(deliveredIso, nowMs);
+      arrivalTimeLabel = deliveredAt === 'Delivered' ? 'Delivered' : `Delivered ${deliveredAt}`;
+      shortHint = arrivalTimeLabel;
       break;
+    }
     default:
       return null;
   }
@@ -221,9 +287,9 @@ export function computeContinuousOrderProgress(params: {
   const checkpoints: ProgressCheckpoint[] = [
     { id: 'confirmed', label: 'Confirmed', pct: 12, reached: progressPct >= 10 },
     { id: 'packing', label: 'Packing', pct: 34, reached: progressPct >= 32 },
-    { id: 'ready_bike', label: 'Bike', pct: 56, reached: progressPct >= 54 },
-    { id: 'riding', label: 'Riding', pct: 76, reached: morphStage === 'riding' || morphStage === 'delivered' },
-    { id: 'delivered', label: 'Delivered', pct: 96, reached: progressPct >= 100 },
+    { id: 'ready_bike', label: 'Ready', pct: 56, reached: progressPct >= 54 },
+    { id: 'riding', label: 'On way', pct: 76, reached: morphStage === 'riding' || morphStage === 'delivered' },
+    { id: 'delivered', label: 'Done', pct: 96, reached: progressPct >= 100 },
   ];
 
   return {
@@ -231,10 +297,10 @@ export function computeContinuousOrderProgress(params: {
     morphStage,
     stageLabel,
     shortHint,
+    arrivalTimeLabel,
     hasLiveGps,
     distanceMeters,
     etaMinutes,
     checkpoints,
   };
 }
-

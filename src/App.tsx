@@ -245,6 +245,7 @@ export default function App() {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [shopConflictProduct, setShopConflictProduct] = useState<ShopProduct | null>(null);
   const [dismissedProgressKey, setDismissedProgressKey] = useState<string | null>(null);
+  const [focusMapOrderId, setFocusMapOrderId] = useState<string | null>(null);
   const [previewRiderId, setPreviewRiderId] = useState<string | null>(null);
 
   const [showHeaderThemeToggle] = useState<boolean>(() => {
@@ -1548,11 +1549,7 @@ export default function App() {
           <ComplexMapPage
             shops={state.shops}
             selectedComplex={selectedComplex}
-            blockTower={blockTower}
-            flatNo={flatNo}
             selectedShopId={selectedShopId}
-            riders={state.riders}
-            activeDeliveryOrder={confirmedActiveOrder}
             lang={lang}
             dict={dict}
             layout={state.config.layout}
@@ -1585,6 +1582,8 @@ export default function App() {
                 await refreshState();
               }}
               onBrowseHome={() => handleNavigatePage('catalog')}
+              focusMapOrderId={focusMapOrderId}
+              onConsumeFocusMapOrder={() => setFocusMapOrderId(null)}
             />
           </PullToRefresh>
         )}
@@ -1718,8 +1717,10 @@ export default function App() {
             riderLocation={confirmedActiveOrder.rider_location || fallbackLoc}
             lang={lang}
             hasCartBar={!cartOpen && cartLinesCount > 0}
-            onOpenTracker={() => handleNavigatePage('orders')}
-            onOpenMap={() => handleNavigatePage('map')}
+            onOpenTracker={() => {
+              setFocusMapOrderId(confirmedActiveOrder.id);
+              handleNavigatePage('orders');
+            }}
             onDismiss={() => setDismissedProgressKey(progressKey)}
           />
         );

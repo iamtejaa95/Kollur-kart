@@ -4,9 +4,9 @@
 
 # Kollur Kart
 
-**Fresh Groceries, Dairy & Daily Essentials Delivered Across Kollur Double Bedroom (2BHK) Colony, Hyderabad**
+**Fresh Groceries, Dairy & Daily Essentials Delivered Across Kollur Double Bedroom (2BHK) Township, Hyderabad**
 
-Exclusively built for residents of **Complex 1 (Blocks 1–40)**, **Complex 2 (Blocks 41–80)**, and **Complex 3 (Blocks 81–118)** across all **17,000 flats** — order from your own neighborhood shops with fast doorstep delivery, live animated tracking, flexible payment at your door, and support in **English · తెలుగు · हिन्दी · اردو**.
+Built exclusively for residents served by **Complex 1 (West Market)**, **Complex 2 (Center Bus-Stop Hub)**, and **Complex 3 (East Market)** across all **17,000 flats** — order from your own neighborhood shops with fast doorstep delivery, an artistic cream-and-olive live Kollur Township GPS map, flexible payment at your door, and full support in **English · తెలుగు · हिन्दी · اردو**.
 
 [![Open Kollur Kart](https://img.shields.io/badge/Shop%20Now-kollur--kart.onrender.com-3E5221?style=for-the-badge&logo=googlechrome&logoColor=white)](https://kollur-kart.onrender.com)
 [![Download Android App](https://img.shields.io/badge/Download%20APK-Android%20Latest-2E7D32?style=for-the-badge&logo=android&logoColor=white)](https://github.com/iamtejaa95/Kollur-kart/releases/latest)
@@ -21,63 +21,106 @@ Exclusively built for residents of **Complex 1 (Blocks 1–40)**, **Complex 2 (B
 
 ## Mobile App Preview
 
-> Designed strictly for effortless one-handed mobile shopping in **Light** and **Dark** themes.
+> Crafted strictly for effortless one-handed mobile shopping in **Light** and **Dark** themes.
 
 <table>
   <tr>
     <td align="center" width="33%">
       <img src="./docs/screenshots/mobile-home-light.png" width="215" alt="Kollur Kart Home Light Mode" /><br/>
-      <sub><b>Storefront (Light Theme)</b><br/>Pick your Complex, Block (1–118) & Flat for instant neighborhood shopping</sub>
+      <sub><b>Storefront (Light Theme)</b><br/>Pick your Complex, Block &amp; Flat for fast neighborhood shopping</sub>
     </td>
     <td align="center" width="33%">
       <img src="./docs/screenshots/mobile-home-dark.png" width="215" alt="Kollur Kart Home Dark Mode" /><br/>
-      <sub><b>Storefront (Dark Theme)</b><br/>Live free-delivery threshold meter & quick add-to-cart controls</sub>
+      <sub><b>Storefront (Dark Theme)</b><br/>Live free-delivery savings meter &amp; quick add-to-cart</sub>
     </td>
     <td align="center" width="33%">
-      <img src="./docs/screenshots/mobile-search.png" width="215" alt="Search and Combos" /><br/>
-      <sub><b>Quick Search & Combos</b><br/>Voice & instant search across vegetables, dairy, rice, spices & breakfast</sub>
+      <img src="./docs/screenshots/mobile-shops-directory.png" width="215" alt="Complex 1 to 3 Shops Directory" /><br/>
+      <sub><b>Shops Directory</b><br/>Browse open shops across Complex 1, 2 &amp; 3 with zero distance fees</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33%">
-      <img src="./docs/screenshots/mobile-otp-login.png" width="215" alt="Quick Phone Sign In" /><br/>
-      <sub><b>Quick Phone Sign-In</b><br/>Fast 4-digit OTP via SMS or WhatsApp for quick checkout</sub>
+      <img src="./docs/screenshots/mobile-search.png" width="215" alt="Search and Combos" /><br/>
+      <sub><b>Quick Search &amp; Combos</b><br/>Instant search across vegetables, dairy, rice, spices &amp; breakfast</sub>
     </td>
     <td align="center" width="33%">
       <img src="./docs/screenshots/mobile-orders-live.png" width="215" alt="Live Animated Order Progress" /><br/>
-      <sub><b>Live Animated Order Bar</b><br/>Smooth progress from Confirmed → Packing → Bike → Doorstep PIN</sub>
+      <sub><b>Live Order Progress</b><br/>Illustrated cutouts glide across Confirmed → Packing → Bike → Handover PIN → Tick</sub>
     </td>
     <td align="center" width="33%">
-      <img src="./docs/screenshots/mobile-live-map.png" width="215" alt="Real Kollur Double Bedroom Animated Map" /><br/>
-      <sub><b>Real Kollur 2BHK Map</b><br/>Street & Satellite views with animated delivery route to your block</sub>
+      <img src="./docs/screenshots/mobile-live-map.png" width="215" alt="Artistic Kollur 2BHK Live GPS Map" /><br/>
+      <sub><b>Live Kollur Township Map</b><br/>Artistic cream-and-olive street map tracking your rider live during active orders</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## How Shopping Works
+## Order Journey Flowchart
+
+Every order follows a simple, protected path from your phone straight to your flat door:
 
 ```mermaid
 flowchart LR
-    A["1. Select Your Flat<br/>(Complex 1–3 · Block 1–118)"] --> B["2. Add Daily Essentials<br/>(Vegetables · Milk · Rice · Combos)"]
-    B --> C["3. Choose Payment<br/>(Pay via UPI or Cash Change Note)"]
-    C --> D["4. Animated Order Tracker<br/>(Watch Packing to Doorstep Arrival)"]
-    D --> E["5. Safe Door Handover<br/>(Share Your 4-Digit Delivery PIN)"]
+    A["1. Place Order<br/>Pick shop, block &amp; flat"] --> B{"2. Shop Confirms<br/>within 3 minutes"}
+    B -- "Confirmed" --> C["3. Freshly Packed<br/>Basket checked &amp; sealed"]
+    B -- "No reply in 3 min" --> R["Auto-Cancelled<br/>Zero charge · Reorder easily"]
+    C --> D["4. Out for Delivery<br/>Live GPS map unlocks in Orders"]
+    D --> E["5. Safe Door Handover<br/>Share your 4-digit PIN"]
 ```
 
 ---
 
-## Made for Kollur 2BHK Residents
+## Payment Options Flow
 
-- **Zero Complex Charges Nearby**: Order from shops inside your own Complex (`Complex 1`, `Complex 2`, or `Complex 3`) with fair, transparent neighborhood delivery pricing.
+Choose whichever way feels easiest for your household — online or right at your doorstep:
+
+```mermaid
+flowchart TD
+    S["At Checkout"] --> U["Pay via UPI Online"]
+    S --> C["Cash / Pay on Delivery"]
+
+    U --> U1["Open GPay · PhonePe · Paytm · FamPay"]
+    U1 --> U2["Direct payment to the shop"]
+    U2 --> U3["Order receipt saved in app"]
+
+    C --> C1["Pick your note: ₹100 / ₹200 / ₹500"]
+    C1 --> C2["Rider brings exact change to your door"]
+    C2 --> C3["Pay only after sharing your Delivery PIN"]
+```
+
+---
+
+## Delivery Pricing & Free-Delivery Savings
+
+Transparent neighborhood rates with **zero distance surcharge** whether you order from **Complex 1**, **Complex 2**, or **Complex 3**:
+
+```mermaid
+xychart-beta
+    title "Delivery Fee by Basket Size & Free-Delivery Unlock (₹)"
+    x-axis ["1–3 Items (<₹299)", "4–6 Items (<₹299)", "7+ Items (<₹299)", "Orders ₹299+"]
+    y-axis "Delivery Fee (INR)" 0 --> 60
+    bar [30, 40, 50, 0]
+```
+
+| Order Size | Standard Fee | Cross-Complex Fee | You Pay on Delivery |
+| :--- | :---: | :---: | :---: |
+| **1–3 items** (under ₹299) | ₹30 | **₹0** | **₹30** |
+| **4–6 items** (under ₹299) | ₹40 | **₹0** | **₹40** |
+| **7+ items** (under ₹299) | ₹50 | **₹0** | **₹50** |
+| **Any order ₹299 & above** | ~~₹30–₹50~~ | **₹0** | **FREE (₹0)** |
+
+> **Tip:** Add essentials or monthly staples to cross **₹299** and save **₹30–₹50 instantly** on every single order.
+
+---
+
+## Built for Kollur 2BHK Residents
+
+- **Three Market Hubs, Zero Distance Fees**: Shop freely from **Complex 1 (West Market)**, **Complex 2 (Center Bus-Stop Hub)**, or **Complex 3 (East Market)** with **₹0** cross-complex charges.
+- **Artistic Live Kollur Township Map (Active Orders Only)**: Keep browsing clean in the Shops Directory — and the moment your order is on the way, tap the floating progress bar or open **Orders** to watch your animated scooter rider glide across our illustrated cream-and-olive Kollur 2BHK street map right to your flat.
 - **Morning & Evening Milk Plans**: Subscribe once for daily cow milk delivery (`6–8 AM` or `5–7 PM`) and pause or resume anytime right from your Orders screen.
-- **Real Kollur 2BHK Map & Animated Delivery Route**: Switch between **Map** and **Satellite** views of Kollur Double Bedroom Colony, jump straight to your block (`Blocks 1–118`), and watch your animated delivery route in real time.
-- **Pay Comfortably at Your Door**:
-  - **UPI Apps**: Open GPay, PhonePe, Paytm, or FamPay directly from your order screen.
-  - **Exact Cash Change Booking**: Paying with ₹100, ₹200, or ₹500 cash? Book your note in advance so change arrives with your order.
 - **4 Languages Built In**: Switch effortlessly between **English**, **Telugu (`తెలుగు`)**, **Hindi (`हिन्दी`)**, and **Urdu (`اردو`)** at any time.
-- **Light & Dark Comfort**: Automatically styled olive-botanical themes built for bright daytime balconies and cozy evening browsing.
+- **Day & Night Comfort**: Warm cream-and-olive Light Mode for bright daytime balconies and deep botanical olive Dark Mode for cozy evening browsing.
 
 ---
 
@@ -94,5 +137,5 @@ flowchart LR
 ---
 
 <div align="center">
-  Made with care for <b>Kollur Double Bedroom (2BHK) Colony</b> · Hyderabad
+  Made with care for <b>Kollur Double Bedroom (2BHK) Township</b> · Hyderabad
 </div>

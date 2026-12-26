@@ -1253,7 +1253,7 @@ export function CustomerFeed({
                   Reorder Last Order
                 </p>
                 <p className="text-sm font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
-                  <span dir="ltr">{lastOrder.order_code}</span> · {lastOrder.items.length}{' '}
+                  {lastOrder.items.length}{' '}
                   {lastOrder.items.length === 1 ? 'item' : 'items'} ·{' '}
                   <span dir="ltr" className="tabular-nums">{formatINR(lastOrder.total_inr)}</span>
                 </p>

@@ -1,4 +1,4 @@
-import { Clock, Home, Map, Search } from 'lucide-react';
+import { Clock, Home, Search, Store } from 'lucide-react';
 import { playClickTick } from '../lib/audio';
 import type { Dictionary } from '../lib/i18n';
 
@@ -26,7 +26,7 @@ export function MobileBottomNav({
   const items: { id: MobileNavTab; label: string; icon: typeof Home }[] = [
     { id: 'catalog', label: 'Home', icon: Home },
     { id: 'search', label: 'Search', icon: Search },
-    { id: 'map', label: dict.navMap, icon: Map },
+    { id: 'map', label: dict.navMap, icon: Store },
     { id: 'orders', label: dict.navOrders, icon: Clock },
   ];
 

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   ExternalLink,
@@ -17,6 +18,8 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import stickerDone from '../assets/images/sticker_stage_done.png';
+import { LEGAL_DOCS, type LegalDoc } from '../data/legalDocs';
 import { IMAGES } from '../data/seed';
 import { DELIVERY_SLOT_OPTIONS, formatCountdown, getSlaRemainingSeconds } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
@@ -32,8 +35,8 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
-import { computeContinuousOrderProgress } from '../lib/orderProgress';
-import { LiveKollurMap } from './LiveKollurMap';
+import { computeContinuousOrderProgress, formatDeliveredTimestamp } from '../lib/orderProgress';
+import { CandyKollurLiveMap } from './CandyKollurLiveMap';
 import { MorphingOrderProgress } from './MorphingOrderProgress';
 import { ThemeMorphToggle } from './ThemeMorphToggle';
 import type {
@@ -63,6 +66,8 @@ interface OrderTrackerProps {
   onCancelOrder?: (orderId: string) => Promise<void>;
   onToggleMilkSubscription?: (id: string, status: 'active' | 'paused') => Promise<void>;
   onBrowseHome?: () => void;
+  focusMapOrderId?: string | null;
+  onConsumeFocusMapOrder?: () => void;
 }
 
 /**
@@ -86,6 +91,8 @@ export function OrderTracker({
   onCancelOrder,
   onToggleMilkSubscription,
   onBrowseHome,
+  focusMapOrderId = null,
+  onConsumeFocusMapOrder,
 }: OrderTrackerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedApps, setSelectedApps] = useState<Record<string, UpiAppId>>({});
@@ -96,8 +103,14 @@ export function OrderTracker({
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
   const [copiedUpiOrderId, setCopiedUpiOrderId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(10);
-  useScrollLock(Boolean(previewProofUrl));
+  const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
+  const [activeLegalDocId, setActiveLegalDocId] = useState<LegalDoc['id'] | null>(null);
+  const activeLegalDoc = activeLegalDocId
+    ? LEGAL_DOCS.find((doc) => doc.id === activeLegalDocId) ?? null
+    : null;
+  useScrollLock(Boolean(previewProofUrl) || Boolean(activeLegalDoc));
   const [expandedMapOrderId, setExpandedMapOrderId] = useState<string | null>(null);
+  const autoOpenedMapRef = useRef(false);
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
 
@@ -105,6 +118,36 @@ export function OrderTracker({
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Auto-open live candy map when arriving via floating order progress bar
+  useEffect(() => {
+    if (!focusMapOrderId) return;
+    const match = orders.find((o) => o.id === focusMapOrderId);
+    if (
+      match &&
+      ['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(match.status)
+    ) {
+      setExpandedMapOrderId(match.id);
+      autoOpenedMapRef.current = true;
+      window.setTimeout(() => {
+        const el = document.querySelector(`[data-order-id="${match.id}"]`);
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 120);
+    }
+    onConsumeFocusMapOrder?.();
+  }, [focusMapOrderId, orders, onConsumeFocusMapOrder]);
+
+  // Open the active out-for-delivery candy map once on initial Orders visit
+  useEffect(() => {
+    if (autoOpenedMapRef.current || focusMapOrderId) return;
+    const liveDelivery = orders.find((o) => o.status === 'out_for_delivery');
+    if (liveDelivery) {
+      setExpandedMapOrderId(liveDelivery.id);
+      autoOpenedMapRef.current = true;
+    }
+  }, [orders, focusMapOrderId]);
 
   const handleProofFileChange = async (orderId: string, appId: UpiAppId, file?: File) => {
     if (!file || !onUploadPaymentProof) return;
@@ -155,18 +198,13 @@ export function OrderTracker({
       className="kk-page-enter space-y-6"
       aria-label={dict.orderTrackerTitle}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
-            {dict.orderTrackerTitle}
-          </h1>
-          <p className="text-xs sm:text-sm mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-            Live 3-minute shop confirmation &amp; doorstep delivery updates
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5 shrink-0 pt-0.5">
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate" style={{ color: 'var(--kk-ink)' }}>
+          {dict.orderTrackerTitle}
+        </h1>
+        <div className="flex items-center gap-2.5 shrink-0">
           <span className="text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--kk-ink-subtle)' }}>
-            <span dir="ltr">{visibleOrders.length}</span> recent
+            <span dir="ltr">{visibleOrders.length}</span> {visibleOrders.length === 1 ? 'order' : 'orders'}
           </span>
           {themeMode && onToggleTheme && (
             <ThemeMorphToggle mode={themeMode} onToggle={onToggleTheme} />
@@ -233,36 +271,75 @@ export function OrderTracker({
               order,
               shop,
               riderLocation: liveRiderLoc,
+              nowMs,
             });
+            const shopTitle = shop ? pickText(shop.name_i18n, lang) : 'Shop';
+            const totalItemsCount = order.items.reduce((sum, item) => sum + item.qty, 0);
+            const deliveredIso =
+              order.events?.find((e) => e.status === 'delivered')?.created_at ?? order.created_at;
+            const deliveredTimeText = formatDeliveredTimestamp(deliveredIso, nowMs);
+            const isDeliveredExpanded = Boolean(expandedDeliveredIds[order.id]);
+
+            if (isDelivered && !isDeliveredExpanded) {
+              return (
+                <article
+                  key={order.id}
+                  data-order-id={order.id}
+                  data-testid="delivered-order-compact"
+                  className="rounded-2xl kk-glass-card overflow-hidden transition-transform"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playClickTick();
+                      setExpandedDeliveredIds((prev) => ({ ...prev, [order.id]: true }));
+                    }}
+                    aria-expanded="false"
+                    className="w-full px-4 py-3.5 flex items-center gap-3 text-start cursor-pointer"
+                  >
+                    <img
+                      src={stickerDone}
+                      alt="Delivered"
+                      width={34}
+                      height={34}
+                      draggable={false}
+                      className="w-[34px] h-[34px] object-contain shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                        {shopTitle}
+                      </p>
+                      <p className="text-[11px] truncate tabular-nums mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Delivered {deliveredTimeText !== 'Delivered' ? deliveredTimeText : ''}
+                        {deliveredTimeText !== 'Delivered' ? ' · ' : ' '}
+                        {totalItemsCount} {totalItemsCount === 1 ? 'item' : 'items'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span dir="ltr" className="text-sm font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                        {formatINR(order.total_inr)}
+                      </span>
+                      <ChevronDown size={16} style={{ color: 'var(--kk-ink-subtle)' }} aria-hidden="true" />
+                    </div>
+                  </button>
+                </article>
+              );
+            }
 
             return (
               <article
                 key={order.id}
+                data-order-id={order.id}
+                data-testid={isDelivered ? 'delivered-order-expanded' : 'active-order-card'}
                 className="p-5 rounded-3xl flex flex-col gap-4 kk-glass-card"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      <span dir="ltr" className="font-semibold tabular-nums whitespace-nowrap shrink-0" style={{ color: 'var(--kk-ink)' }}>
-                        {order.order_code}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate font-medium" style={{ color: 'var(--kk-ink-muted)' }}>
-                        {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
-                      </span>
-                    </div>
-                    <p
-                      className="text-[11px] font-semibold mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full"
-                      style={{
-                        background: 'var(--kk-primary-soft)',
-                        color: 'var(--kk-accent-ink)',
-                      }}
-                    >
-                      <MapPin size={11} aria-hidden="true" />
-                      <span>Coming from Complex {shop?.complex_id ?? order.complex_id}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                      {shopTitle}
                     </p>
                     <h3
-                      className="text-base font-semibold mt-1 flex items-center gap-2"
+                      className="text-base font-semibold mt-0.5 flex items-center gap-2"
                       style={{
                         color: isAutoRejected
                           ? 'var(--kk-status-red)'
@@ -293,25 +370,41 @@ export function OrderTracker({
                     </h3>
                   </div>
 
-                  <div className="text-end shrink-0">
-                    <div
-                      dir="ltr"
-                      className="text-base font-semibold tabular-nums"
-                      style={{ color: 'var(--kk-ink)' }}
-                    >
-                      {formatINR(order.total_inr)}
+                  <div className="flex items-start gap-2 shrink-0">
+                    <div className="text-end">
+                      <div
+                        dir="ltr"
+                        className="text-base font-semibold tabular-nums"
+                        style={{ color: 'var(--kk-ink)' }}
+                      >
+                        {formatINR(order.total_inr)}
+                      </div>
+                      <div className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
+                        {!isUpiDoorMode(order.door_pay_mode) ? (
+                          <span dir="ltr">Cash · {formatINR(order.booked_note_inr ?? order.total_inr)}</span>
+                        ) : order.payment_status === 'paid' ? (
+                          <span className="font-semibold" style={{ color: 'var(--kk-status-green)' }}>
+                            Paid via UPI ✓
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--kk-accent)' }}>UPI Pending</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-xs" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      {!isUpiDoorMode(order.door_pay_mode) ? (
-                        <span dir="ltr">Cash · {formatINR(order.booked_note_inr ?? order.total_inr)}</span>
-                      ) : order.payment_status === 'paid' ? (
-                        <span className="font-semibold" style={{ color: 'var(--kk-status-green)' }}>
-                          Paid via UPI ✓
-                        </span>
-                      ) : (
-                        <span style={{ color: 'var(--kk-accent)' }}>UPI Pending</span>
-                      )}
-                    </div>
+                    {isDelivered && (
+                      <button
+                        type="button"
+                        aria-label="Collapse order details"
+                        onClick={() => {
+                          playClickTick();
+                          setExpandedDeliveredIds((prev) => ({ ...prev, [order.id]: false }));
+                        }}
+                        className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
+                        style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink-subtle)' }}
+                      >
+                        <ChevronDown size={15} className="rotate-180" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -765,16 +858,11 @@ export function OrderTracker({
                       : null;
                   return (
                     <div className="pt-2">
-                      <LiveKollurMap
-                        shops={shops}
-                        selectedComplex={order.complex_id}
-                        blockTower={order.block_tower}
-                        flatNo={order.flat_no}
-                        selectedShopId={order.shop_id}
-                        activeOrder={order}
+                      <CandyKollurLiveMap
+                        order={order}
+                        shop={shop}
                         riderLocation={order.rider_location || fallbackLoc}
                         lang={lang}
-                        compact
                       />
                     </div>
                   );
@@ -924,6 +1012,103 @@ export function OrderTracker({
                 </article>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Dimmed legal policy headings exclusively at the bottom of Orders */}
+      <nav
+        aria-label="Legal policies"
+        data-testid="orders-legal-links"
+        className="pt-5 mt-2 flex flex-wrap items-center justify-center gap-x-5 gap-y-2"
+        style={{ borderTop: '1px solid var(--kk-border)' }}
+      >
+        {LEGAL_DOCS.map((doc) => (
+          <button
+            key={doc.id}
+            type="button"
+            onClick={() => {
+              playClickTick();
+              setActiveLegalDocId(doc.id);
+            }}
+            className="text-[11px] font-medium tracking-wide cursor-pointer hover:opacity-90 transition-opacity opacity-55 whitespace-nowrap"
+            style={{ color: 'var(--kk-ink-muted)' }}
+          >
+            {doc.title}
+          </button>
+        ))}
+      </nav>
+
+      {/* Readable legal document popup card modal */}
+      {activeLegalDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeLegalDoc.title}
+          data-testid="legal-doc-modal"
+          onClick={() => setActiveLegalDocId(null)}
+        >
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
+          <div
+            className="relative z-10 w-full max-w-md max-h-[82vh] flex flex-col rounded-3xl overflow-hidden kk-card-morph-in"
+            style={{
+              backgroundColor: 'var(--kk-surface)',
+              border: '1px solid var(--kk-border-strong)',
+              boxShadow: 'var(--kk-shadow-dock)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between gap-3 shrink-0"
+              style={{ borderBottom: '1px solid var(--kk-border)' }}
+            >
+              <div className="min-w-0">
+                <h2 className="text-base font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
+                  {activeLegalDoc.title}
+                </h2>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--kk-ink-subtle)' }}>
+                  Updated {activeLegalDoc.updatedAt}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close legal policy"
+                onClick={() => setActiveLegalDocId(null)}
+                className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
+                style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="px-5 py-4 overflow-y-auto space-y-4">
+              {activeLegalDoc.sections.map((section) => (
+                <div key={section.heading} className="space-y-1">
+                  <h3 className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                    {section.heading}
+                  </h3>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {section.body}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div
+              className="px-5 py-3 flex justify-end shrink-0"
+              style={{ borderTop: '1px solid var(--kk-border)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveLegalDocId(null)}
+                className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--kk-primary)',
+                  color: 'var(--kk-primary-contrast)',
+                }}
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
