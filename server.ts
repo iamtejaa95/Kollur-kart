@@ -47,6 +47,7 @@ import {
   dispatchSmsOtp,
   getConfiguredSmsProviders,
   getSmsProviderName,
+  isFast2SmsConfigured,
   isSmsConfigured,
   verifyNeonWebhookSignature,
 } from './server/sms.ts';
@@ -1039,6 +1040,8 @@ async function startServer() {
       sms_configured: isSmsConfigured(),
       sms_provider: getSmsProviderName(),
       sms_providers: getConfiguredSmsProviders(),
+      fast2sms_configured: isFast2SmsConfigured(),
+      fast2sms_whatsapp_configured: false,
       supabase_configured: supabaseMirror.isConfigured(),
       better_auth_configured: Boolean(betterAuthSetup),
       better_auth_dash_configured: Boolean(betterAuthSetup?.dashConfigured),
@@ -1214,16 +1217,12 @@ async function startServer() {
           error: smsResult.error || 'Unknown SMS gateway error',
         });
       }
-      // Only probe optional self-hosted WhatsApp gateways when no SMS provider is configured
-      if (!smsResult.sent && !isSmsConfigured()) {
-        wahaSent = await dispatchWahaCoreMessage(waPhone, waMsg);
-        openwaSent = wahaSent ? false : await dispatchOpenWaMessage(waPhone, waMsg);
-      }
     }
 
-    const gatewaySent = smsResult.sent || wahaSent || openwaSent;
+    const whatsappSent = wahaSent || openwaSent;
+    const gatewaySent = smsResult.sent || whatsappSent;
     const n8nWebhook = process.env.N8N_WEBHOOK_URL || process.env.WHATSAPP_GATEWAY_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL;
-    if (!gatewaySent && n8nWebhook) {
+    if (!gatewaySent && channel === 'whatsapp' && n8nWebhook) {
       fetch(n8nWebhook, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1235,18 +1234,25 @@ async function startServer() {
     res.json({
       success: true,
       phone_e164: phone,
+      channel,
       sms_sent: smsResult.sent,
       sms_provider: smsResult.provider,
-      ...(isSmsConfigured() && !smsResult.sent && smsResult.error ? { sms_error: smsResult.error } : {}),
+      ...(isSmsConfigured() && channel === 'sms' && !smsResult.sent && smsResult.error
+        ? { sms_error: smsResult.error }
+        : {}),
+      whatsapp_sent: whatsappSent,
+      whatsapp_provider: wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
       openwa_sent: wahaSent || openwaSent,
       waha_sent: wahaSent,
       gateway_provider: smsResult.sent ? smsResult.provider : wahaSent ? 'waha' : openwaSent ? 'openwa' : null,
       resolved_role: 'customer',
       message: smsResult.sent
-        ? `OTP sent via SMS to +${waPhone}.`
-        : wahaSent || openwaSent
+        ? `OTP sent via Fast2SMS to +${waPhone}.`
+        : whatsappSent
           ? `OTP sent to WhatsApp (+${waPhone}).`
-          : `Enter 4-digit OTP for +${waPhone}.`,
+          : channel === 'whatsapp'
+            ? `Tap Open WhatsApp to get your 4-digit OTP for +${waPhone}.`
+            : `Enter 4-digit OTP for +${waPhone}.`,
       whatsapp_url: whatsappUrl,
       expires_in_seconds: 600,
     });

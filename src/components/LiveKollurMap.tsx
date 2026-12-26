@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Crosshair, Navigation } from 'lucide-react';
-import { formatShopHours, isShopCurrentlyOpen } from '../lib/economics';
-import { pickText } from '../lib/i18n';
 import {
   COMPLEX_ZONES,
   KOLLUR_MAP_CENTER,
@@ -46,22 +44,19 @@ export function LiveKollurMap({
   selectedComplex,
   blockTower = 'Block 1',
   flatNo = '',
-  selectedShopId,
+  selectedShopId: _selectedShopId,
   focusZone = 'all',
   focusBlockNumber = null,
   riderLocation = null,
   activeOrder = null,
-  lang,
+  lang: _lang,
   compact = false,
-  onSelectShop,
+  onSelectShop: _onSelectShop,
 }: LiveKollurMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const zonesLayerRef = useRef<L.LayerGroup | null>(null);
-  const shopsLayerRef = useRef<L.LayerGroup | null>(null);
   const deliveryLayerRef = useRef<L.LayerGroup | null>(null);
-  const onSelectShopRef = useRef(onSelectShop);
-  onSelectShopRef.current = onSelectShop;
 
   const destination = useMemo(() => {
     if (activeOrder) {
@@ -118,7 +113,7 @@ export function LiveKollurMap({
 
     const map = L.map(el, {
       center: [KOLLUR_MAP_CENTER.lat, KOLLUR_MAP_CENTER.lng],
-      zoom: 15.5,
+      zoom: 16,
       zoomControl: !compact,
       attributionControl: false,
     });
@@ -129,7 +124,6 @@ export function LiveKollurMap({
     }).addTo(map);
 
     zonesLayerRef.current = L.layerGroup().addTo(map);
-    shopsLayerRef.current = L.layerGroup().addTo(map);
     deliveryLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
@@ -146,103 +140,40 @@ export function LiveKollurMap({
       map.remove();
       mapRef.current = null;
       zonesLayerRef.current = null;
-      shopsLayerRef.current = null;
       deliveryLayerRef.current = null;
     };
   }, [compact]);
 
-  // Render Complex 1-3 zones & Shops
+  // Render clean Complex 1-3 markers only (no shop pins, no big circles)
   useEffect(() => {
     const zonesLayer = zonesLayerRef.current;
-    const shopsLayer = shopsLayerRef.current;
-    if (!zonesLayer || !shopsLayer) return;
+    if (!zonesLayer) return;
 
     zonesLayer.clearLayers();
-    shopsLayer.clearLayers();
 
     for (const zone of COMPLEX_ZONES) {
       const isHighlighted = focusZone === zone.id || (focusZone === 'all' && zone.id === selectedComplex);
-      L.circle([zone.center.lat, zone.center.lng], {
-        radius: zone.radiusMeters,
-        color: isHighlighted ? '#334320' : '#5C7235',
-        weight: isHighlighted ? 2 : 1.2,
-        dashArray: isHighlighted ? undefined : '4 6',
-        fillColor: isHighlighted ? '#5C7235' : '#9CB66B',
-        fillOpacity: isHighlighted ? 0.12 : 0.06,
-      }).addTo(zonesLayer);
-
+      const dimmed = Boolean(activeOrder && activeOrder.complex_id !== zone.id);
       const zoneIcon = L.divIcon({
         className: 'kk-leaflet-div-icon',
-        html: `<div style="transform:translate(-50%,-50%);padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.92);border:1px solid rgba(51,67,32,0.22);color:#334320;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(24,34,16,0.09);">${escapeHtml(zone.label)} · ${escapeHtml(zone.blocksRangeLabel)}</div>`,
+        html: `<div style="transform:translate(-50%,-50%);padding:3px 9px;border-radius:10px;background:${
+          isHighlighted ? 'rgba(51,67,32,0.94)' : 'rgba(255,255,255,0.92)'
+        };border:1px solid rgba(51,67,32,0.28);color:${
+          isHighlighted ? '#F8F9F4' : '#334320'
+        };font-size:10.5px;font-weight:700;white-space:nowrap;opacity:${
+          dimmed ? '0.68' : '1'
+        };box-shadow:0 3px 8px rgba(24,34,16,0.14);">${escapeHtml(
+          zone.label
+        )} · ${escapeHtml(zone.blocksRangeLabel)}</div>`,
         iconSize: [0, 0],
       });
-      L.marker([zone.center.lat + 0.00145, zone.center.lng], {
+      L.marker([zone.center.lat, zone.center.lng], {
         icon: zoneIcon,
         interactive: false,
+        zIndexOffset: 100,
       }).addTo(zonesLayer);
     }
-
-    shops.forEach((shop, shopIdx) => {
-      const safePoint = ensurePointInsideComplex(shop.complex_id, shop, shopIdx);
-      const lat = safePoint.lat;
-      const lng = safePoint.lng;
-      const openNow = isShopCurrentlyOpen(shop);
-      const isSelected = selectedShopId === shop.id;
-      const shopName = pickText(shop.name_i18n, lang);
-      const hours = formatShopHours(shop);
-
-      const shopIcon = L.divIcon({
-        className: 'kk-leaflet-div-icon',
-        html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:14px;background:${isSelected ? '#334320' : '#FFFFFF'};color:${isSelected ? '#F8F9F4' : '#181F12'};border:1.5px solid ${isSelected ? '#F8F9F4' : '#334320'};box-shadow:0 6px 14px rgba(24,34,16,0.18);white-space:nowrap;font-size:11px;font-weight:700;">
-          <span style="width:7px;height:7px;border-radius:999px;background:${openNow ? '#2C6429' : '#C83A3A'};flex-shrink:0;"></span>
-          <span>${escapeHtml(shopName)}</span>
-        </div>`,
-        iconSize: [0, 0],
-      });
-
-      const marker = L.marker([lat, lng], { icon: shopIcon });
-
-      const popupEl = document.createElement('div');
-      popupEl.style.minWidth = '165px';
-      popupEl.style.fontFamily = 'inherit';
-
-      const titleEl = document.createElement('div');
-      titleEl.textContent = shopName;
-      titleEl.style.fontWeight = '700';
-      titleEl.style.fontSize = '13px';
-      titleEl.style.marginBottom = '2px';
-      popupEl.appendChild(titleEl);
-
-      const metaEl = document.createElement('div');
-      metaEl.textContent = `Complex ${shop.complex_id} · ${openNow ? 'Open now' : 'Closed'}${hours ? ` · ${hours}` : ''}`;
-      metaEl.style.fontSize = '11px';
-      metaEl.style.opacity = '0.78';
-      metaEl.style.marginBottom = '8px';
-      popupEl.appendChild(metaEl);
-
-      if (onSelectShopRef.current) {
-        const btnEl = document.createElement('button');
-        btnEl.type = 'button';
-        btnEl.textContent = isSelected ? 'Showing Storefront ✓' : 'Shop From Here';
-        btnEl.style.width = '100%';
-        btnEl.style.padding = '6px 10px';
-        btnEl.style.borderRadius = '10px';
-        btnEl.style.border = 'none';
-        btnEl.style.cursor = 'pointer';
-        btnEl.style.fontSize = '11px';
-        btnEl.style.fontWeight = '700';
-        btnEl.style.background = '#334320';
-        btnEl.style.color = '#F8F9F4';
-        btnEl.addEventListener('click', () => {
-          onSelectShopRef.current?.(isSelected ? null : shop.id);
-        });
-        popupEl.appendChild(btnEl);
-      }
-
-      marker.bindPopup(popupEl);
-      marker.addTo(shopsLayer);
-    });
-  }, [shops, selectedShopId, selectedComplex, focusZone, lang]);
+  }, [selectedComplex, focusZone, activeOrder]);
 
   // Fetch street-following Kollur 2BHK OSRM road route when an active accepted delivery is running
   useEffect(() => {
@@ -288,7 +219,7 @@ export function LiveKollurMap({
     destination.point.lng,
   ]);
 
-  // Render Destination Block Pin + Live Rider GPS Pin + Street Route
+  // Render Destination Block Beacon + Animated Street Route + Live Animated Rider Scooter
   useEffect(() => {
     const deliveryLayer = deliveryLayerRef.current;
     if (!deliveryLayer) return;
@@ -297,42 +228,66 @@ export function LiveKollurMap({
 
     const destIcon = L.divIcon({
       className: 'kk-leaflet-div-icon',
-      html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:14px;background:#5C7235;color:#F8F9F4;border:1.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(51,67,32,0.28);white-space:nowrap;font-size:11px;font-weight:700;">
-        <span>🏠</span>
-        <span>${escapeHtml(destination.label)}</span>
+      html: `<div style="position:relative;">
+        <div class="kk-map-dest-beacon"></div>
+        <div style="transform:translate(-50%,-108%);display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:12px;background:#334320;color:#F8F9F4;border:1.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(51,67,32,0.32);white-space:nowrap;font-size:11px;font-weight:700;">
+          <span>🏠</span>
+          <span>${escapeHtml(destination.label)}</span>
+        </div>
       </div>`,
       iconSize: [0, 0],
     });
-    L.marker([destination.point.lat, destination.point.lng], { icon: destIcon }).addTo(deliveryLayer);
+    L.marker([destination.point.lat, destination.point.lng], { icon: destIcon, zIndexOffset: 250 }).addTo(deliveryLayer);
 
-    if (routeState && routeState.coords.length >= 2) {
-      L.polyline(routeState.coords, {
+    const activeCoords: [number, number][] | null =
+      routeState && routeState.coords.length >= 2
+        ? routeState.coords
+        : effectiveRiderLocation
+          ? [
+              [effectiveRiderLocation.lat, effectiveRiderLocation.lng],
+              [destination.point.lat, destination.point.lng],
+            ]
+          : null;
+
+    if (activeCoords) {
+      // Soft halo underlay
+      L.polyline(activeCoords, {
+        color: '#8CAE46',
+        weight: 8,
+        opacity: 0.24,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(deliveryLayer);
+
+      // Solid core route line
+      L.polyline(activeCoords, {
         color: '#334320',
         weight: 3.5,
-        dashArray: '6, 8',
-        opacity: 0.9,
+        opacity: 0.78,
+        lineCap: 'round',
+        lineJoin: 'round',
       }).addTo(deliveryLayer);
-    } else if (effectiveRiderLocation) {
-      L.polyline(
-        [
-          [effectiveRiderLocation.lat, effectiveRiderLocation.lng],
-          [destination.point.lat, destination.point.lng],
-        ],
-        {
-          color: '#334320',
-          weight: 3,
-          dashArray: '6, 8',
-          opacity: 0.86,
-        }
-      ).addTo(deliveryLayer);
+
+      // Animated flowing directional dash line
+      L.polyline(activeCoords, {
+        color: '#E9F4C6',
+        weight: 2.5,
+        dashArray: '8, 12',
+        opacity: 0.96,
+        className: 'kk-route-flow',
+        lineCap: 'round',
+      }).addTo(deliveryLayer);
     }
 
     if (effectiveRiderLocation) {
       const riderIcon = L.divIcon({
         className: 'kk-leaflet-div-icon',
-        html: `<div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;">
-          <div class="kk-rider-pulse" style="width:28px;height:28px;border-radius:999px;background:#334320;color:#F8F9F4;border:2.5px solid #FFFFFF;display:flex;align-items:center;justify-content:center;font-size:14px;">🛵</div>
-          <span style="padding:1px 7px;border-radius:999px;background:#2C6429;color:#FFFFFF;font-size:9.5px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">Rider Live</span>
+        html: `<div style="position:relative;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;">
+          <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
+            <span class="kk-map-radar-ring"></span>
+            <div class="kk-map-rider-bob" style="position:relative;width:30px;height:30px;border-radius:999px;background:#334320;color:#F8F9F4;border:2px solid #FFFFFF;display:flex;align-items:center;justify-content:center;font-size:15px;box-shadow:0 4px 12px rgba(24,34,16,0.34);">🛵</div>
+          </div>
+          <span style="padding:1px 7px;border-radius:8px;background:#2C6429;color:#FFFFFF;font-size:9.5px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.22);">On the Way</span>
         </div>`,
         iconSize: [0, 0],
       });
@@ -343,7 +298,7 @@ export function LiveKollurMap({
     }
   }, [destination, effectiveRiderLocation, routeState]);
 
-  // Smooth camera focus when zone, block lookup, or live rider tracking changes
+  // Smooth animated camera focus when zone, block lookup, or live rider tracking changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -353,24 +308,24 @@ export function LiveKollurMap({
         [effectiveRiderLocation.lat, effectiveRiderLocation.lng],
         [destination.point.lat, destination.point.lng],
       ]);
-      map.fitBounds(bounds, { padding: [46, 46], maxZoom: 17 });
+      map.flyToBounds(bounds, { padding: [52, 52], maxZoom: 17, duration: 0.85 });
       return;
     }
 
     if (focusBlockNumber && focusBlockNumber >= 1 && focusBlockNumber <= 118) {
-      map.flyTo([destination.point.lat, destination.point.lng], 17, { duration: 0.65 });
+      map.flyTo([destination.point.lat, destination.point.lng], 17, { duration: 0.75 });
       return;
     }
 
     if (focusZone === 1 || focusZone === 2 || focusZone === 3) {
       const z = COMPLEX_ZONES.find((item) => item.id === focusZone);
       if (z) {
-        map.flyTo([z.center.lat, z.center.lng], 16.5, { duration: 0.65 });
+        map.flyTo([z.center.lat, z.center.lng], 16.5, { duration: 0.75 });
       }
       return;
     }
 
-    map.flyTo([KOLLUR_MAP_CENTER.lat, KOLLUR_MAP_CENTER.lng], 15.5, { duration: 0.55 });
+    map.flyTo([KOLLUR_MAP_CENTER.lat, KOLLUR_MAP_CENTER.lng], 16, { duration: 0.65 });
   }, [activeOrder, effectiveRiderLocation, destination.point, focusBlockNumber, focusZone]);
 
   const handleRecenter = () => {
@@ -381,9 +336,9 @@ export function LiveKollurMap({
         [effectiveRiderLocation.lat, effectiveRiderLocation.lng],
         [destination.point.lat, destination.point.lng],
       ]);
-      map.fitBounds(bounds, { padding: [46, 46], maxZoom: 17 });
+      map.flyToBounds(bounds, { padding: [52, 52], maxZoom: 17, duration: 0.8 });
     } else {
-      map.flyTo([destination.point.lat, destination.point.lng], 16.8, { duration: 0.55 });
+      map.flyTo([destination.point.lat, destination.point.lng], 16.8, { duration: 0.7 });
     }
   };
 
@@ -401,24 +356,26 @@ export function LiveKollurMap({
     >
       <div ref={containerRef} className="w-full h-full kk-leaflet-container" />
 
-      {/* Top-right floating recenter control */}
-      <button
-        type="button"
-        onClick={handleRecenter}
-        aria-label="Center on my block"
-        className="kk-morph-btn absolute top-3 end-3 z-[400] px-3 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-        style={{
-          backgroundColor: 'var(--kk-glass-bar)',
-          color: 'var(--kk-ink)',
-          border: '1px solid var(--kk-border-strong)',
-          backdropFilter: 'blur(12px)',
-        }}
-      >
-        <Crosshair size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-        <span>My Block</span>
-      </button>
+      {/* Top-right floating recenter control (Street OSM only) */}
+      <div className="absolute top-3 end-3 z-[400] flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={handleRecenter}
+          aria-label="Center on my block"
+          className="kk-morph-btn px-3 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--kk-glass-bar)',
+            color: 'var(--kk-ink)',
+            border: '1px solid var(--kk-border-strong)',
+            backdropFilter: 'blur(12px)',
+          }}
+        >
+          <Crosshair size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+          <span>My Block</span>
+        </button>
+      </div>
 
-      {/* Bottom status / live rider ETA ribbon */}
+      {/* Bottom status / rider ETA ribbon */}
       <div
         className="absolute bottom-3 start-3 end-3 sm:end-auto z-[400] px-3.5 py-2 rounded-2xl flex items-center justify-between gap-3 text-xs"
         style={{
@@ -449,7 +406,7 @@ export function LiveKollurMap({
           className="text-[10px] font-medium shrink-0 hidden sm:inline"
           style={{ color: 'var(--kk-ink-muted)' }}
         >
-          OpenStreetMap · Kollur 2BHK
+          Kollur 2BHK Colony
         </span>
       </div>
     </div>

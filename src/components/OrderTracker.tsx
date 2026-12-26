@@ -32,13 +32,14 @@ import {
   resolveShopUpiId,
   resolveShopUpiName,
 } from '../lib/upi';
+import { computeContinuousOrderProgress } from '../lib/orderProgress';
 import { LiveKollurMap } from './LiveKollurMap';
+import { MorphingOrderProgress } from './MorphingOrderProgress';
 import { ThemeMorphToggle } from './ThemeMorphToggle';
 import type {
   Language,
   MilkSubscription,
   Order,
-  OrderStatus,
   RiderLocation,
   RiderProfile,
   Shop,
@@ -63,14 +64,6 @@ interface OrderTrackerProps {
   onToggleMilkSubscription?: (id: string, status: 'active' | 'paused') => Promise<void>;
   onBrowseHome?: () => void;
 }
-
-const PROGRESS_STEPS: OrderStatus[] = [
-  'placed',
-  'accepted',
-  'packing',
-  'out_for_delivery',
-  'delivered',
-];
 
 /**
  * Dedicated full-page Live Order Tracker with 3-minute acceptance SLA countdown.
@@ -226,9 +219,21 @@ export function OrderTracker({
             const canCancel = !isAutoRejected && !isDelivered && Boolean(onCancelOrder);
             const shopPhone = shop?.owner_phone?.trim() || '';
             const shopDialHref = shopPhone ? `tel:${shopPhone.replace(/[^\d+]/g, '')}` : '';
-            const currentStepIdx = PROGRESS_STEPS.indexOf(
-              order.status === 'ready_for_pickup' ? 'packing' : order.status
-            );
+            const assignedRider = riders.find((r) => r.id === order.rider_id);
+            const fallbackRiderLoc: RiderLocation | null =
+              typeof assignedRider?.last_lat === 'number' && typeof assignedRider?.last_lng === 'number'
+                ? {
+                    lat: assignedRider.last_lat,
+                    lng: assignedRider.last_lng,
+                    updated_at: assignedRider.last_location_at || new Date().toISOString(),
+                  }
+                : null;
+            const liveRiderLoc = order.rider_location || fallbackRiderLoc;
+            const continuousProgress = computeContinuousOrderProgress({
+              order,
+              shop,
+              riderLocation: liveRiderLoc,
+            });
 
             return (
               <article
@@ -310,31 +315,13 @@ export function OrderTracker({
                   </div>
                 </div>
 
-                {/* Progress Steps */}
-                {!isAutoRejected ? (
-                  <div className="grid grid-cols-5 gap-1.5" aria-label="Order progress">
-                    {PROGRESS_STEPS.map((st, idx) => {
-                      const done = currentStepIdx >= idx;
-                      return (
-                        <div key={st} className="space-y-1">
-                          <div
-                            className="h-1.5 rounded-full transition-all duration-300"
-                            style={{
-                              backgroundColor: done ? 'var(--kk-primary)' : 'var(--kk-border)',
-                            }}
-                          />
-                          <div
-                            className="text-[10px] truncate"
-                            style={{
-                              color: done ? 'var(--kk-ink)' : 'var(--kk-ink-subtle)',
-                              fontWeight: done ? 600 : 400,
-                            }}
-                          >
-                            {dict.statusLabels[st]}
-                          </div>
-                        </div>
-                      );
-                    })}
+                {/* Continuous Shape-Morphing Animated Progress Bar */}
+                {!isAutoRejected && continuousProgress ? (
+                  <div className="pt-1 pb-0.5">
+                    <MorphingOrderProgress
+                      progress={continuousProgress}
+                      riderName={assignedRider?.name || null}
+                    />
                   </div>
                 ) : (
                   <div
@@ -680,7 +667,7 @@ export function OrderTracker({
                         }}
                       >
                         <MapPin size={13} aria-hidden="true" />
-                        <span>{expandedMapOrderId === order.id ? 'Hide Map' : 'Track Live Map'}</span>
+                        <span>{expandedMapOrderId === order.id ? 'Hide Map' : 'View Map'}</span>
                       </button>
                     )}
                     {shopDialHref && !isAutoRejected && (

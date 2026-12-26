@@ -499,16 +499,90 @@ html[lang="ur"] .kk-poster-word {
   transition-duration: 180ms;
 }
 
-/* Seamless gradient-fade sticky chrome (zero hard border lines) */
+/* Feather-light translucent olive-matcha frosted glass header fading seamlessly to transparent */
 .kk-glass-bar {
+  isolation: isolate;
+  background: transparent;
+  color: var(--kk-ink);
+}
+
+.kk-glass-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -18px 0;
+  z-index: -1;
+  pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(227, 214, 189, 0.94) 0%,
-    rgba(239, 229, 212, 0.84) 68%,
+    rgba(164, 190, 96, 0.42) 0%,
+    rgba(182, 204, 124, 0.28) 38%,
+    rgba(218, 224, 186, 0.14) 68%,
     rgba(239, 229, 212, 0.0) 100%
   );
-  -webkit-backdrop-filter: blur(8px) saturate(128%);
-  backdrop-filter: blur(8px) saturate(128%);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(16px) saturate(135%);
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000000 0%,
+    rgba(0, 0, 0, 0.88) 46%,
+    rgba(0, 0, 0, 0.36) 76%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000000 0%,
+    rgba(0, 0, 0, 0.88) 46%,
+    rgba(0, 0, 0, 0.36) 76%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.kk-header-bar .kk-header-brand {
+  color: #1C2312;
+}
+
+.kk-header-bar .kk-header-nav-btn {
+  color: rgba(28, 35, 18, 0.80);
+  background-color: transparent;
+}
+
+.kk-header-bar .kk-header-nav-btn:hover {
+  color: #1C2312;
+  background-color: rgba(34, 47, 22, 0.10);
+}
+
+.kk-header-bar .kk-header-nav-btn[data-active="true"] {
+  background-color: #222F16;
+  color: #FAFBF5;
+  box-shadow: 0 4px 12px -4px rgba(24, 34, 15, 0.28);
+}
+
+.kk-header-bar [data-coach="language"] > button {
+  background-color: rgba(34, 47, 22, 0.09) !important;
+  color: #1C2312 !important;
+  border-color: rgba(34, 47, 22, 0.16) !important;
+}
+
+.kk-header-bar [data-coach="language"] > button[aria-expanded="true"] {
+  background-color: #222F16 !important;
+  color: #FAFBF5 !important;
+}
+
+.kk-header-bar .kk-theme-toggle {
+  background: rgba(34, 47, 22, 0.09);
+  color: #1C2312;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 0 1px rgba(34, 47, 22, 0.14);
+}
+
+.kk-header-bar .kk-header-account-btn {
+  background-color: #222F16;
+  color: #FAFBF5;
+  box-shadow: 0 6px 14px -6px rgba(24, 34, 15, 0.30);
+}
+
+.kk-header-bar .kk-header-admin-btn {
+  background-color: #6E8A26;
+  color: #FFFFFF;
 }
 
 .kk-glass-canvas {
@@ -539,12 +613,60 @@ html[lang="ur"] .kk-poster-word {
 }
 
 :root[data-theme="dark"] .kk-glass-bar {
+  background: transparent;
+  color: #F4EFE0;
+}
+
+:root[data-theme="dark"] .kk-glass-bar::before {
   background: linear-gradient(
     180deg,
-    rgba(22, 30, 14, 0.92) 0%,
-    rgba(18, 23, 13, 0.78) 68%,
+    rgba(68, 92, 34, 0.46) 0%,
+    rgba(46, 64, 24, 0.30) 42%,
+    rgba(24, 34, 15, 0.14) 72%,
     rgba(18, 23, 13, 0.0) 100%
   );
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(16px) saturate(135%);
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-header-brand {
+  color: #F4EFE0;
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-header-nav-btn {
+  color: rgba(244, 239, 224, 0.80);
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-header-nav-btn:hover {
+  color: #FFFFFF;
+  background-color: rgba(168, 199, 91, 0.14);
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-header-nav-btn[data-active="true"] {
+  background-color: #A8C75B;
+  color: #12180C;
+}
+
+:root[data-theme="dark"] .kk-header-bar [data-coach="language"] > button {
+  background-color: rgba(168, 199, 91, 0.14) !important;
+  color: #F4EFE0 !important;
+  border-color: rgba(168, 199, 91, 0.24) !important;
+}
+
+:root[data-theme="dark"] .kk-header-bar [data-coach="language"] > button[aria-expanded="true"] {
+  background-color: #A8C75B !important;
+  color: #12180C !important;
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-header-account-btn {
+  background-color: #A8C75B;
+  color: #12180C;
+}
+
+:root[data-theme="dark"] .kk-header-bar .kk-theme-toggle {
+  background: rgba(168, 199, 91, 0.16);
+  color: #E2EFAA;
+  box-shadow: inset 0 1px 0 rgba(218, 240, 152, 0.22), 0 0 0 1px rgba(168, 199, 91, 0.28);
 }
 
 :root[data-theme="dark"] .kk-glass-canvas {
@@ -1102,6 +1224,84 @@ html[lang="ur"] .kk-poster-word {
   animation: kkRiderPulse 1.8s ease-out infinite;
 }
 
+/* Real Kollur 2BHK Animated Leaflet Map Layers */
+.kk-leaflet-container .leaflet-marker-icon {
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes kkRouteFlow {
+  0% {
+    stroke-dashoffset: 40;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.kk-route-flow {
+  animation: kkRouteFlow 1.35s linear infinite;
+}
+
+@keyframes kkMapRadarRing {
+  0% {
+    transform: translate(-50%, -50%) scale(0.75);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.05);
+    opacity: 0;
+  }
+}
+
+.kk-map-radar-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 2px solid #5C7235;
+  background: rgba(110, 138, 38, 0.16);
+  pointer-events: none;
+  animation: kkMapRadarRing 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes kkMapRiderFloat {
+  0%, 100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-2px) rotate(2deg);
+  }
+}
+
+.kk-map-rider-bob {
+  animation: kkMapRiderFloat 1.15s ease-in-out infinite;
+}
+
+@keyframes kkDestBeacon {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(0.92);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.38);
+    opacity: 0.16;
+  }
+}
+
+.kk-map-dest-beacon {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(92, 114, 53, 0.48);
+  pointer-events: none;
+  animation: kkDestBeacon 2.2s ease-in-out infinite;
+}
+
 /* Notched Cart Sheet (textured warm cream + light brownish in Light, deep olive forest in Dark) */
 .kk-cart-deep-sheet {
   background:
@@ -1542,6 +1742,185 @@ body {
   background: var(--kk-sheet-wash);
 }
 
+/* Continuous GPU-composited shape-morphing order progress track */
+.kk-progress-fill {
+  background: linear-gradient(90deg, #32441F 0%, #6E8A26 62%, #A4C23F 100%);
+  transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+
+.kk-progress-fill[data-delivered="true"] {
+  background: linear-gradient(90deg, #2B6A29 0%, #3E8E3B 55%, #5EB55A 100%);
+}
+
+:root[data-theme="dark"] .kk-progress-fill {
+  background: linear-gradient(90deg, #4E6B1C 0%, #8CAE46 58%, #CBE57C 100%);
+}
+
+@keyframes kk-gleam-flow {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+  }
+  100% {
+    transform: translate3d(240%, 0, 0);
+  }
+}
+
+.kk-progress-gleam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 52%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 252, 232, 0.62) 50%,
+    transparent 100%
+  );
+  animation: kk-gleam-flow 1.45s linear infinite;
+  will-change: transform;
+}
+
+.kk-progress-mover {
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@keyframes kk-badge-halo {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.48;
+  }
+  70% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.kk-morph-badge {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #222F16 0%, #4E6B1C 100%);
+  color: #FAF6EA;
+  box-shadow: 0 4px 12px -2px rgba(24, 34, 15, 0.38), 0 0 0 2px var(--kk-surface);
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    border-radius 380ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    background 320ms ease,
+    color 240ms ease;
+}
+
+.kk-morph-badge[data-active="true"]::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1.5px solid #8CAE46;
+  animation: kk-badge-halo 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+:root[data-theme="dark"] .kk-morph-badge {
+  background: linear-gradient(135deg, #A8C75B 0%, #6E8A26 100%);
+  color: #12180C;
+  box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.52), 0 0 0 2px var(--kk-surface);
+}
+
+.kk-morph-badge[data-stage="confirmed"] {
+  border-radius: 38%;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.kk-morph-badge[data-stage="packing"] {
+  border-radius: 26%;
+  transform: translate(-50%, -50%) scale(1.04) rotate(-3deg);
+}
+
+.kk-morph-badge[data-stage="ready_bike"] {
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(1.05) rotate(0deg);
+}
+
+.kk-morph-badge[data-stage="riding"] {
+  border-radius: 42% 52% 48% 38%;
+  transform: translate(-50%, -50%) scale(1.08) rotate(2deg);
+}
+
+.kk-morph-badge[data-stage="delivered"] {
+  border-radius: 50%;
+  background: linear-gradient(135deg, #2B6A29 0%, #4BA348 100%);
+  color: #FFFFFF;
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.kk-morph-icon-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.45) rotate(-14deg);
+  transition:
+    opacity 240ms ease,
+    transform 340ms cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+
+.kk-morph-icon-layer[data-active="true"] {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+@keyframes kk-confirm-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.12); }
+}
+
+@keyframes kk-pack-bob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-1.5px) scale(1.06); }
+}
+
+@keyframes kk-bike-ready {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-4deg) translateX(0.5px); }
+}
+
+@keyframes kk-ride-bounce {
+  0%, 100% { transform: translateY(0) translateX(0); }
+  50% { transform: translateY(-1.3px) translateX(1px); }
+}
+
+@keyframes kk-streak-pulse {
+  0%, 100% { opacity: 0.25; transform: translateX(0); }
+  50% { opacity: 0.85; transform: translateX(-1.2px); }
+}
+
+.kk-anim-confirm[data-active="true"] > svg {
+  animation: kk-confirm-pulse 1.5s ease-in-out infinite;
+}
+
+.kk-anim-pack[data-active="true"] > svg {
+  animation: kk-pack-bob 1.5s ease-in-out infinite;
+}
+
+.kk-anim-bike[data-active="true"] > svg {
+  animation: kk-bike-ready 1.8s ease-in-out infinite;
+}
+
+.kk-anim-ride[data-active="true"] > svg {
+  animation: kk-ride-bounce 0.85s ease-in-out infinite;
+}
+
+.kk-anim-ride[data-active="true"] .kk-rider-streak {
+  animation: kk-streak-pulse 0.85s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kk-fan-left,
   .kk-fan-right,
@@ -1564,6 +1943,17 @@ body {
   .kk-like-spark,
   .kk-cart-dock-enter,
   .kk-free-unlock-glow,
+  .kk-progress-gleam,
+  .kk-morph-badge[data-active="true"]::before,
+  .kk-anim-confirm[data-active="true"] > svg,
+  .kk-anim-pack[data-active="true"] > svg,
+  .kk-anim-bike[data-active="true"] > svg,
+  .kk-anim-ride[data-active="true"] > svg,
+  .kk-anim-ride[data-active="true"] .kk-rider-streak,
+  .kk-route-flow,
+  .kk-map-radar-ring,
+  .kk-map-rider-bob,
+  .kk-map-dest-beacon,
   .kk-qty-stepper[data-active="true"] {
     animation: none !important;
   }
@@ -1583,7 +1973,11 @@ body {
   .kk-theme-rays,
   .kk-promo-ticket,
   .kk-option-morph,
-  .kk-free-bar-fill {
+  .kk-free-bar-fill,
+  .kk-progress-fill,
+  .kk-progress-mover,
+  .kk-morph-badge,
+  .kk-morph-icon-layer {
     transition-duration: 0ms !important;
   }
 }

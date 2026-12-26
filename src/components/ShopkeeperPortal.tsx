@@ -30,6 +30,7 @@ import {
   updateShopAvailability,
 } from '../lib/api';
 import { playClickTick, playOrderChime, playSuccessChime } from '../lib/audio';
+import { computeMultiShopBatchCodes } from '../lib/batchPickup';
 import {
   AI_CATALOG_PROMPT_TEMPLATE,
   buildDraftProductPayload,
@@ -134,6 +135,8 @@ export function ShopkeeperPortal({
   const shopMilkSubs = milkSubscriptions
     .filter((m) => m.shop_id === shop.id)
     .map((m) => normalizeMilkSubscriptionRecord(m, milkSubAdvancePct));
+
+  const batchCodeMap = useMemo(() => computeMultiShopBatchCodes(orders), [orders]);
 
   const shopOrders = orders.filter((o) => o.shop_id === shop.id);
   const pendingOrders = shopOrders.filter((o) => o.status === 'placed');
@@ -494,6 +497,7 @@ export function ShopkeeperPortal({
             shopOrders.map((order) => {
               const secLeft = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
               const customerTel = order.customer_phone ? `tel:${order.customer_phone.replace(/[^\d+]/g, '')}` : '';
+              const batchCode = batchCodeMap.get(order.id);
               return (
                 <article
                   key={order.id}
@@ -521,6 +525,19 @@ export function ShopkeeperPortal({
                         <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                           {order.order_code}
                         </span>
+                        {batchCode && (
+                          <span
+                            dir="ltr"
+                            data-testid="multi-shop-batch-code"
+                            className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums"
+                            style={{
+                              backgroundColor: 'var(--kk-primary)',
+                              color: 'var(--kk-primary-contrast)',
+                            }}
+                          >
+                            #{batchCode}
+                          </span>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>{order.customer_name}</span>
                         <span aria-hidden="true">·</span>
@@ -1466,6 +1483,19 @@ export function ShopkeeperPortal({
                 <div>
                   <h2 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--kk-ink)' }}>
                     <span dir="ltr">{order.order_code}</span>
+                    {batchCodeMap.get(order.id) && (
+                      <span
+                        dir="ltr"
+                        data-testid="multi-shop-batch-code"
+                        className="inline-flex items-center px-1.5 py-0.5 rounded-md text-xs font-bold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--kk-primary)',
+                          color: 'var(--kk-primary-contrast)',
+                        }}
+                      >
+                        #{batchCodeMap.get(order.id)}
+                      </span>
+                    )}
                     {order.status === 'placed' && (
                       <span dir="ltr" className="text-xs font-mono tabular-nums" style={{ color: 'var(--kk-status-amber)' }}>
                         {formatCountdown(secLeft)}

@@ -34,6 +34,7 @@ import {
 } from '../lib/economics';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { STORAGE_KEYS } from '../lib/sessionStorage';
 import { ProductCard } from './ProductCard';
 import { SearchableNumberPicker } from './SearchableNumberPicker';
 import type {
@@ -334,6 +335,23 @@ export function CustomerFeed({
   const [query, setQuery] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [reorderDismissed, setReorderDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.hideHomeReorder) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleDismissReorderCard = () => {
+    playClickTick();
+    setReorderDismissed(true);
+    try {
+      localStorage.setItem(STORAGE_KEYS.hideHomeReorder, 'true');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  };
 
   const layout = useMemo(() => normalizeLayoutConfig(config.layout), [config.layout]);
   const categoryItems = useMemo(() => normalizeCategories(config.categories), [config.categories]);
@@ -1205,26 +1223,38 @@ export function CustomerFeed({
         </div>
       )}
 
-      {hasOrderedBefore && !isSearching && (lastOrder || favoriteProducts.length > 0) && (
+      {hasOrderedBefore && !isSearching && ((!reorderDismissed && lastOrder && onReorderLast) || favoriteProducts.length > 0) && (
         <section
           aria-label="Quick reorder and saved grocery list"
           className="space-y-4"
         >
-          {lastOrder && onReorderLast && (
+          {!reorderDismissed && lastOrder && onReorderLast && (
             <div
-              className="p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+              data-testid="home-reorder-card"
+              className="relative p-4 pe-12 rounded-2xl flex flex-wrap items-center justify-between gap-3"
               style={{
                 backgroundColor: 'var(--kk-surface)',
                 border: '1px solid var(--kk-border)',
                 boxShadow: 'var(--kk-shadow-card-rest)',
               }}
             >
-              <div className="min-w-0 space-y-0.5">
+              <button
+                type="button"
+                aria-label="Hide reorder card from home screen"
+                title="Hide from home screen (still in Orders tab)"
+                onClick={handleDismissReorderCard}
+                className="absolute top-2 end-2 min-w-[40px] min-h-[40px] rounded-full inline-flex items-center justify-center cursor-pointer transition-colors hover:bg-black/5 active:scale-95 kk-morph-btn"
+                style={{ color: 'var(--kk-ink-subtle)' }}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+              <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="text-[11px] font-semibold" style={{ color: 'var(--kk-primary)' }}>
                   Reorder Last Order
                 </p>
                 <p className="text-sm font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
-                  <span dir="ltr">{lastOrder.order_code}</span> · {lastOrder.items.length} items ·{' '}
+                  <span dir="ltr">{lastOrder.order_code}</span> · {lastOrder.items.length}{' '}
+                  {lastOrder.items.length === 1 ? 'item' : 'items'} ·{' '}
                   <span dir="ltr" className="tabular-nums">{formatINR(lastOrder.total_inr)}</span>
                 </p>
                 <p className="text-xs truncate" style={{ color: 'var(--kk-ink-muted)' }}>
@@ -1241,7 +1271,7 @@ export function CustomerFeed({
                   playClickTick();
                   onReorderLast();
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 kk-morph-btn"
+                className="inline-flex items-center gap-1.5 px-4 min-h-[44px] py-2.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 kk-morph-btn"
                 style={{
                   backgroundColor: 'var(--kk-primary)',
                   color: 'var(--kk-primary-contrast)',

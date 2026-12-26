@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   themeHeaderDone: 'kk_theme_header_done_v1',
   firstAddPopupDone: 'kk_first_add_popup_done_v1',
   likedProducts: 'kk_liked_products_v1',
+  hideHomeReorder: 'kk_hide_home_reorder_v1',
 } as const;
 
 export interface PersistedSession {

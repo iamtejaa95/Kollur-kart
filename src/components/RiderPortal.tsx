@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toggleRiderNoChangeQr, updateOrderStatus, updateRiderLocation } from '../lib/api';
 import { playClickTick } from '../lib/audio';
+import { computeMultiShopBatchCodes } from '../lib/batchPickup';
 import { DELIVERY_SLOT_OPTIONS, maskPhoneNumber } from '../lib/economics';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { isUpiDoorMode } from '../lib/upi';
@@ -68,6 +69,7 @@ export function RiderPortal({
   );
   const [selectedMapOrderId, setSelectedMapOrderId] = useState<string | null>(null);
   const lastSentAtRef = useRef<number>(0);
+  const batchCodeMap = useMemo(() => computeMultiShopBatchCodes(orders), [orders]);
 
   const assignedOrders = useMemo(() => {
     const priority: Record<string, number> = {
@@ -489,6 +491,7 @@ export function RiderPortal({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {assignedOrders.map((order) => {
           const shop = shops.find((s) => s.id === order.shop_id);
+          const batchCode = batchCodeMap.get(order.id);
           return (
             <article
               key={order.id}
@@ -497,8 +500,22 @@ export function RiderPortal({
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-xs font-semibold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
-                    <span dir="ltr">{order.order_code}</span> · {dict.statusLabels[order.status]}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                    <span dir="ltr">{order.order_code}</span>
+                    {batchCode && (
+                      <span
+                        dir="ltr"
+                        data-testid="multi-shop-batch-code"
+                        className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--kk-primary)',
+                          color: 'var(--kk-primary-contrast)',
+                        }}
+                      >
+                        #{batchCode}
+                      </span>
+                    )}
+                    <span>· {dict.statusLabels[order.status]}</span>
                   </div>
                   <h2 className="text-base font-semibold mt-1" style={{ color: 'var(--kk-ink)' }}>
                     Pickup: {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
@@ -740,6 +757,7 @@ export function RiderPortal({
           <div className="space-y-2.5">
             {unassignedReadyOrders.map((order) => {
               const shop = shops.find((s) => s.id === order.shop_id);
+              const batchCode = batchCodeMap.get(order.id);
               return (
                 <div
                   key={order.id}
@@ -747,8 +765,22 @@ export function RiderPortal({
                   style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
                 >
                   <div className="text-xs space-y-0.5">
-                    <div className="font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                      {order.order_code} · {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      <span dir="ltr">{order.order_code}</span>
+                      {batchCode && (
+                        <span
+                          dir="ltr"
+                          data-testid="multi-shop-batch-code"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--kk-primary)',
+                            color: 'var(--kk-primary-contrast)',
+                          }}
+                        >
+                          #{batchCode}
+                        </span>
+                      )}
+                      <span>· {shop ? pickText(shop.name_i18n, lang) : 'Shop'}</span>
                     </div>
                     <div style={{ color: 'var(--kk-ink-muted)' }}>
                       Complex {order.complex_id}, {order.block_tower} · {dict.statusLabels[order.status]} · {formatINR(order.total_inr)}
@@ -788,6 +820,7 @@ export function RiderPortal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {waitingShopOrders.map((ord) => {
               const shop = shops.find((s) => s.id === ord.shop_id);
+              const batchCode = batchCodeMap.get(ord.id);
               return (
                 <div
                   key={ord.id}
@@ -795,8 +828,22 @@ export function RiderPortal({
                   style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                      {ord.order_code} · {shop ? pickText(shop.name_i18n, lang) : 'Shop'}
+                    <div className="flex items-center gap-1.5 font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                      <span dir="ltr">{ord.order_code}</span>
+                      {batchCode && (
+                        <span
+                          dir="ltr"
+                          data-testid="multi-shop-batch-code"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0"
+                          style={{
+                            backgroundColor: 'var(--kk-primary)',
+                            color: 'var(--kk-primary-contrast)',
+                          }}
+                        >
+                          #{batchCode}
+                        </span>
+                      )}
+                      <span className="truncate">· {shop ? pickText(shop.name_i18n, lang) : 'Shop'}</span>
                     </div>
                     <div className="truncate" style={{ color: 'var(--kk-ink-muted)' }}>
                       C{ord.complex_id} {ord.block_tower} · Flat {ord.flat_no}

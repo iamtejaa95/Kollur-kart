@@ -13,69 +13,21 @@ export type SmsProvider =
 export const DEFAULT_PRISMSWIFT_URL = 'https://dbuddyz.prismswift.com/send/';
 
 export function getSmsProviderName(): SmsProvider {
-  if (
-    process.env.TWILIO_ACCOUNT_SID &&
-    process.env.TWILIO_AUTH_TOKEN &&
-    process.env.TWILIO_FROM_NUMBER
-  ) {
-    return 'twilio';
-  }
-  if (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) {
-    return 'msg91';
-  }
   if ((process.env.FAST2SMS_API_KEY || '').trim()) {
     return 'fast2sms';
-  }
-  if ((process.env.PRISMSWIFT_TOKEN || '').trim()) {
-    return 'prismswift';
-  }
-  if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
-    return 'fast2factor';
-  }
-  if ((process.env.BETTER_AUTH_API_KEY || '').trim() && process.env.BETTER_AUTH_SMS_ENABLED !== 'false') {
-    return 'betterauth';
   }
   return null;
 }
 
 /**
- * Returns the ordered failover chain of configured SMS providers.
- * Prism Swift is tried first when PRISMSWIFT_TOKEN is set (unless SMS_PRIMARY_PROVIDER overrides it)
- * and automatically falls back to Fast2SMS / Better Auth / other configured providers on any failure.
+ * Returns the configured SMS provider chain.
+ * Strictly uses Fast2SMS (`FAST2SMS_API_KEY`) for SMS OTPs when configured.
  */
 export function getConfiguredSmsProviders(): Exclude<SmsProvider, null>[] {
-  const configured: Exclude<SmsProvider, null>[] = [];
-  if ((process.env.PRISMSWIFT_TOKEN || '').trim()) {
-    configured.push('prismswift');
-  }
   if ((process.env.FAST2SMS_API_KEY || '').trim()) {
-    configured.push('fast2sms');
+    return ['fast2sms'];
   }
-  if ((process.env.BETTER_AUTH_API_KEY || '').trim() && process.env.BETTER_AUTH_SMS_ENABLED !== 'false') {
-    configured.push('betterauth');
-  }
-  if (
-    process.env.TWILIO_ACCOUNT_SID &&
-    process.env.TWILIO_AUTH_TOKEN &&
-    process.env.TWILIO_FROM_NUMBER
-  ) {
-    configured.push('twilio');
-  }
-  if (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) {
-    configured.push('msg91');
-  }
-  if ((process.env.FAST2FACTOR_API_KEY || '').trim()) {
-    configured.push('fast2factor');
-  }
-
-  const preferred = (process.env.SMS_PRIMARY_PROVIDER || '').trim().toLowerCase() as Exclude<
-    SmsProvider,
-    null
-  >;
-  if (preferred && configured.includes(preferred)) {
-    return [preferred, ...configured.filter((p) => p !== preferred)];
-  }
-  return configured;
+  return [];
 }
 
 export function isSmsConfigured(): boolean {
@@ -460,6 +412,182 @@ export async function dispatchSmsOtp(
     provider: providers[0],
     error: errors.join(' | ') || 'All configured SMS providers failed.',
   };
+}
+
+export type Fast2SmsWhatsAppMode = 'template' | 'smart_otp' | null;
+
+export interface Fast2SmsWhatsAppDispatchResult {
+  sent: boolean;
+  provider: 'fast2sms_whatsapp' | null;
+  mode: Fast2SmsWhatsAppMode;
+  error?: string;
+}
+
+export function isFast2SmsConfigured(): boolean {
+  return Boolean((process.env.FAST2SMS_API_KEY || '').trim());
+}
+
+export function getFast2SmsWhatsAppMode(): Fast2SmsWhatsAppMode {
+  if (!isFast2SmsConfigured()) return null;
+  const msgId = (process.env.FAST2SMS_WA_MESSAGE_ID || '').trim();
+  const phoneNumberId = (process.env.FAST2SMS_WA_PHONE_NUMBER_ID || '').trim();
+  if (msgId && phoneNumberId) return 'template';
+  if ((process.env.FAST2SMS_SMART_OTP_ID || '').trim()) return 'smart_otp';
+  return null;
+}
+
+export function isFast2SmsWhatsAppConfigured(): boolean {
+  return getFast2SmsWhatsAppMode() !== null;
+}
+
+export interface Fast2SmsWhatsAppRequestSpec {
+  mode: Exclude<Fast2SmsWhatsAppMode, null>;
+  url: string;
+  method: 'POST';
+  headers: Record<string, string>;
+  body: Record<string, string | number>;
+}
+
+/**
+ * Builds the HTTP request for Fast2SMS WhatsApp OTP delivery:
+ * - Template API (`POST https://www.fast2sms.com/dev/whatsapp`) when
+ *   `FAST2SMS_WA_MESSAGE_ID` and `FAST2SMS_WA_PHONE_NUMBER_ID` are set.
+ * - Smart OTP API (`POST https://www.fast2sms.com/dev/otp/send`) when
+ *   `FAST2SMS_SMART_OTP_ID` is set.
+ * All credentials and template identifiers remain strictly in server env vars.
+ */
+export function buildFast2SmsWhatsAppRequest(params: {
+  apiKey: string;
+  last10: string;
+  otpCode: string;
+  waMessageId?: string;
+  waPhoneNumberId?: string;
+  smartOtpId?: string;
+}): Fast2SmsWhatsAppRequestSpec | null {
+  const apiKey = params.apiKey.trim();
+  const last10 = params.last10.replace(/\D/g, '').slice(-10);
+  const otpCode = params.otpCode.trim();
+  if (!apiKey || last10.length !== 10 || !otpCode) return null;
+
+  const waMessageId = (params.waMessageId || '').trim();
+  const waPhoneNumberId = (params.waPhoneNumberId || '').trim();
+  const smartOtpId = (params.smartOtpId || '').trim();
+
+  if (waMessageId && waPhoneNumberId) {
+    return {
+      mode: 'template',
+      url: 'https://www.fast2sms.com/dev/whatsapp',
+      method: 'POST',
+      headers: {
+        Authorization: apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        message_id: waMessageId,
+        phone_number_id: waPhoneNumberId,
+        numbers: last10,
+        variables_values: otpCode,
+      },
+    };
+  }
+
+  if (smartOtpId) {
+    return {
+      mode: 'smart_otp',
+      url: 'https://www.fast2sms.com/dev/otp/send',
+      method: 'POST',
+      headers: {
+        Authorization: apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        mobile: last10,
+        otp_id: smartOtpId,
+        otp: otpCode,
+        otp_length: otpCode.length,
+        variables_values: otpCode,
+      },
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Dispatches an OTP directly via Fast2SMS WhatsApp Template API or Smart OTP API.
+ * Does not touch SMS routes (`bulkV2`).
+ */
+export async function dispatchFast2SmsWhatsAppOtp(
+  phoneE164: string,
+  otpCode: string
+): Promise<Fast2SmsWhatsAppDispatchResult> {
+  const apiKey = (process.env.FAST2SMS_API_KEY || '').trim();
+  const cleanDigits = formatIndianSmsDigits(phoneE164);
+  const last10 = cleanDigits.slice(-10);
+
+  const reqSpec = buildFast2SmsWhatsAppRequest({
+    apiKey,
+    last10,
+    otpCode,
+    waMessageId: process.env.FAST2SMS_WA_MESSAGE_ID,
+    waPhoneNumberId: process.env.FAST2SMS_WA_PHONE_NUMBER_ID,
+    smartOtpId: process.env.FAST2SMS_SMART_OTP_ID,
+  });
+
+  if (!reqSpec) {
+    return { sent: false, provider: null, mode: null };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(reqSpec.url, {
+      method: reqSpec.method,
+      headers: reqSpec.headers,
+      body: JSON.stringify(reqSpec.body),
+      signal: controller.signal,
+    });
+    const rawText = await res.text().catch(() => '');
+    let data: { return?: boolean; status_code?: number; success?: boolean; message?: string | string[] } | null = null;
+    try {
+      data = rawText
+        ? (JSON.parse(rawText) as { return?: boolean; status_code?: number; success?: boolean; message?: string | string[] })
+        : null;
+    } catch {
+      data = null;
+    }
+    const accepted =
+      res.ok &&
+      (data?.return === true ||
+        data?.success === true ||
+        Number(data?.status_code) === 200 ||
+        (data !== null && data.return === undefined && data.success === undefined && !data.status_code));
+    if (!accepted) {
+      const detail = Array.isArray(data?.message)
+        ? data.message.join(' ')
+        : typeof data?.message === 'string'
+          ? data.message
+          : rawText.slice(0, 140) || `HTTP ${res.status}`;
+      return {
+        sent: false,
+        provider: 'fast2sms_whatsapp',
+        mode: reqSpec.mode,
+        error: `Fast2SMS WhatsApp (${reqSpec.mode}): ${detail}`,
+      };
+    }
+    return { sent: true, provider: 'fast2sms_whatsapp', mode: reqSpec.mode };
+  } catch (err) {
+    return {
+      sent: false,
+      provider: 'fast2sms_whatsapp',
+      mode: reqSpec.mode,
+      error: err instanceof Error ? err.message : 'Fast2SMS WhatsApp request failed',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

@@ -140,11 +140,13 @@ export function AuthSheet({
       }
       setAdminShortcutMode(false);
       setWhatsappUrl(res.whatsapp_url || null);
-      setOtpChannel(preferredChannel === 'whatsapp' || (!res.sms_sent && res.openwa_sent) ? 'whatsapp' : 'sms');
+      const automatedWaSent = Boolean(res.whatsapp_sent || res.openwa_sent);
+      setOtpChannel(preferredChannel === 'whatsapp' || (!res.sms_sent && automatedWaSent) ? 'whatsapp' : 'sms');
       setStep('otp');
       setOtp('');
+      setInfoMessage(res.message || null);
 
-      if (preferredChannel === 'whatsapp' && res.whatsapp_url && typeof window !== 'undefined') {
+      if (preferredChannel === 'whatsapp' && !automatedWaSent && res.whatsapp_url && typeof window !== 'undefined') {
         const targetUrl = res.whatsapp_url;
         if (isAndroidWebViewRuntime()) {
           window.location.href = targetUrl;

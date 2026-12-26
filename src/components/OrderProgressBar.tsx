@@ -1,87 +1,81 @@
-import { ArrowRight, CheckCircle2, MapPin, PackageCheck, Truck, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { playClickTick } from '../lib/audio';
-import { getOrderProgressMeta } from '../lib/orderProgress';
+import {
+  computeContinuousOrderProgress,
+  getOrderProgressMeta,
+} from '../lib/orderProgress';
 import { pickText } from '../lib/i18n';
-import type { Language, Order, Shop } from '../types/schema';
+import { MorphingOrderProgress } from './MorphingOrderProgress';
+import type { Language, Order, RiderLocation, Shop } from '../types/schema';
 
 interface OrderProgressBarProps {
   order: Order;
   shop?: Shop;
+  riderLocation?: RiderLocation | null;
   lang: Language;
   /** Shifts upward cleanly when the floating Cart bar is also visible. */
   hasCartBar: boolean;
   onOpenTracker: () => void;
-  onOpenMap: () => void;
+  onOpenMap?: () => void;
   onDismiss: () => void;
 }
 
 /**
- * Minimal e-commerce-style rectangular bottom progress bar popup shown strictly
- * when a customer's order has been confirmed by the shop.
+ * Compact floating bottom progress bar shown on Home & non-Orders views
+ * whenever a customer's order has been confirmed by the shop.
+ * Features a continuous GPU-accelerated track with a shape-morphing icon
+ * synced to live rider GPS coordinates.
  */
 export function OrderProgressBar({
   order,
   shop,
+  riderLocation,
   lang,
   hasCartBar,
   onOpenTracker,
-  onOpenMap,
   onDismiss,
 }: OrderProgressBarProps) {
   const meta = getOrderProgressMeta(order.status);
-  if (!meta) return null;
+  const progress = computeContinuousOrderProgress({
+    order,
+    shop,
+    riderLocation: riderLocation ?? order.rider_location ?? null,
+  });
+  if (!meta || !progress) return null;
 
   const shopLabel = shop ? pickText(shop.name_i18n, lang) : 'Your shop';
-  const showMapAction = order.status === 'ready_for_pickup' || order.status === 'out_for_delivery';
-
-  const StatusIcon =
+  const minimalSubtitle =
     order.status === 'out_for_delivery'
-      ? Truck
-      : order.status === 'ready_for_pickup'
-        ? MapPin
-        : order.status === 'packing'
-          ? PackageCheck
-          : CheckCircle2;
+      ? progress.hasLiveGps && progress.distanceMeters !== null && progress.distanceMeters <= 60
+        ? 'Arriving at your door'
+        : `${shopLabel} · On the way`
+      : shopLabel;
 
   return (
     <aside
       data-testid="confirmed-order-progress-bar"
       aria-label={`Order ${order.order_code} progress: ${meta.label}`}
-      className={`fixed inset-x-3 md:inset-x-auto md:end-5 md:w-[360px] z-40 kk-card-morph-in ${
+      className={`fixed inset-x-3 md:inset-x-auto md:end-5 md:w-[372px] z-40 kk-card-morph-in ${
         hasCartBar ? 'bottom-[198px] md:bottom-[204px]' : 'bottom-[78px] md:bottom-6'
       }`}
     >
       <div
-        className="w-full rounded-xl overflow-hidden border"
+        className="w-full rounded-2xl overflow-hidden border backdrop-blur-md"
         style={{
           backgroundColor: 'var(--kk-surface)',
           borderColor: 'var(--kk-border-strong)',
           boxShadow: 'var(--kk-shadow-dock)',
         }}
       >
-        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+        <div className="ps-3.5 pe-1.5 pt-2 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
               playClickTick();
-              if (showMapAction) {
-                onOpenMap();
-              } else {
-                onOpenTracker();
-              }
+              onOpenTracker();
             }}
-            className="min-w-0 flex-1 flex items-center gap-2.5 text-start cursor-pointer"
+            className="min-w-0 flex-1 flex items-center justify-between gap-2.5 text-start cursor-pointer min-h-[40px]"
           >
-            <span
-              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: 'var(--kk-primary-soft)',
-                color: 'var(--kk-primary)',
-              }}
-            >
-              <StatusIcon size={16} aria-hidden="true" />
-            </span>
-
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1.5 min-w-0">
                 <span
@@ -99,23 +93,12 @@ export function OrderProgressBar({
                 </span>
               </span>
               <span
-                className="block text-[11px] truncate mt-0.5"
+                className="block text-[11px] truncate mt-0.5 tabular-nums"
                 style={{ color: 'var(--kk-ink-muted)' }}
               >
-                {shopLabel} · {meta.shortHint}
+                {minimalSubtitle}
                 {order.delivery_pin ? ` · PIN ${order.delivery_pin}` : ''}
               </span>
-            </span>
-
-            <span
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold shrink-0 whitespace-nowrap"
-              style={{
-                backgroundColor: 'var(--kk-primary)',
-                color: 'var(--kk-primary-contrast)',
-              }}
-            >
-              <span>{meta.ctaLabel}</span>
-              <ArrowRight size={12} className="rtl:rotate-180" aria-hidden="true" />
             </span>
           </button>
 
@@ -126,39 +109,15 @@ export function OrderProgressBar({
               playClickTick();
               onDismiss();
             }}
-            className="w-6 h-6 rounded-md inline-flex items-center justify-center shrink-0 cursor-pointer"
+            className="min-w-[36px] min-h-[36px] rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer hover:bg-black/5 active:scale-95 transition-colors"
             style={{ color: 'var(--kk-ink-subtle)' }}
           >
-            <X size={13} aria-hidden="true" />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
 
-        {/* Crisp 4-segment rectangular progress indicator */}
-        <div
-          className="h-1.5 w-full flex gap-0.5 px-0"
-          style={{ backgroundColor: 'var(--kk-surface-muted)' }}
-          role="progressbar"
-          aria-valuenow={meta.progressPct}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          {[1, 2, 3, 4].map((step) => {
-            const filled = step <= meta.stepIndex;
-            return (
-              <div
-                key={step}
-                className="h-full flex-1 transition-all duration-500"
-                style={{
-                  backgroundColor: filled
-                    ? step === 4
-                      ? 'var(--kk-status-green)'
-                      : 'var(--kk-primary)'
-                    : 'transparent',
-                }}
-              />
-            );
-          })}
-        </div>
+        {/* Continuous shape-morphing progress bar driven by live GPS */}
+        <MorphingOrderProgress progress={progress} compact />
       </div>
     </aside>
   );

@@ -4,10 +4,13 @@ import test from 'node:test';
 import {
   buildFast2SmsFallbackPayload,
   buildFast2SmsPayload,
+  buildFast2SmsWhatsAppRequest,
   buildPrismSwiftFields,
   formatIndianSmsDigits,
   getConfiguredSmsProviders,
+  getFast2SmsWhatsAppMode,
   getSmsProviderName,
+  isFast2SmsWhatsAppConfigured,
   toE164Phone,
   verifyNeonWebhookSignature,
 } from './sms';
@@ -18,7 +21,7 @@ test('formatIndianSmsDigits and toE164Phone normalize 10-digit Indian numbers', 
   assert.equal(toE164Phone('9876543210'), '+919876543210');
 });
 
-test('getSmsProviderName and getConfiguredSmsProviders detect Twilio, MSG91, Fast2SMS, Prism Swift, Better Auth, Fast2Factor, or null', () => {
+test('getSmsProviderName and getConfiguredSmsProviders use Fast2SMS strictly for SMS only', () => {
   const saved = { ...process.env };
   try {
     delete process.env.TWILIO_ACCOUNT_SID;
@@ -35,29 +38,17 @@ test('getSmsProviderName and getConfiguredSmsProviders detect Twilio, MSG91, Fas
     assert.equal(getSmsProviderName(), null);
     assert.deepEqual(getConfiguredSmsProviders(), []);
 
+    // Other unconnected/unused SMS gateways do not activate SMS dispatch
     process.env.BETTER_AUTH_API_KEY = 'demo-ba';
-    assert.equal(getSmsProviderName(), 'betterauth');
-    assert.deepEqual(getConfiguredSmsProviders(), ['betterauth']);
-
-    process.env.FAST2FACTOR_API_KEY = 'demo-f2f';
-    assert.equal(getSmsProviderName(), 'fast2factor');
-
     process.env.PRISMSWIFT_TOKEN = 'demo-ps';
-    assert.equal(getSmsProviderName(), 'prismswift');
-    assert.deepEqual(getConfiguredSmsProviders(), ['prismswift', 'betterauth', 'fast2factor']);
+    process.env.TWILIO_ACCOUNT_SID = 'AC123';
+    assert.equal(getSmsProviderName(), null);
+    assert.deepEqual(getConfiguredSmsProviders(), []);
 
+    // Fast2SMS key activates SMS dispatch strictly with 'fast2sms' only
     process.env.FAST2SMS_API_KEY = 'demo-f2s';
     assert.equal(getSmsProviderName(), 'fast2sms');
-    assert.deepEqual(getConfiguredSmsProviders(), ['prismswift', 'fast2sms', 'betterauth', 'fast2factor']);
-
-    process.env.MSG91_AUTH_KEY = 'auth';
-    process.env.MSG91_TEMPLATE_ID = 'tpl';
-    assert.equal(getSmsProviderName(), 'msg91');
-
-    process.env.TWILIO_ACCOUNT_SID = 'AC123';
-    process.env.TWILIO_AUTH_TOKEN = 'tok';
-    process.env.TWILIO_FROM_NUMBER = '+15551234567';
-    assert.equal(getSmsProviderName(), 'twilio');
+    assert.deepEqual(getConfiguredSmsProviders(), ['fast2sms']);
   } finally {
     process.env = saved;
   }
@@ -152,3 +143,91 @@ test('verifyNeonWebhookSignature validates HMAC-SHA256 and shared secret header'
   assert.equal(verifyNeonWebhookSignature({ rawBody, secret, secretHeader: 'wrong' }), false);
   assert.equal(verifyNeonWebhookSignature({ rawBody, secret: '', secretHeader: '' }), false);
 });
+
+test('Fast2SMS WhatsApp config detection and request builders support template and smart_otp modes', () => {
+  const saved = { ...process.env };
+  try {
+    delete process.env.FAST2SMS_API_KEY;
+    delete process.env.FAST2SMS_WA_MESSAGE_ID;
+    delete process.env.FAST2SMS_WA_PHONE_NUMBER_ID;
+    delete process.env.FAST2SMS_SMART_OTP_ID;
+    assert.equal(isFast2SmsWhatsAppConfigured(), false);
+    assert.equal(getFast2SmsWhatsAppMode(), null);
+
+    process.env.FAST2SMS_API_KEY = 'f2s-test-key';
+    assert.equal(isFast2SmsWhatsAppConfigured(), false);
+
+    process.env.FAST2SMS_SMART_OTP_ID = 'SMART12345';
+    assert.equal(isFast2SmsWhatsAppConfigured(), true);
+    assert.equal(getFast2SmsWhatsAppMode(), 'smart_otp');
+
+    process.env.FAST2SMS_WA_MESSAGE_ID = '9876';
+    process.env.FAST2SMS_WA_PHONE_NUMBER_ID = '1122334455';
+    assert.equal(getFast2SmsWhatsAppMode(), 'template');
+  } finally {
+    process.env = saved;
+  }
+
+  assert.deepEqual(
+    buildFast2SmsWhatsAppRequest({
+      apiKey: 'f2s-test-key',
+      last10: '+91 98765 43210',
+      otpCode: '4321',
+      waMessageId: '9876',
+      waPhoneNumberId: '1122334455',
+    }),
+    {
+      mode: 'template',
+      url: 'https://www.fast2sms.com/dev/whatsapp',
+      method: 'POST',
+      headers: {
+        Authorization: 'f2s-test-key',
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        message_id: '9876',
+        phone_number_id: '1122334455',
+        numbers: '9876543210',
+        variables_values: '4321',
+      },
+    }
+  );
+
+  assert.deepEqual(
+    buildFast2SmsWhatsAppRequest({
+      apiKey: 'f2s-test-key',
+      last10: '9876543210',
+      otpCode: '4321',
+      smartOtpId: 'SMART12345',
+    }),
+    {
+      mode: 'smart_otp',
+      url: 'https://www.fast2sms.com/dev/otp/send',
+      method: 'POST',
+      headers: {
+        Authorization: 'f2s-test-key',
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: {
+        mobile: '9876543210',
+        otp_id: 'SMART12345',
+        otp: '4321',
+        otp_length: 4,
+        variables_values: '4321',
+      },
+    }
+  );
+
+  assert.equal(
+    buildFast2SmsWhatsAppRequest({
+      apiKey: 'f2s-test-key',
+      last10: '12345',
+      otpCode: '4321',
+      smartOtpId: 'SMART12345',
+    }),
+    null
+  );
+});
+

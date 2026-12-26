@@ -310,7 +310,7 @@ export default function App() {
     const isDark = effectiveTheme === 'dark';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#12170D' : '#EFE5D4');
+      metaTheme.setAttribute('content', isDark ? '#1F2A14' : '#DAE5BE');
     }
     try {
       const win = window as unknown as {
@@ -1249,9 +1249,9 @@ export default function App() {
         />
       )}
 
-      {/* Clean Top Bar with full status-bar safe-area padding */}
+      {/* Clean Top Bar with deep olive-matcha frosted glass fade behind status bar */}
       <header
-        className="sticky top-0 z-40 pt-safe kk-glass-bar"
+        className="sticky top-0 z-40 pt-safe kk-glass-bar kk-header-bar"
       >
         <div className="max-w-7xl mx-auto min-h-[64px] py-2 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-8">
           <button
@@ -1262,8 +1262,7 @@ export default function App() {
               setMobileTab('catalog');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex items-center gap-2 sm:gap-2.5 text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
-            style={{ color: 'var(--kk-ink)' }}
+            className="kk-header-brand flex items-center gap-2 sm:gap-2.5 text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 cursor-pointer"
           >
             <KolluruLogo size={32} />
             <span className="font-display">{dict.brand}</span>
@@ -1293,11 +1292,7 @@ export default function App() {
                       playClickTick();
                       handleNavigatePage(item.id);
                     }}
-                    className="kk-morph-nav px-4 py-2 whitespace-nowrap shrink-0 cursor-pointer"
-                    style={{
-                      backgroundColor: active ? 'var(--kk-primary)' : 'transparent',
-                      color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
-                    }}
+                    className="kk-morph-nav kk-header-nav-btn px-4 py-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {item.label}
                   </button>
@@ -1327,11 +1322,7 @@ export default function App() {
                   setCheckoutOpen(false);
                   setPortal('admin');
                 }}
-                className="kk-morph-btn inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                style={{
-                  backgroundColor: 'var(--kk-accent)',
-                  color: '#FFFFFF',
-                }}
+                className="kk-morph-btn kk-header-admin-btn inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>Open Admin</span>
               </button>
@@ -1342,11 +1333,7 @@ export default function App() {
                 playClickTick();
                 setAuthOpen(true);
               }}
-              className="kk-morph-btn inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              style={{
-                backgroundColor: 'var(--kk-primary)',
-                color: 'var(--kk-primary-contrast)',
-              }}
+              className="kk-morph-btn kk-header-account-btn inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[38px] py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               <UserCheck size={14} aria-hidden="true" className="shrink-0" />
               <span className="max-w-[96px] sm:max-w-none truncate">
@@ -1713,18 +1700,30 @@ export default function App() {
         />
       )}
 
-      {/* Minimal E-Commerce Rectangular Confirmed Order Progress Bar */}
-      {showOrderProgressBar && confirmedActiveOrder && progressKey && (
-        <OrderProgressBar
-          order={confirmedActiveOrder}
-          shop={state.shops.find((s) => s.id === confirmedActiveOrder.shop_id)}
-          lang={lang}
-          hasCartBar={!cartOpen && cartLinesCount > 0}
-          onOpenTracker={() => handleNavigatePage('orders')}
-          onOpenMap={() => handleNavigatePage('map')}
-          onDismiss={() => setDismissedProgressKey(progressKey)}
-        />
-      )}
+      {/* Continuous Shape-Morphing Confirmed Order Progress Bar */}
+      {showOrderProgressBar && confirmedActiveOrder && progressKey && (() => {
+        const assignedRider = state.riders.find((r) => r.id === confirmedActiveOrder.rider_id);
+        const fallbackLoc =
+          typeof assignedRider?.last_lat === 'number' && typeof assignedRider?.last_lng === 'number'
+            ? {
+                lat: assignedRider.last_lat,
+                lng: assignedRider.last_lng,
+                updated_at: assignedRider.last_location_at || new Date().toISOString(),
+              }
+            : null;
+        return (
+          <OrderProgressBar
+            order={confirmedActiveOrder}
+            shop={state.shops.find((s) => s.id === confirmedActiveOrder.shop_id)}
+            riderLocation={confirmedActiveOrder.rider_location || fallbackLoc}
+            lang={lang}
+            hasCartBar={!cartOpen && cartLinesCount > 0}
+            onOpenTracker={() => handleNavigatePage('orders')}
+            onOpenMap={() => handleNavigatePage('map')}
+            onDismiss={() => setDismissedProgressKey(progressKey)}
+          />
+        );
+      })()}
 
       {/* Saved In-App Receipt Sheet */}
       {receiptOrder && (

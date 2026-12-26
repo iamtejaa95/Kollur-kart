@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeContinuousOrderProgress,
   getOrderProgressMeta,
   isConfirmedActiveOrder,
   selectPrimaryConfirmedOrder,
 } from './orderProgress';
+import { getBlockCoordinates } from './mapCoords';
 import type { Order } from '../types/schema';
 
 function makeOrder(id: string, status: Order['status']): Order {
@@ -67,3 +69,65 @@ test('getOrderProgressMeta returns increasing step percentages across all confir
   assert.ok(s3.progressPct < s4.progressPct);
   assert.equal(getOrderProgressMeta('placed'), null);
 });
+
+test('computeContinuousOrderProgress advances smoothly across morph stages and live rider GPS', () => {
+  const dest = getBlockCoordinates(1, 'Block 1');
+  const shop = { complex_id: 1 as const, lat: dest.lat + 0.004, lng: dest.lng + 0.004 };
+
+  const placed = computeContinuousOrderProgress({ order: makeOrder('p', 'placed'), shop });
+  const accepted = computeContinuousOrderProgress({ order: makeOrder('a', 'accepted'), shop });
+  const packing = computeContinuousOrderProgress({ order: makeOrder('pk', 'packing'), shop });
+  const ready = computeContinuousOrderProgress({ order: makeOrder('r', 'ready_for_pickup'), shop });
+  const delivered = computeContinuousOrderProgress({ order: makeOrder('d', 'delivered'), shop });
+  const cancelled = computeContinuousOrderProgress({ order: makeOrder('c', 'cancelled'), shop });
+
+  assert.ok(placed && accepted && packing && ready && delivered);
+  assert.equal(cancelled, null);
+  assert.equal(placed.morphStage, 'confirmed');
+  assert.equal(packing.morphStage, 'packing');
+  assert.equal(ready.morphStage, 'ready_bike');
+  assert.equal(delivered.morphStage, 'delivered');
+  assert.equal(delivered.progressPct, 100);
+  assert.ok(placed.progressPct < accepted.progressPct);
+  assert.ok(accepted.progressPct < packing.progressPct);
+  assert.ok(packing.progressPct < ready.progressPct);
+
+  const ridingNoGps = computeContinuousOrderProgress({
+    order: makeOrder('o0', 'out_for_delivery'),
+    shop,
+  });
+  assert.ok(ridingNoGps);
+  assert.equal(ridingNoGps.morphStage, 'riding');
+  assert.equal(ridingNoGps.hasLiveGps, false);
+  assert.ok(ridingNoGps.progressPct >= 62 && ridingNoGps.progressPct <= 96);
+
+  const atShop = computeContinuousOrderProgress({
+    order: makeOrder('o1', 'out_for_delivery'),
+    shop,
+    riderLocation: { lat: shop.lat, lng: shop.lng },
+  });
+  const halfway = computeContinuousOrderProgress({
+    order: makeOrder('o2', 'out_for_delivery'),
+    shop,
+    riderLocation: { lat: (shop.lat + dest.lat) / 2, lng: (shop.lng + dest.lng) / 2 },
+  });
+  const arrived = computeContinuousOrderProgress({
+    order: makeOrder('o3', 'out_for_delivery'),
+    shop,
+    riderLocation: { lat: dest.lat, lng: dest.lng },
+  });
+  const farOvershoot = computeContinuousOrderProgress({
+    order: makeOrder('o4', 'out_for_delivery'),
+    shop,
+    riderLocation: { lat: shop.lat + 0.02, lng: shop.lng + 0.02 },
+  });
+
+  assert.ok(atShop && halfway && arrived && farOvershoot);
+  assert.equal(halfway.hasLiveGps, true);
+  assert.ok(halfway.etaMinutes !== null && halfway.etaMinutes >= 1);
+  assert.ok(atShop.progressPct < halfway.progressPct);
+  assert.ok(halfway.progressPct < arrived.progressPct);
+  assert.equal(arrived.progressPct, 96);
+  assert.equal(farOvershoot.progressPct, 62);
+});
+

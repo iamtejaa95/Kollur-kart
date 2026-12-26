@@ -462,6 +462,11 @@ export interface SendWhatsAppOtpResponse {
   sms_sent?: boolean;
   sms_provider?: string | null;
   sms_error?: string;
+  whatsapp_sent?: boolean;
+  whatsapp_provider?: string | null;
+  whatsapp_error?: string;
+  gateway_provider?: string | null;
+  channel?: 'sms' | 'whatsapp';
   openwa_sent?: boolean;
   is_admin_shortcut?: boolean;
   admin_setup_required?: boolean;
