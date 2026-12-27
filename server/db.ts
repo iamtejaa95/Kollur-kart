@@ -9,6 +9,7 @@ import {
   normalizeLayoutConfig,
 } from '../src/lib/economics.ts';
 import { ensurePointInsideComplex } from '../src/lib/mapCoords.ts';
+import { buildPgPoolOptions } from '../src/lib/supabasePool.ts';
 import { isValidUpiId, normalizeDoorPayMode } from '../src/lib/upi.ts';
 import {
   CircuitBreaker,
@@ -97,16 +98,20 @@ export class NeonDatabase {
       return false;
     }
     try {
-      const wantsSsl =
-        /sslmode=require|neon\.tech/i.test(this.connectionString) ||
-        process.env.PGSSLMODE === 'require';
+      const poolCfg = buildPgPoolOptions(this.connectionString, {
+        PGSSLMODE: process.env.PGSSLMODE,
+        PGSSL_REJECT_UNAUTHORIZED: process.env.PGSSL_REJECT_UNAUTHORIZED,
+      });
       this.pool = new Pool({
         connectionString: this.connectionString,
-        ssl: wantsSsl ? { rejectUnauthorized: true } : undefined,
-        max: 10,
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 8_000,
-        statement_timeout: 10_000,
+        ssl: poolCfg.ssl,
+        max: poolCfg.max,
+        idleTimeoutMillis: poolCfg.idleTimeoutMillis,
+        connectionTimeoutMillis: poolCfg.connectionTimeoutMillis,
+        query_timeout: poolCfg.query_timeout,
+        ...(poolCfg.statement_timeout !== undefined
+          ? { statement_timeout: poolCfg.statement_timeout }
+          : {}),
       });
 
       this.pool.on('error', (err) => {
@@ -121,7 +126,7 @@ export class NeonDatabase {
       this.ready = true;
       this.lastError = null;
       this.breaker.recordSuccess();
-      logJson('info', 'db_connected', { engine: 'neon_postgres' });
+      logJson('info', 'db_connected', { engine: poolCfg.poolMode });
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -252,6 +257,7 @@ export class NeonDatabase {
         combo_items JSONB NOT NULL DEFAULT '[]'::jsonb,
         in_stock BOOLEAN NOT NULL DEFAULT TRUE,
         low_stock BOOLEAN NOT NULL DEFAULT FALSE,
+        stock_qty INTEGER,
         is_milk BOOLEAN NOT NULL DEFAULT FALSE,
         monthly_sub_price_inr INTEGER,
         is_restricted_blocked BOOLEAN NOT NULL DEFAULT FALSE,
@@ -261,8 +267,11 @@ export class NeonDatabase {
         sort_order BIGSERIAL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_qty INTEGER;
+      ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_active BOOLEAN NOT NULL DEFAULT FALSE;
       CREATE INDEX IF NOT EXISTS idx_products_shop ON products(shop_id);
       CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category);
+      CREATE INDEX IF NOT EXISTS idx_products_shop_cat_stock ON products(shop_id, category, in_stock);
 
       CREATE TABLE IF NOT EXISTS staff_allowlist (
         phone_e164 TEXT PRIMARY KEY,
@@ -318,9 +327,12 @@ export class NeonDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON orders(customer_phone);
+      CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_phone, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_orders_shop ON orders(shop_id);
+      CREATE INDEX IF NOT EXISTS idx_orders_shop_status ON orders(shop_id, status);
       CREATE INDEX IF NOT EXISTS idx_orders_rider ON orders(rider_id);
       CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+      CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS order_items (
         id TEXT PRIMARY KEY,
@@ -633,10 +645,12 @@ export class NeonDatabase {
       unit_label: r.unit_label,
       price_inr: Number(r.price_inr),
       mrp_inr: Number(r.mrp_inr),
+      discount_active: Boolean(r.discount_active),
       is_combo: Boolean(r.is_combo),
       combo_items: Array.isArray(r.combo_items) ? r.combo_items : [],
       in_stock: Boolean(r.in_stock),
       low_stock: Boolean(r.low_stock),
+      ...(r.stock_qty !== null && r.stock_qty !== undefined ? { stock_qty: Number(r.stock_qty) } : {}),
       is_milk: Boolean(r.is_milk),
       ...(r.monthly_sub_price_inr ? { monthly_sub_price_inr: Number(r.monthly_sub_price_inr) } : {}),
       is_restricted_blocked: Boolean(r.is_restricted_blocked),
@@ -1059,11 +1073,11 @@ export class NeonDatabase {
   async upsertProduct(p: ShopProduct): Promise<void> {
     await this.query(
       `INSERT INTO products (
-        id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr,
-        is_combo, combo_items, in_stock, low_stock, is_milk, monthly_sub_price_inr,
+        id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr, discount_active,
+        is_combo, combo_items, in_stock, low_stock, stock_qty, is_milk, monthly_sub_price_inr,
         is_restricted_blocked, thumb_url, description, likes_count
       ) VALUES (
-        $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17
+        $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19
       )
       ON CONFLICT (id) DO UPDATE SET
         name_i18n = EXCLUDED.name_i18n,
@@ -1071,10 +1085,12 @@ export class NeonDatabase {
         unit_label = EXCLUDED.unit_label,
         price_inr = EXCLUDED.price_inr,
         mrp_inr = EXCLUDED.mrp_inr,
+        discount_active = EXCLUDED.discount_active,
         is_combo = EXCLUDED.is_combo,
         combo_items = EXCLUDED.combo_items,
         in_stock = EXCLUDED.in_stock,
         low_stock = EXCLUDED.low_stock,
+        stock_qty = EXCLUDED.stock_qty,
         is_milk = EXCLUDED.is_milk,
         monthly_sub_price_inr = EXCLUDED.monthly_sub_price_inr,
         thumb_url = EXCLUDED.thumb_url,
@@ -1088,10 +1104,12 @@ export class NeonDatabase {
         p.unit_label,
         p.price_inr,
         p.mrp_inr,
+        Boolean(p.discount_active),
         Boolean(p.is_combo),
         JSON.stringify(p.combo_items || []),
         p.in_stock !== false,
         Boolean(p.low_stock),
+        typeof p.stock_qty === 'number' && Number.isFinite(p.stock_qty) ? Math.max(0, Math.floor(p.stock_qty)) : null,
         Boolean(p.is_milk),
         p.monthly_sub_price_inr ?? null,
         Boolean(p.is_restricted_blocked),

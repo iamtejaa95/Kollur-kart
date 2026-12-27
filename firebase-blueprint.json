@@ -202,6 +202,10 @@
         "mrp_inr": {
           "type": "number"
         },
+        "discount_active": {
+          "type": "boolean",
+          "description": "Explicit shopkeeper-enabled discount flag; validated against anti-fake MRP bounds."
+        },
         "in_stock": {
           "type": "boolean"
         },

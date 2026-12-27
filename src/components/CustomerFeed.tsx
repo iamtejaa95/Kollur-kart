@@ -32,8 +32,10 @@ import {
   parseFloorDoor,
   smartSearchProducts,
 } from '../lib/economics';
+import { getVerifiedProductDiscount } from '../lib/discount';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
+import { buildClickablePosterZones } from '../lib/weeklyExport';
 import { STORAGE_KEYS } from '../lib/sessionStorage';
 import { ProductCard } from './ProductCard';
 import { SearchableNumberPicker } from './SearchableNumberPicker';
@@ -91,7 +93,7 @@ const CATEGORY_HINT_MAP: Record<string, string> = {
   staples: 'Rice & Dal',
   spices: 'Masala',
   breakfast: 'Morning',
-  combos: 'Save More',
+  combos: 'Bundles',
 };
 
 const PASTEL_CARD_WASHES = [
@@ -163,7 +165,6 @@ function ProductListRow({
 }) {
   const title = pickText(product.name_i18n, lang);
   const unavailable = !product.in_stock || (shop ? !isShopCurrentlyOpen(shop) : false);
-  const savings = Math.max(0, product.mrp_inr - product.price_inr);
 
   return (
     <div
@@ -202,17 +203,27 @@ function ProductListRow({
         <h3 className="text-sm font-semibold leading-snug line-clamp-1" style={{ color: 'var(--kk-ink)' }}>
           {title}
         </h3>
-        <div className="flex items-baseline gap-1.5 text-xs tabular-nums mt-0.5">
-          <span dir="ltr" className="font-bold text-sm" style={{ color: 'var(--kk-ink)' }}>
-            {formatINR(product.price_inr)}
-          </span>
-          {savings > 0 && (
-            <span dir="ltr" className="line-through text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-              {formatINR(product.mrp_inr)}
-            </span>
-          )}
-          <span style={{ color: 'var(--kk-ink-muted)' }}>· {product.unit_label}</span>
-        </div>
+        {(() => {
+          const verifiedDiscount = getVerifiedProductDiscount(product);
+          return (
+            <div className="flex flex-wrap items-baseline gap-1.5 text-xs tabular-nums mt-0.5">
+              <span dir="ltr" className="font-bold text-sm" style={{ color: 'var(--kk-ink)' }}>
+                {formatINR(product.price_inr)}
+              </span>
+              {verifiedDiscount && (
+                <>
+                  <span dir="ltr" className="text-[11px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    {formatINR(verifiedDiscount.mrpInr)}
+                  </span>
+                  <span dir="ltr" className="text-[11px] font-bold" style={{ color: 'var(--kk-status-green)' }}>
+                    {verifiedDiscount.discountPct}% off
+                  </span>
+                </>
+              )}
+              <span style={{ color: 'var(--kk-ink-muted)' }}>· {product.unit_label}</span>
+            </div>
+          );
+        })()}
       </button>
 
       {onToggleFavorite && (
@@ -414,14 +425,24 @@ export function CustomerFeed({
   // Auto-optimize home layout when admin enables Smart E-Commerce auto-adaptation:
   // If user is actively filtering a category or searching, collapse promotional shelves smoothly so products surface immediately.
   const autoHidePromoForFocus =
-    layout.auto_optimize_home && (isSearching || category !== 'all' || Boolean(activeFocusedShop));
+    layout.auto_optimize_home && (isSearching || category !== 'all' || Boolean(selectedShopId));
+  const isMiniGrid = layout.mobile_grid === 'three_col' || layout.mobile_grid === 'four_col';
   const useCompactCard =
     layout.card_density === 'compact' || layout.mobile_grid === 'two_col';
+  const cardDensity: 'regular' | 'compact' | 'mini' = isMiniGrid
+    ? 'mini'
+    : useCompactCard
+      ? 'compact'
+      : 'regular';
 
   const productGridClass =
-    layout.mobile_grid === 'one_col'
-      ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5'
-      : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5';
+    layout.mobile_grid === 'four_col'
+      ? 'grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-6 gap-1.5 sm:gap-3.5'
+      : layout.mobile_grid === 'three_col'
+        ? 'grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-4'
+        : layout.mobile_grid === 'one_col'
+          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5'
+          : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5';
 
   const qtyFor = (productId: string) =>
     cart.find((c) => c.product_id === productId)?.qty ?? 0;
@@ -466,9 +487,9 @@ export function CustomerFeed({
     }
   };
 
-  const renderProductCollection = (list: ShopProduct[]) => {
+  const renderProductCollection = (list: ShopProduct[], forceMobileFourCol = false) => {
     const favHandler = hasOrderedBefore ? onToggleFavorite : undefined;
-    if (layout.mobile_grid === 'list') {
+    if (layout.mobile_grid === 'list' && !forceMobileFourCol) {
       return (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
           {list.map((prod) => (
@@ -489,8 +510,12 @@ export function CustomerFeed({
         </div>
       );
     }
+    const gridClass = forceMobileFourCol
+      ? 'grid grid-cols-4 gap-1.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4'
+      : productGridClass;
+    const effectiveDensity = forceMobileFourCol ? 'mini' : cardDensity;
     return (
-      <div className={productGridClass}>
+      <div className={gridClass}>
         {list.map((prod) => (
           <ProductCard
             key={prod.id}
@@ -499,7 +524,8 @@ export function CustomerFeed({
             lang={lang}
             dict={dict}
             qty={qtyFor(prod.id)}
-            compact={useCompactCard}
+            compact={useCompactCard || forceMobileFourCol}
+            density={effectiveDensity}
             isFavorite={favoriteSet.has(prod.id)}
             onToggleFavorite={favHandler}
             onAdd={onAdd}
@@ -511,9 +537,220 @@ export function CustomerFeed({
     );
   };
 
+  const activeOffers = useMemo(
+    () =>
+      (layout.home_offers || []).filter(
+        (offer) => offer.is_active && (offer.poster_image_url || offer.title)
+      ),
+    [layout.home_offers]
+  );
+
+  const groupedCategorySections = useMemo(() => {
+    if (category !== 'all' || isSearching) return [];
+    const byCat: Record<string, ShopProduct[]> = {};
+    for (const prod of regularProducts) {
+      const key = prod.category || 'other';
+      if (!byCat[key]) byCat[key] = [];
+      byCat[key].push(prod);
+    }
+    const ordered: { id: string; label: string; image: string; hint: string; items: ShopProduct[] }[] = [];
+    const seen = new Set<string>();
+    for (const cat of categoryItems) {
+      const list = byCat[cat.id];
+      if (list && list.length > 0) {
+        seen.add(cat.id);
+        ordered.push({
+          id: cat.id,
+          label: getCategoryLabel(cat.id, categoryItems, dict.categories),
+          image: cat.image || CATEGORY_IMAGE_MAP[cat.id] || IMAGES.hero,
+          hint: CATEGORY_HINT_MAP[cat.id] || 'Fresh picks inside Kollur',
+          items: list,
+        });
+      }
+    }
+    for (const [key, list] of Object.entries(byCat)) {
+      if (!seen.has(key) && list.length > 0) {
+        ordered.push({
+          id: key,
+          label: getCategoryLabel(key, categoryItems, dict.categories),
+          image: CATEGORY_IMAGE_MAP[key] || IMAGES.hero,
+          hint: CATEGORY_HINT_MAP[key] || 'Colony Essentials',
+          items: list,
+        });
+      }
+    }
+    return ordered;
+  }, [category, isSearching, regularProducts, categoryItems, dict.categories]);
+
   const sectionRenderers: Record<HomeSectionId, () => ReactNode> = {
     hero: () => {
       if (layout.home_mode === 'compact_express' || autoHidePromoForFocus) return null;
+
+      const heroTitle = layout.hero_title?.trim() || dict.heroTitle;
+      const heroSubtitle = layout.hero_subtitle?.trim() || dict.heroSubtitle;
+      const heroImg = resolveAssetUrl(layout.hero_image_url?.trim() || IMAGES.hero);
+      const heroStyle = layout.hero_style || 'classic';
+
+      const heroLinkedProduct = layout.hero_product_id
+        ? products.find((p) => p.id === layout.hero_product_id) ?? null
+        : null;
+      const openHeroProduct = () => {
+        if (!heroLinkedProduct) return;
+        playClickTick();
+        onInspect(heroLinkedProduct);
+      };
+
+      if (heroStyle === 'minimal') {
+        return (
+          <section
+            key="hero"
+            className="kk-hero-poster rounded-[26px] px-4 py-3.5 sm:px-6 sm:py-4 flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider opacity-80" style={{ color: 'var(--kk-accent-ink)' }}>
+                {dict.heroEyebrow}
+              </p>
+              <h1
+                className="font-display text-[17px] sm:text-2xl font-extrabold leading-tight"
+                style={{ color: 'var(--kk-ink)' }}
+              >
+                <PosterHeading text={heroTitle} wordIndex={1} />
+              </h1>
+              <p className="hidden sm:block text-xs truncate max-w-md" style={{ color: 'var(--kk-ink-muted)' }}>
+                {heroSubtitle}
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <a
+                  href="#catalog-section"
+                  className="px-3.5 py-1.5 kk-morph-btn text-xs font-semibold whitespace-nowrap"
+                  style={{
+                    background: 'var(--kk-primary-grad)',
+                    color: 'var(--kk-primary-contrast)',
+                  }}
+                >
+                  {dict.heroCta}
+                </a>
+                <button
+                  type="button"
+                  data-coach="map-btn"
+                  onClick={() => {
+                    playClickTick();
+                    onOpenMap();
+                  }}
+                  className="kk-glass-pill inline-flex items-center gap-1 px-3 py-1.5 kk-morph-btn text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  style={{ color: 'var(--kk-ink)' }}
+                >
+                  <Map size={12} aria-hidden="true" />
+                  <span>{dict.navMap}</span>
+                </button>
+              </div>
+            </div>
+            {heroLinkedProduct ? (
+              <button
+                type="button"
+                onClick={openHeroProduct}
+                aria-label={`Open ${pickText(heroLinkedProduct.name_i18n, lang)}`}
+                className="w-20 h-20 sm:w-28 sm:h-24 rounded-2xl overflow-hidden shrink-0 shadow-sm cursor-pointer transition-transform duration-300 active:scale-95 hover:scale-[1.03]"
+              >
+                <img
+                  src={heroImg}
+                  alt={heroTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ) : (
+              <div className="w-20 h-20 sm:w-28 sm:h-24 rounded-2xl overflow-hidden shrink-0 shadow-sm">
+                <img
+                  src={heroImg}
+                  alt={heroTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+          </section>
+        );
+      }
+
+      if (heroStyle === 'spotlight') {
+        return (
+          <section
+            key="hero"
+            className="relative rounded-[32px] overflow-hidden min-h-[195px] sm:min-h-[260px] flex items-end sm:items-center p-5 sm:p-9"
+            style={{
+              boxShadow: 'var(--kk-shadow)',
+              border: '1px solid var(--kk-border)',
+            }}
+          >
+            <img
+              src={heroImg}
+              alt={heroTitle}
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+            {heroLinkedProduct && (
+              <button
+                type="button"
+                onClick={openHeroProduct}
+                aria-label={`Open ${pickText(heroLinkedProduct.name_i18n, lang)}`}
+                className="absolute inset-0 z-[5] cursor-pointer"
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'linear-gradient(105deg, rgba(20, 29, 12, 0.9) 0%, rgba(20, 29, 12, 0.62) 55%, rgba(20, 29, 12, 0.25) 100%)',
+              }}
+            />
+            <div className="relative z-10 max-w-xl space-y-2.5 sm:space-y-3.5">
+              <p className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[#D7E9A6]">
+                {dict.heroEyebrow}
+              </p>
+              <h1
+                className="font-display text-2xl sm:text-4xl font-extrabold leading-[1.12] tracking-tight text-[#FAF4E6]"
+                style={{ textWrap: 'balance' }}
+              >
+                {heroTitle}
+              </h1>
+              <p className="text-xs sm:text-sm leading-relaxed text-[#E7E5D8] max-w-md line-clamp-2">
+                {heroSubtitle}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href="#catalog-section"
+                  className="px-4 sm:px-6 py-2 sm:py-2.5 kk-morph-btn text-xs sm:text-sm font-bold whitespace-nowrap"
+                  style={{
+                    backgroundColor: '#FAF2E2',
+                    color: '#1E2A12',
+                  }}
+                >
+                  {dict.heroCta}
+                </a>
+                <button
+                  type="button"
+                  data-coach="map-btn"
+                  onClick={() => {
+                    playClickTick();
+                    onOpenMap();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 sm:py-2.5 kk-morph-btn text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'rgba(250, 242, 226, 0.16)',
+                    border: '1px solid rgba(250, 242, 226, 0.4)',
+                    color: '#FAF4E6',
+                  }}
+                >
+                  <Map size={13} aria-hidden="true" />
+                  <span>{dict.navMap}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        );
+      }
 
       if (layout.home_mode === 'smart_ecommerce') {
         return (
@@ -532,10 +769,10 @@ export function CustomerFeed({
                 className="font-display text-[21px] sm:text-4xl font-extrabold leading-[1.18] tracking-tight"
                 style={{ color: 'var(--kk-ink)', textWrap: 'balance' }}
               >
-                <PosterHeading text={dict.heroTitle} wordIndex={1} />
+                <PosterHeading text={heroTitle} wordIndex={1} />
               </h1>
               <p className="hidden sm:block text-sm leading-relaxed max-w-md" style={{ color: 'var(--kk-ink-muted)' }}>
-                {dict.heroSubtitle}
+                {heroSubtitle}
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1.5">
                 <a
@@ -565,14 +802,30 @@ export function CustomerFeed({
                 </button>
               </div>
             </div>
-            <div className="w-[104px] h-[126px] sm:w-full sm:h-auto sm:col-span-5 relative sm:min-h-[240px] kk-arch-photo overflow-hidden shrink-0">
-              <img
-                src={resolveAssetUrl(IMAGES.hero)}
-                alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            </div>
+            {heroLinkedProduct ? (
+              <button
+                type="button"
+                onClick={openHeroProduct}
+                aria-label={`Open ${pickText(heroLinkedProduct.name_i18n, lang)}`}
+                className="w-[104px] h-[126px] sm:w-full sm:h-auto sm:col-span-5 relative sm:min-h-[240px] kk-arch-photo overflow-hidden shrink-0 cursor-pointer transition-transform duration-300 active:scale-95 hover:scale-[1.02]"
+              >
+                <img
+                  src={heroImg}
+                  alt={heroTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ) : (
+              <div className="w-[104px] h-[126px] sm:w-full sm:h-auto sm:col-span-5 relative sm:min-h-[240px] kk-arch-photo overflow-hidden shrink-0">
+                <img
+                  src={heroImg}
+                  alt={heroTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
           </section>
         );
       }
@@ -587,10 +840,10 @@ export function CustomerFeed({
               className="font-display text-3xl sm:text-5xl lg:text-[50px] font-extrabold leading-[1.1] tracking-tight mb-4 max-w-xl"
               style={{ color: 'var(--kk-ink)', textWrap: 'balance' }}
             >
-              <PosterHeading text={dict.heroTitle} wordIndex={1} />
+              <PosterHeading text={heroTitle} wordIndex={1} />
             </h1>
             <p className="text-[15px] leading-relaxed mb-7 max-w-lg" style={{ color: 'var(--kk-ink-muted)' }}>
-              {dict.heroSubtitle}
+              {heroSubtitle}
             </p>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -622,14 +875,30 @@ export function CustomerFeed({
             </div>
           </div>
 
-          <div className="lg:col-span-5 kk-arch-photo overflow-hidden min-h-[260px]">
-            <img
-              src={resolveAssetUrl(IMAGES.hero)}
-              alt="Fresh daily vegetables, farm milk, rice, and spices arranged on stone counter"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          </div>
+          {heroLinkedProduct ? (
+            <button
+              type="button"
+              onClick={openHeroProduct}
+              aria-label={`Open ${pickText(heroLinkedProduct.name_i18n, lang)}`}
+              className="lg:col-span-5 kk-arch-photo overflow-hidden min-h-[260px] cursor-pointer transition-transform duration-300 active:scale-95 hover:scale-[1.02]"
+            >
+              <img
+                src={heroImg}
+                alt={heroTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </button>
+          ) : (
+            <div className="lg:col-span-5 kk-arch-photo overflow-hidden min-h-[260px]">
+              <img
+                src={heroImg}
+                alt={heroTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
         </section>
       );
     },
@@ -923,6 +1192,7 @@ export function CustomerFeed({
               );
             })}
           </div>
+          <div data-home-categories-end="true" aria-hidden="true" className="h-px w-full pointer-events-none" />
         </section>
       );
     },
@@ -944,7 +1214,6 @@ export function CustomerFeed({
               const shop = shops.find((s) => s.id === prod.shop_id);
               const title = pickText(prod.name_i18n, lang);
               const qty = qtyFor(prod.id);
-              const savings = Math.max(0, prod.mrp_inr - prod.price_inr);
               const cardWash = PASTEL_CARD_WASHES[idx % PASTEL_CARD_WASHES.length];
               return (
                 <article
@@ -985,15 +1254,24 @@ export function CustomerFeed({
                       {title}
                     </button>
                     <div className="mt-auto pt-1 flex items-center justify-between gap-1.5">
-                      <div className="min-w-0">
-                        <span dir="ltr" className="font-display text-[13px] font-bold tabular-nums block" style={{ color: 'var(--kk-ink)' }}>
+                      <div className="min-w-0 flex flex-wrap items-baseline gap-1">
+                        <span dir="ltr" className="font-display text-[13px] font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                           {formatINR(prod.price_inr)}
                         </span>
-                        {savings > 0 && (
-                          <span dir="ltr" className="text-[10px] font-semibold tabular-nums block" style={{ color: 'var(--kk-accent-ink)' }}>
-                            Save {formatINR(savings)}
-                          </span>
-                        )}
+                        {(() => {
+                          const verifiedDiscount = getVerifiedProductDiscount(prod);
+                          if (!verifiedDiscount) return null;
+                          return (
+                            <>
+                              <span dir="ltr" className="text-[10px] line-through tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                {formatINR(verifiedDiscount.mrpInr)}
+                              </span>
+                              <span dir="ltr" className="text-[10px] font-bold tabular-nums" style={{ color: 'var(--kk-status-green)' }}>
+                                {verifiedDiscount.discountPct}% off
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
                       <div
                         key={`pop-pill-${qty > 0 ? 'active' : 'idle'}-${qty}`}
@@ -1188,9 +1466,9 @@ export function CustomerFeed({
           </p>
         )}
 
-        {/* Main Ad-Free Product Grid */}
+        {/* Main Ad-Free Product Grid — grouped by styled category posters when browsing All */}
         {!searchOutcome.blockedRestricted && (
-          <section data-coach="catalog-grid" className="space-y-4">
+          <section data-coach="catalog-grid" className="space-y-6">
             <div className="flex items-baseline justify-between gap-4 px-0.5">
               <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
                 <PosterHeading text={category === 'combos' ? dict.combosTitle : dict.catalogTitle} />
@@ -1200,7 +1478,69 @@ export function CustomerFeed({
               </span>
             </div>
 
-            {renderProductCollection(regularProducts)}
+            {category === 'all' && !isSearching && groupedCategorySections.length > 0 && layout.mobile_grid !== 'list' ? (
+              <div className="space-y-7">
+                {groupedCategorySections.map((group, idx) => {
+                  const headerBg = PASTEL_CARD_WASHES[idx % PASTEL_CARD_WASHES.length];
+                  return (
+                    <div key={group.id} className="space-y-3">
+                      <div
+                        className="p-3 sm:p-3.5 rounded-[22px] flex items-center justify-between gap-3"
+                        style={{
+                          background: headerBg,
+                          border: '1px solid var(--kk-border)',
+                        }}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl overflow-hidden shrink-0 shadow-xs"
+                            style={{ backgroundColor: 'var(--kk-surface)' }}
+                          >
+                            <img
+                              src={resolveAssetUrl(group.image)}
+                              alt={group.label}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <h3
+                              className="font-display text-base sm:text-lg font-extrabold tracking-tight truncate"
+                              style={{ color: 'var(--kk-ink)' }}
+                            >
+                              <PosterHeading text={group.label} />
+                            </h3>
+                            <p className="text-[11px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                              {group.hint}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            setCategory(group.id);
+                          }}
+                          className="px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 cursor-pointer kk-morph-btn"
+                          style={{
+                            backgroundColor: 'var(--kk-surface)',
+                            color: 'var(--kk-primary)',
+                            border: '1px solid var(--kk-border)',
+                          }}
+                        >
+                          {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                        </button>
+                      </div>
+
+                      {renderProductCollection(group.items)}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              renderProductCollection(regularProducts)
+            )}
           </section>
         )}
       </div>
@@ -1364,7 +1704,107 @@ export function CustomerFeed({
 
       {layout.home_sections
         .filter((sec) => sec.visible)
-        .map((sec) => sectionRenderers[sec.id]())}
+        .map((sec) => {
+          const rendered = sectionRenderers[sec.id]();
+          if (sec.id !== 'hero') return rendered;
+          return (
+            <div key="hero-with-offers" className="space-y-5">
+              {rendered}
+              {!autoHidePromoForFocus && activeOffers.length > 0 && (
+                <section aria-label="Home offer posters" className="space-y-4">
+                  {activeOffers.map((offer) => {
+                    const zones = buildClickablePosterZones(offer.links).filter((z) =>
+                      products.some((p) => p.id === z.product_id)
+                    );
+                    const hasClickZones = zones.length > 0;
+
+                    return (
+                      <div
+                        key={offer.id}
+                        className="group relative rounded-[28px] overflow-hidden min-h-[170px] sm:min-h-[235px] flex items-end kk-glass-card"
+                        style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                      >
+                        {offer.poster_image_url && (
+                          <img
+                            src={resolveAssetUrl(offer.poster_image_url)}
+                            alt={offer.title}
+                            referrerPolicy="no-referrer"
+                            className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.02]"
+                          />
+                        )}
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 pointer-events-none"
+                          style={{
+                            background: offer.poster_image_url
+                              ? 'linear-gradient(180deg, rgba(18, 26, 10, 0.04) 30%, rgba(18, 26, 10, 0.72) 100%)'
+                              : 'linear-gradient(135deg, var(--kk-primary-soft), var(--kk-tint-butter))',
+                          }}
+                        />
+
+                        {/* Invisible clickable poster image zones — zero clutter buttons */}
+                        {hasClickZones && (
+                          <div className="absolute inset-0 z-10 flex items-stretch">
+                            {zones.map((zone, idx) => {
+                              const targetProduct = products.find((p) => p.id === zone.product_id);
+                              if (!targetProduct) return null;
+                              const targetName = pickText(targetProduct.name_i18n, lang);
+                              return (
+                                <button
+                                  key={`${zone.product_id}-${idx}`}
+                                  type="button"
+                                  onClick={() => {
+                                    playClickTick();
+                                    onInspect(targetProduct);
+                                  }}
+                                  aria-label={`Open ${targetName}`}
+                                  className="h-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-white/80"
+                                  style={{ width: `${zone.widthPercent}%`, background: 'transparent' }}
+                                />
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="relative z-20 pointer-events-none p-5 sm:p-7 space-y-1 max-w-xl">
+                          {offer.badge && (
+                            <span
+                              className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider"
+                              style={{
+                                backgroundColor: '#FAF2E2',
+                                color: '#1E2A12',
+                              }}
+                            >
+                              {offer.badge}
+                            </span>
+                          )}
+                          <h3
+                            className="font-display text-xl sm:text-3xl font-extrabold leading-tight"
+                            style={{
+                              color: offer.poster_image_url ? '#FAF4E6' : 'var(--kk-ink)',
+                            }}
+                          >
+                            {offer.title}
+                          </h3>
+                          {offer.subtitle && (
+                            <p
+                              className="text-xs sm:text-sm leading-snug line-clamp-2"
+                              style={{
+                                color: offer.poster_image_url ? '#E7E5D8' : 'var(--kk-ink-muted)',
+                              }}
+                            >
+                              {offer.subtitle}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
+              )}
+            </div>
+          );
+        })}
     </div>
   );
 }

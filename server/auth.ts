@@ -11,6 +11,7 @@ import { logJson } from './security.ts';
 export const CUSTOM_AUTH_PATHS = new Set<string>([
   '/api/auth/otp/send',
   '/api/auth/otp',
+  '/api/auth/phone-email',
   '/api/auth/admin/direct',
   '/api/auth/admin/claim',
   '/api/auth/refresh',

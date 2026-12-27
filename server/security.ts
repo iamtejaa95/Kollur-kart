@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type { Request } from 'express';
+import { maskSensitiveForLog } from '../src/lib/securityGuards.ts';
 
 // ---------------------------------------------------------------------------
 // Scrypt password / PIN hashing + AES-256-GCM helper for admin-viewable codes
@@ -207,7 +208,112 @@ export class CircuitBreaker {
 }
 
 // ---------------------------------------------------------------------------
-// Structured JSON logger
+// Tamper-evident SHA-256 hash-chained audit trail
+// ---------------------------------------------------------------------------
+
+export interface AuditEntry {
+  seq: number;
+  ts: string;
+  actor: string;
+  role: string;
+  action: string;
+  target: string;
+  outcome: 'ok' | 'denied' | 'error';
+  meta: Record<string, unknown>;
+  prev_hash: string;
+  hash: string;
+}
+
+export class AuditTrail {
+  private entries: AuditEntry[] = [];
+  private readonly maxEntries: number;
+  private seq = 0;
+
+  constructor(maxEntries = 400) {
+    this.maxEntries = maxEntries;
+  }
+
+  record(params: {
+    actor: string;
+    role: string;
+    action: string;
+    target: string;
+    outcome: 'ok' | 'denied' | 'error';
+    meta?: Record<string, unknown>;
+  }): AuditEntry {
+    const prevHash =
+      this.entries.length > 0 ? this.entries[this.entries.length - 1].hash : 'GENESIS';
+    const safeMeta = maskSensitiveForLog(params.meta ?? {});
+    const ts = new Date().toISOString();
+    const seq = ++this.seq;
+    const payload = JSON.stringify({
+      seq,
+      ts,
+      actor: params.actor,
+      role: params.role,
+      action: params.action,
+      target: params.target,
+      outcome: params.outcome,
+      meta: safeMeta,
+      prev_hash: prevHash,
+    });
+    const hash = crypto.createHash('sha256').update(payload).digest('hex');
+    const entry: AuditEntry = {
+      seq,
+      ts,
+      actor: params.actor,
+      role: params.role,
+      action: params.action,
+      target: params.target,
+      outcome: params.outcome,
+      meta: safeMeta,
+      prev_hash: prevHash,
+      hash,
+    };
+    this.entries.push(entry);
+    if (this.entries.length > this.maxEntries) {
+      this.entries.shift();
+    }
+    return entry;
+  }
+
+  recent(limit = 100): AuditEntry[] {
+    const n = Math.max(1, Math.min(this.maxEntries, Math.round(limit)));
+    return this.entries.slice(-n).reverse();
+  }
+
+  verifyIntegrity(): { valid: boolean; checked: number } {
+    for (let i = 0; i < this.entries.length; i++) {
+      const e = this.entries[i];
+      if (i > 0 && e.prev_hash !== this.entries[i - 1].hash) {
+        return { valid: false, checked: i + 1 };
+      }
+      const recomputed = crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            seq: e.seq,
+            ts: e.ts,
+            actor: e.actor,
+            role: e.role,
+            action: e.action,
+            target: e.target,
+            outcome: e.outcome,
+            meta: e.meta,
+            prev_hash: e.prev_hash,
+          })
+        )
+        .digest('hex');
+      if (recomputed !== e.hash) {
+        return { valid: false, checked: i + 1 };
+      }
+    }
+    return { valid: true, checked: this.entries.length };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Structured JSON logger (with automatic secret/token/password redaction)
 // ---------------------------------------------------------------------------
 
 export function logJson(
@@ -219,7 +325,7 @@ export function logJson(
     ts: new Date().toISOString(),
     level,
     event,
-    ...meta,
+    ...maskSensitiveForLog(meta),
   };
   if (level === 'error') {
     console.error(JSON.stringify(payload));

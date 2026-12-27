@@ -7,6 +7,9 @@ import {
 import {
   CLOUDINARY_CLOUD_NAME,
   CLOUDINARY_UPLOAD_PRESET,
+  SUPABASE_ANON_KEY,
+  SUPABASE_STORAGE_BUCKET,
+  SUPABASE_URL,
   recordCloudinaryUploadToSupabase,
 } from './supabase';
 
@@ -286,10 +289,50 @@ async function uploadDirectToCloudinary(
   }
 }
 
+async function uploadDirectToSupabaseStorage(
+  dataUrl: string,
+  folder: 'products' | 'proofs' | 'categories'
+): Promise<string | null> {
+  if (!SUPABASE_STORAGE_BUCKET || !SUPABASE_URL || !SUPABASE_ANON_KEY || typeof fetch === 'undefined') {
+    return null;
+  }
+  const blob = dataUrlToBlob(dataUrl);
+  if (!blob) return null;
+  const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/png' ? 'png' : 'webp';
+  const objectPath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 20000)
+      : null;
+  try {
+    const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(SUPABASE_STORAGE_BUCKET)}/${objectPath}`;
+    const res = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': blob.type || 'image/webp',
+        'x-upsert': 'true',
+      },
+      body: blob,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null;
+    return `${SUPABASE_URL}/storage/v1/object/public/${encodeURIComponent(SUPABASE_STORAGE_BUCKET)}/${objectPath}`;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Automatically compresses the chosen photo and uploads it directly to Cloudinary
- * (`secure_url`), records the URL in Supabase, falls back to the backend proxy
- * (`/api/upload-image`), and finally falls back to the compact compressed data URL offline.
+ * (`secure_url`), falls back to Supabase Storage (when `VITE_SUPABASE_STORAGE_BUCKET` is set),
+ * then backend proxy (`/api/upload-image`), and finally compact compressed data URL offline.
  */
 export async function uploadCompressedImage(
   file: File,
@@ -318,7 +361,19 @@ export async function uploadCompressedImage(
     return cloudinaryUrl;
   }
 
-  // 2. Fallback to backend /api/upload-image (which also uploads to Cloudinary + mirrors to Supabase)
+  // 2. Optional direct upload to Supabase Storage public bucket (bypasses Render completely)
+  const supabaseStorageUrl = await uploadDirectToSupabaseStorage(dataUrl, folder);
+  if (supabaseStorageUrl) {
+    void recordCloudinaryUploadToSupabase({
+      secureUrl: supabaseStorageUrl,
+      folder,
+      refId: options.refId ?? null,
+      uploadedBy: options.uploadedBy ?? null,
+    });
+    return supabaseStorageUrl;
+  }
+
+  // 3. Fallback to backend /api/upload-image (which also uploads to Cloudinary + mirrors to Supabase)
   try {
     const token = getAuthToken();
     const headers: Record<string, string> = {

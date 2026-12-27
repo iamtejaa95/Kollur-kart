@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { Check, HelpCircle, UserCheck, Wrench } from 'lucide-react';
 import { createSeedState } from './data/seed';
 import {
@@ -13,6 +13,7 @@ import {
   createMilkSubscription,
   fetchAppState,
   fetchCurrentSession,
+  getApiBaseUrl,
   logoutSession,
   placeOrderAtomic,
   probeRealInternet,
@@ -30,6 +31,7 @@ import { APP_VERSION, KOLLURU_BLOCKS, compareSemver } from './lib/economics';
 import { DICTIONARY, isRtlLanguage } from './lib/i18n';
 import { playClickTick, playSuccessChime } from './lib/audio';
 import { useScrollLock } from './lib/useScrollLock';
+import { fetchSupabaseDirectSnapshot } from './lib/supabase';
 import {
   diffOrderPushAlerts,
   registerNotificationServiceWorker,
@@ -53,6 +55,7 @@ import { OrderTracker } from './components/OrderTracker';
 import { selectPrimaryConfirmedOrder } from './lib/orderProgress';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { PullToRefresh } from './components/PullToRefresh';
+import { BottomSpringBounce } from './components/BottomSpringBounce';
 import { ReceiptSheet } from './components/ReceiptSheet';
 import { RiderPortal } from './components/RiderPortal';
 import { SearchPage } from './components/SearchPage';
@@ -276,6 +279,8 @@ export default function App() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
 
+  const [navSplitPastCategories, setNavSplitPastCategories] = useState(false);
+
   const [likedIds, setLikedIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.likedProducts);
@@ -311,7 +316,7 @@ export default function App() {
     const isDark = effectiveTheme === 'dark';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#1F2A14' : '#DAE5BE');
+      metaTheme.setAttribute('content', isDark ? '#1C2711' : '#222F16');
     }
     try {
       const win = window as unknown as {
@@ -335,17 +340,89 @@ export default function App() {
     }
   }, [effectiveTheme]);
 
-  const handleToggleTheme = () => {
+  const handleToggleTheme = (event?: ReactMouseEvent<HTMLButtonElement>) => {
     playClickTick();
     const next: 'light' | 'dark' = effectiveTheme === 'dark' ? 'light' : 'dark';
-    setThemePref(next);
-    try {
-      localStorage.setItem(STORAGE_KEYS.themePref, next);
-      localStorage.setItem(STORAGE_KEYS.themeHeaderDone, '1');
-    } catch {
-      // Ignore storage error
+    const applyTheme = () => {
+      setThemePref(next);
+      try {
+        localStorage.setItem(STORAGE_KEYS.themePref, next);
+        localStorage.setItem(STORAGE_KEYS.themeHeaderDone, '1');
+      } catch {
+        // Ignore storage error
+      }
+    };
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (!event || prefersReduced || typeof doc.startViewTransition !== 'function') {
+      applyTheme();
+      return;
     }
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const maxRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+
+    const transition = doc.startViewTransition(() => {
+      applyTheme();
+    });
+    void transition.ready
+      .then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${Math.ceil(maxRadius)}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 420,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        );
+      })
+      .catch(() => {});
   };
+
+  useEffect(() => {
+    if (portal !== 'customer' || mobileTab !== 'catalog' || checkoutOpen) {
+      setNavSplitPastCategories(false);
+      return;
+    }
+    let rafId = 0;
+    const checkSentinel = () => {
+      rafId = 0;
+      const sentinel = document.querySelector('[data-home-categories-end="true"]');
+      if (!sentinel) {
+        setNavSplitPastCategories(window.scrollY > 560);
+        return;
+      }
+      const rect = sentinel.getBoundingClientRect();
+      // Split once the user scrolls past the Categories band; merge back smoothly above it
+      setNavSplitPastCategories(rect.bottom < 120);
+    };
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(checkSentinel);
+    };
+    checkSentinel();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [portal, mobileTab, checkoutOpen]);
 
   useEffect(() => {
     document.documentElement.dir = rtl ? 'rtl' : 'ltr';
@@ -690,15 +767,95 @@ export default function App() {
     }
   }, [refreshState]);
 
+  const lastFullSyncAtRef = useRef<number>(0);
+
+  const refreshDirectFromSupabase = useCallback(async (): Promise<boolean> => {
+    try {
+      const isStaff = portal === 'admin' || portal === 'shop' || portal === 'delivery';
+      const snap = await fetchSupabaseDirectSnapshot({
+        customerPhone: session?.phone_e164 ?? null,
+        includeAllOrders: isStaff,
+      });
+      const hasAny =
+        Boolean(snap.products?.length) ||
+        Boolean(snap.categories?.length) ||
+        Boolean(snap.orders?.length);
+      if (!hasAny) return false;
+
+      setState((prev) => {
+        let nextProducts = prev.products;
+        if (snap.products && snap.products.length > 0) {
+          const byId = new Map(prev.products.map((p) => [p.id, p]));
+          for (const sp of snap.products) {
+            const existing = byId.get(sp.id);
+            if (existing) {
+              byId.set(sp.id, { ...existing, ...sp });
+            }
+          }
+          nextProducts = Array.from(byId.values());
+        }
+        const nextConfig =
+          snap.categories && snap.categories.length > 0
+            ? { ...prev.config, categories: snap.categories }
+            : prev.config;
+        let nextOrders = prev.orders;
+        if (snap.orders && snap.orders.length > 0) {
+          const prevById = new Map(prev.orders.map((o) => [o.id, o]));
+          const merged = [...prev.orders];
+          const idxById = new Map(merged.map((o, i) => [o.id, i]));
+          for (const so of snap.orders) {
+            const existing = prevById.get(so.id);
+            const idx = idxById.get(so.id);
+            if (existing && idx !== undefined) {
+              merged[idx] = { ...existing, ...so };
+            }
+          }
+          const seen = new Set(merged.map((o) => o.id));
+          for (const [id, recent] of Object.entries(recentlyPlacedOrdersRef.current)) {
+            if (!seen.has(id)) {
+              merged.unshift(recent);
+              seen.add(id);
+            }
+          }
+          nextOrders = merged;
+        }
+        return {
+          ...prev,
+          products: nextProducts,
+          config: nextConfig,
+          orders: nextOrders,
+        };
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, [portal, session?.phone_e164]);
+
   useEffect(() => {
+    lastFullSyncAtRef.current = Date.now();
     void refreshState();
     const id = window.setInterval(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const elapsedMs = Date.now() - lastFullSyncAtRef.current;
+      // When pointing to remote Render backend, poll Supabase between Render syncs to reduce cold hits.
+      // When hitting same-origin local Express dev server, poll /api/state directly.
+      if (getApiBaseUrl() && elapsedMs < 28_000) {
+        void refreshDirectFromSupabase().then((ok) => {
+          if (!ok && elapsedMs >= 10_000) {
+            lastFullSyncAtRef.current = Date.now();
+            void refreshState();
+          }
+        });
+        return;
+      }
+      if (elapsedMs >= 10_000) {
+        lastFullSyncAtRef.current = Date.now();
         void refreshState();
       }
-    }, 4000);
+    }, 6000);
     return () => window.clearInterval(id);
-  }, [refreshState]);
+  }, [refreshState, refreshDirectFromSupabase]);
 
   const triggerHomeTourIfUnseen = useCallback(() => {
     try {
@@ -1412,10 +1569,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Workspace */}
+      {/* Main Content Workspace with elastic bottom spring rebounce */}
+      <BottomSpringBounce>
       <main
-        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-12 ${
-          cartLinesCount > 0 && !checkoutOpen ? 'pb-48 md:pb-36' : 'pb-28 md:pb-24'
+        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-10 ${
+          cartLinesCount > 0 && !checkoutOpen ? 'pb-24 md:pb-16' : 'pb-6 md:pb-8'
         }`}
       >
         {portal !== 'customer' && session?.role !== 'admin' && (
@@ -1633,17 +1791,27 @@ export default function App() {
         )}
       </main>
 
-      {/* Clean Minimal Footer — zero backend or portal clutter */}
+      {/* Subtle Brand Tagline Sign-Off Card (Option 3) */}
       <footer
-        className={`mt-auto py-5 px-4 sm:px-6 kk-footer-fade ${
-          cartLinesCount > 0 ? 'pb-44 md:pb-28' : 'pb-24 md:pb-24'
+        className={`mt-auto px-4 sm:px-6 pt-2 kk-footer-fade ${
+          cartLinesCount > 0 ? 'pb-48 md:pb-36' : 'pb-24 md:pb-8'
         }`}
       >
         <div
-          className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-xs"
-          style={{ color: 'var(--kk-ink-subtle)' }}
+          className="max-w-7xl mx-auto px-4 py-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--kk-surface-muted)',
+            border: '1px solid var(--kk-border)',
+          }}
         >
-          <span>{dict.brand} · Kollur Double Bedroom</span>
+          <div className="min-w-0">
+            <p className="font-display text-xs font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+              {dict.brand} · Kollur Double Bedroom
+            </p>
+            <p className="text-[11px] mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+              Fresh from your neighborhood shops, right to your door in Complex 1–3.
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -1651,19 +1819,22 @@ export default function App() {
               setPortal('customer');
               setShowCoachmark(true);
             }}
-            className="inline-flex items-center gap-1 hover:underline underline-offset-4 cursor-pointer"
+            className="inline-flex items-center gap-1 text-xs font-medium hover:underline underline-offset-4 cursor-pointer shrink-0"
+            style={{ color: 'var(--kk-ink-muted)' }}
           >
             <HelpCircle size={13} aria-hidden="true" />
             <span>{dict.replayTutorial}</span>
           </button>
         </div>
       </footer>
+      </BottomSpringBounce>
 
       {/* Floating iPhone-Style Morphing Bottom Dock (Home / Search / Map / Orders) */}
       {portal === 'customer' && !checkoutOpen && (
         <MobileBottomNav
           activeTab={mobileTab}
           dict={dict}
+          splitMode={navSplitPastCategories}
           hasActiveOrder={customerVisibleOrders.some((o) =>
             ['placed', 'accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
           )}
@@ -1687,6 +1858,7 @@ export default function App() {
           dict={dict}
           config={state.config}
           errorMsg={checkoutError}
+          isNavSplit={navSplitPastCategories && mobileTab === 'catalog'}
           onAdd={handleAddToCart}
           onDecrement={handleDecrement}
           onRemoveItem={handleRemoveCartItem}
@@ -1717,6 +1889,7 @@ export default function App() {
             riderLocation={confirmedActiveOrder.rider_location || fallbackLoc}
             lang={lang}
             hasCartBar={!cartOpen && cartLinesCount > 0}
+            isNavSplit={navSplitPastCategories && mobileTab === 'catalog'}
             onOpenTracker={() => {
               setFocusMapOrderId(confirmedActiveOrder.id);
               handleNavigatePage('orders');

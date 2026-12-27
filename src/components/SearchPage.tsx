@@ -23,6 +23,7 @@ import {
   normalizeLayoutConfig,
   smartSearchProducts,
 } from '../lib/economics';
+import { getVerifiedProductDiscount } from '../lib/discount';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { ProductCard } from './ProductCard';
@@ -190,6 +191,14 @@ export function SearchPage({
   onSelectShopOnHome,
 }: SearchPageProps) {
   const effectiveLayout = useMemo(() => normalizeLayoutConfig(layout), [layout]);
+  const searchGridClass =
+    effectiveLayout.mobile_grid === 'four_col'
+      ? 'grid grid-cols-4 sm:grid-cols-4 lg:grid-cols-5 gap-1.5 sm:gap-3.5'
+      : effectiveLayout.mobile_grid === 'two_col'
+        ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4'
+        : 'grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3.5';
+  const searchCardDensity: 'compact' | 'mini' =
+    effectiveLayout.mobile_grid === 'two_col' ? 'compact' : 'mini';
   const categoryItems = useMemo(() => normalizeCategories(categories), [categories]);
   const activeLangOpt = useMemo(
     () => LANGUAGE_OPTIONS.find((l) => l.code === lang) || LANGUAGE_OPTIONS[0],
@@ -521,21 +530,36 @@ export function SearchPage({
                 </p>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
-                {filteredProducts.map((prod) => (
-                  <ProductCard
-                    key={prod.id}
-                    product={prod}
-                    shop={shopFor(prod.shop_id)}
-                    lang={lang}
-                    dict={dict}
-                    qty={qtyFor(prod.id)}
-                    onAdd={onAdd}
-                    onDecrement={onDecrement}
-                    onInspect={onInspect}
-                  />
-                ))}
-              </div>
+              {filteredProducts.length === 0 ? (
+                <div
+                  className="kk-empty-rise py-10 px-4 text-center rounded-2xl space-y-2"
+                  style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                >
+                  <p className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                    No matching items found
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Try another word or pick one of the categories above.
+                  </p>
+                </div>
+              ) : (
+                <div className={searchGridClass}>
+                  {filteredProducts.map((prod) => (
+                    <ProductCard
+                      key={prod.id}
+                      density={searchCardDensity}
+                      product={prod}
+                      shop={shopFor(prod.shop_id)}
+                      lang={lang}
+                      dict={dict}
+                      qty={qtyFor(prod.id)}
+                      onAdd={onAdd}
+                      onDecrement={onDecrement}
+                      onInspect={onInspect}
+                    />
+                  ))}
+                </div>
+              )}
             </>
           )}
         </section>
@@ -549,11 +573,11 @@ export function SearchPage({
               {availableProducts.length} items
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className={searchGridClass}>
             {availableProducts.map((prod) => (
               <ProductCard
                 key={prod.id}
-                compact
+                density={searchCardDensity}
                 product={prod}
                 shop={shopFor(prod.shop_id)}
                 lang={lang}
@@ -618,10 +642,24 @@ export function SearchPage({
                       <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
                         {title}
                       </p>
-                      <div className="flex items-baseline gap-1.5 text-xs tabular-nums">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-xs tabular-nums">
                         <span dir="ltr" className="font-bold" style={{ color: 'var(--kk-ink)' }}>
                           {formatINR(prod.price_inr)}
                         </span>
+                        {(() => {
+                          const verifiedDiscount = getVerifiedProductDiscount(prod);
+                          if (!verifiedDiscount) return null;
+                          return (
+                            <>
+                              <span dir="ltr" className="text-[10px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                {formatINR(verifiedDiscount.mrpInr)}
+                              </span>
+                              <span dir="ltr" className="text-[10px] font-bold" style={{ color: 'var(--kk-status-green)' }}>
+                                {verifiedDiscount.discountPct}% off
+                              </span>
+                            </>
+                          );
+                        })()}
                         <span className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
                           {prod.unit_label}
                         </span>
@@ -702,11 +740,11 @@ export function SearchPage({
                 {availableProducts.length} items
               </span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            <div className={searchGridClass}>
               {availableProducts.map((prod) => (
                 <ProductCard
                   key={prod.id}
-                  compact
+                  density={searchCardDensity}
                   product={prod}
                   shop={shopFor(prod.shop_id)}
                   lang={lang}
@@ -725,9 +763,7 @@ export function SearchPage({
         <div className="space-y-8">
           {/* 1. Large Featured Combo Spotlight Card */}
           {featuredCombo && (() => {
-            const shop = shopFor(featuredCombo.shop_id);
             const title = pickText(featuredCombo.name_i18n, lang);
-            const savings = Math.max(0, featuredCombo.mrp_inr - featuredCombo.price_inr);
             return (
               <section aria-label="Featured pick">
                 <div
@@ -752,18 +788,6 @@ export function SearchPage({
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
                     />
-                    {savings > 0 && (
-                      <span
-                        dir="ltr"
-                        className="absolute top-3 start-3 px-2.5 py-1 rounded-full text-[11px] font-bold"
-                        style={{
-                          backgroundColor: 'var(--kk-primary)',
-                          color: 'var(--kk-primary-contrast)',
-                        }}
-                      >
-                        Save {formatINR(savings)}
-                      </span>
-                    )}
                   </button>
 
                   <div className="sm:col-span-3 p-4 sm:p-5 flex flex-col justify-between gap-3">
@@ -793,7 +817,7 @@ export function SearchPage({
                     </div>
 
                     <div className="flex items-center justify-between gap-3 pt-1">
-                      <div className="flex items-baseline gap-2">
+                      <div className="flex flex-wrap items-baseline gap-2">
                         <span
                           dir="ltr"
                           className="text-xl font-bold tabular-nums"
@@ -801,15 +825,20 @@ export function SearchPage({
                         >
                           {formatINR(featuredCombo.price_inr)}
                         </span>
-                        {savings > 0 && (
-                          <span
-                            dir="ltr"
-                            className="text-xs line-through tabular-nums"
-                            style={{ color: 'var(--kk-ink-subtle)' }}
-                          >
-                            {formatINR(featuredCombo.mrp_inr)}
-                          </span>
-                        )}
+                        {(() => {
+                          const verifiedDiscount = getVerifiedProductDiscount(featuredCombo);
+                          if (!verifiedDiscount) return null;
+                          return (
+                            <>
+                              <span dir="ltr" className="text-xs line-through tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                {formatINR(verifiedDiscount.mrpInr)}
+                              </span>
+                              <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-status-green)' }}>
+                                {verifiedDiscount.discountPct}% off
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
                       <QtyMorphPill
                         qty={qtyFor(featuredCombo.id)}
@@ -902,9 +931,7 @@ export function SearchPage({
 
             <div className="flex gap-3 overflow-x-auto kk-no-scrollbar -mx-4 sm:mx-0 px-4 sm:px-0 pb-1 snap-x">
               {popularShelf.map((prod) => {
-                const shop = shopFor(prod.shop_id);
                 const title = pickText(prod.name_i18n, lang);
-                const savings = Math.max(0, prod.mrp_inr - prod.price_inr);
                 return (
                   <article
                     key={prod.id}
@@ -936,18 +963,6 @@ export function SearchPage({
                           <ShoppingBasket size={22} style={{ color: 'var(--kk-primary)' }} />
                         </div>
                       )}
-                      {savings > 0 && (
-                        <span
-                          dir="ltr"
-                          className="absolute top-2 start-2 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-                          style={{
-                            backgroundColor: 'var(--kk-primary)',
-                            color: 'var(--kk-primary-contrast)',
-                          }}
-                        >
-                          -{formatINR(savings)}
-                        </span>
-                      )}
                     </button>
 
                     <div className="p-2.5 flex flex-col flex-1 gap-1.5">
@@ -966,9 +981,25 @@ export function SearchPage({
                         {prod.unit_label}
                       </p>
                       <div className="mt-auto pt-1 flex items-center justify-between gap-1.5">
-                        <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
-                          {formatINR(prod.price_inr)}
-                        </span>
+                        <div className="min-w-0 flex flex-wrap items-baseline gap-1">
+                          <span dir="ltr" className="text-xs font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                            {formatINR(prod.price_inr)}
+                          </span>
+                          {(() => {
+                            const verifiedDiscount = getVerifiedProductDiscount(prod);
+                            if (!verifiedDiscount) return null;
+                            return (
+                              <>
+                                <span dir="ltr" className="text-[10px] line-through tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                  {formatINR(verifiedDiscount.mrpInr)}
+                                </span>
+                                <span dir="ltr" className="text-[10px] font-bold tabular-nums" style={{ color: 'var(--kk-status-green)' }}>
+                                  {verifiedDiscount.discountPct}% off
+                                </span>
+                              </>
+                            );
+                          })()}
+                        </div>
                         <QtyMorphPill
                           compact
                           qty={qtyFor(prod.id)}
@@ -1032,10 +1063,24 @@ export function SearchPage({
                       <p className="text-xs font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
                         {title}
                       </p>
-                      <div className="flex items-baseline gap-1.5 text-xs tabular-nums">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-xs tabular-nums">
                         <span dir="ltr" className="font-bold" style={{ color: 'var(--kk-ink)' }}>
                           {formatINR(prod.price_inr)}
                         </span>
+                        {(() => {
+                          const verifiedDiscount = getVerifiedProductDiscount(prod);
+                          if (!verifiedDiscount) return null;
+                          return (
+                            <>
+                              <span dir="ltr" className="text-[10px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                {formatINR(verifiedDiscount.mrpInr)}
+                              </span>
+                              <span dir="ltr" className="text-[10px] font-bold" style={{ color: 'var(--kk-status-green)' }}>
+                                {verifiedDiscount.discountPct}% off
+                              </span>
+                            </>
+                          );
+                        })()}
                         <span className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
                           {prod.unit_label}
                         </span>
@@ -1086,9 +1131,7 @@ export function SearchPage({
                 {/* Alternating bento: Wide featured card + 2-column compact cards */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   {heroItem && (() => {
-                    const shop = shopFor(heroItem.shop_id);
                     const title = pickText(heroItem.name_i18n, lang);
-                    const savings = Math.max(0, heroItem.mrp_inr - heroItem.price_inr);
                     return (
                       <article
                         className="col-span-2 kk-morph-card overflow-hidden flex flex-row"
@@ -1113,18 +1156,6 @@ export function SearchPage({
                             className="w-full h-full object-cover min-h-[128px]"
                             referrerPolicy="no-referrer"
                           />
-                          {savings > 0 && (
-                            <span
-                              dir="ltr"
-                              className="absolute top-2 start-2 px-2 py-0.5 rounded-full text-[10px] font-bold"
-                              style={{
-                                backgroundColor: 'var(--kk-primary)',
-                                color: 'var(--kk-primary-contrast)',
-                              }}
-                            >
-                              Save {formatINR(savings)}
-                            </span>
-                          )}
                         </button>
                         <div className="flex-1 p-3.5 flex flex-col justify-between gap-2 min-w-0">
                           <div className="space-y-1">
@@ -1143,15 +1174,24 @@ export function SearchPage({
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-baseline gap-1.5">
+                            <div className="flex flex-wrap items-baseline gap-1.5">
                               <span dir="ltr" className="text-sm sm:text-base font-bold tabular-nums" style={{ color: 'var(--kk-ink)' }}>
                                 {formatINR(heroItem.price_inr)}
                               </span>
-                              {savings > 0 && (
-                                <span dir="ltr" className="text-[11px] line-through tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                                  {formatINR(heroItem.mrp_inr)}
-                                </span>
-                              )}
+                              {(() => {
+                                const verifiedDiscount = getVerifiedProductDiscount(heroItem);
+                                if (!verifiedDiscount) return null;
+                                return (
+                                  <>
+                                    <span dir="ltr" className="text-[11px] line-through tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                                      {formatINR(verifiedDiscount.mrpInr)}
+                                    </span>
+                                    <span dir="ltr" className="text-[11px] font-bold tabular-nums" style={{ color: 'var(--kk-status-green)' }}>
+                                      {verifiedDiscount.discountPct}% off
+                                    </span>
+                                  </>
+                                );
+                              })()}
                             </div>
                             <QtyMorphPill
                               compact

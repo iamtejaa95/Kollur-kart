@@ -54,6 +54,8 @@ jobs:
         shell: bash
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.API_BASE_URL || secrets.CAPACITOR_SERVER_URL || 'https://kollur-kart.onrender.com' }}
+          VITE_APP_VERSION: 2.0.${{ github.run_number }}
+          VITE_PHONE_EMAIL_CLIENT_ID: ${{ vars.VITE_PHONE_EMAIL_CLIENT_ID || secrets.PHONE_EMAIL_CLIENT_ID }}
         run: |
           if [ -f "package-lock.json" ]; then
             npm ci --legacy-peer-deps --no-audit --no-fund
@@ -729,13 +731,13 @@ jobs:
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
-          RAW_TAG: ${{ github.event.release.tag_name || inputs.release_tag || github.ref_name }}
+          RAW_TAG: ${{ github.event.release.tag_name || inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || format('v2.0.{0}', github.run_number) }}
           APK_FILE: kollur-kart.apk
         run: |
           node --input-type=module <<'EOF'

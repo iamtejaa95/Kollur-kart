@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS public.kk_products (
   unit_label TEXT NOT NULL DEFAULT '1 unit',
   price_inr INTEGER NOT NULL DEFAULT 0,
   mrp_inr INTEGER NOT NULL DEFAULT 0,
+  discount_active BOOLEAN NOT NULL DEFAULT FALSE,
   in_stock BOOLEAN NOT NULL DEFAULT TRUE,
   thumb_url TEXT NOT NULL,
   description TEXT,

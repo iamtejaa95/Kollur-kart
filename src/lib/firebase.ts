@@ -13,6 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { validateProductDiscount } from './discount';
 import type {
   ComplexId,
   Language,
@@ -331,8 +332,19 @@ export async function syncProductToFirestore(product: ShopProduct, ownerUid: str
   const id = sanitizeFirestoreId(product.id, 'prod-1');
   const shopId = sanitizeFirestoreId(product.shop_id, 'shop-1');
   const path = `products/${id}`;
-  const price = Math.max(1, Math.min(100000, Math.round(Number(product.price_inr || 1))));
-  const mrp = Math.max(price, Math.min(100000, Math.round(Number(product.mrp_inr || price))));
+  const rawPrice = Math.max(1, Math.min(100000, Math.round(Number(product.price_inr || 1))));
+  const requestedDiscount = Boolean(product.discount_active);
+  const rawMrp = requestedDiscount
+    ? Math.max(1, Math.min(100000, Math.round(Number(product.mrp_inr ?? rawPrice))))
+    : Math.max(rawPrice, Math.min(100000, Math.round(Number(product.mrp_inr ?? rawPrice))));
+  const discountCheck = validateProductDiscount({
+    priceInr: rawPrice,
+    mrpInr: rawMrp,
+    discountActive: requestedDiscount,
+  });
+  const price = discountCheck.priceInr;
+  const mrp = discountCheck.valid ? discountCheck.mrpInr : rawPrice;
+  const discountActive = discountCheck.valid ? discountCheck.discountActive : false;
   try {
     const ref = doc(db, 'products', id);
     const snap = await getDoc(ref);
@@ -345,6 +357,7 @@ export async function syncProductToFirestore(product: ShopProduct, ownerUid: str
       unit_label: (product.unit_label || '1 unit').trim().slice(0, 40),
       price_inr: price,
       mrp_inr: mrp,
+      discount_active: discountActive,
       in_stock: Boolean(product.in_stock),
       low_stock: Boolean(product.low_stock),
       is_milk: Boolean(product.is_milk),

@@ -3,18 +3,26 @@ import type {
   ComplexId,
   Coupon,
   DeliverySlot,
+  HeroStyleMode,
   HomeLayoutMode,
+  HomeOfferPoster,
+  HomeOfferProductLink,
   HomeSectionId,
   HomeSectionRule,
   Language,
   LayoutConfig,
+  MobileProductGridMode,
+  OfferStyleMode,
   OrderItemSnapshot,
   PlatformConfig,
   Shop,
   ShopProduct,
 } from '../types/schema';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION: string =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_APP_VERSION) ||
+  '1.0.0';
 
 export const DEFAULT_COUPONS: Coupon[] = [
   {
@@ -56,14 +64,77 @@ export const ALL_HOME_SECTION_IDS: HomeSectionId[] = [
 export const DEFAULT_LAYOUT_CONFIG: LayoutConfig = {
   home_mode: 'smart_ecommerce',
   auto_optimize_home: true,
-  mobile_grid: 'two_col',
+  mobile_grid: 'three_col',
   card_density: 'comfortable',
   home_sections: ALL_HOME_SECTION_IDS.map((id) => ({ id, visible: true })),
   search_layout: 'bento',
   show_search_recommendations: true,
   map_layout: 'zones',
   home_banner_note: '',
+  hero_style: 'classic',
+  hero_title: '',
+  hero_subtitle: '',
+  hero_image_url: '',
+  offer_style: 'poster_dock',
+  home_offers: [],
 };
+
+const VALID_MOBILE_GRIDS: MobileProductGridMode[] = [
+  'three_col',
+  'four_col',
+  'two_col',
+  'one_col',
+  'list',
+];
+const VALID_HERO_STYLES: HeroStyleMode[] = ['classic', 'minimal', 'spotlight'];
+const VALID_OFFER_STYLES: OfferStyleMode[] = ['poster_dock', 'editorial_cards'];
+
+function normalizeOfferLinks(raw: unknown): HomeOfferProductLink[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HomeOfferProductLink[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const pid = String((item as { product_id?: unknown }).product_id || '').trim();
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    const side = (item as { side?: unknown }).side === 'right' ? 'right' : 'left';
+    out.push({ product_id: pid.slice(0, 80), side });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+function normalizeHomeOffers(raw: unknown): HomeOfferPoster[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HomeOfferPoster[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const title = typeof e.title === 'string' ? e.title.trim().slice(0, 80) : '';
+    const posterUrl = typeof e.poster_image_url === 'string' ? e.poster_image_url.trim() : '';
+    if (!title && !posterUrl) continue;
+    const id =
+      typeof e.id === 'string' && e.id.trim()
+        ? e.id.trim().slice(0, 64)
+        : `offer-${out.length + 1}`;
+    out.push({
+      id,
+      title: title || 'Neighborhood Special',
+      ...(typeof e.subtitle === 'string' && e.subtitle.trim()
+        ? { subtitle: e.subtitle.trim().slice(0, 120) }
+        : {}),
+      ...(typeof e.badge === 'string' && e.badge.trim()
+        ? { badge: e.badge.trim().slice(0, 32) }
+        : {}),
+      poster_image_url: posterUrl,
+      is_active: e.is_active !== false,
+      links: normalizeOfferLinks(e.links),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 export function normalizeLayoutConfig(raw?: Partial<LayoutConfig> | null): LayoutConfig {
   const validModes: HomeLayoutMode[] = ['smart_ecommerce', 'editorial', 'compact_express'];
@@ -95,7 +166,7 @@ export function normalizeLayoutConfig(raw?: Partial<LayoutConfig> | null): Layou
     home_mode,
     auto_optimize_home: raw?.auto_optimize_home !== false,
     mobile_grid:
-      raw?.mobile_grid === 'one_col' || raw?.mobile_grid === 'list' || raw?.mobile_grid === 'two_col'
+      raw?.mobile_grid && VALID_MOBILE_GRIDS.includes(raw.mobile_grid)
         ? raw.mobile_grid
         : DEFAULT_LAYOUT_CONFIG.mobile_grid,
     card_density:
@@ -114,6 +185,23 @@ export function normalizeLayoutConfig(raw?: Partial<LayoutConfig> | null): Layou
         : DEFAULT_LAYOUT_CONFIG.map_layout,
     home_banner_note:
       typeof raw?.home_banner_note === 'string' ? raw.home_banner_note.slice(0, 140) : '',
+    hero_style:
+      raw?.hero_style && VALID_HERO_STYLES.includes(raw.hero_style)
+        ? raw.hero_style
+        : DEFAULT_LAYOUT_CONFIG.hero_style,
+    hero_title:
+      typeof raw?.hero_title === 'string' ? raw.hero_title.trim().slice(0, 90) : '',
+    hero_subtitle:
+      typeof raw?.hero_subtitle === 'string' ? raw.hero_subtitle.trim().slice(0, 160) : '',
+    hero_image_url:
+      typeof raw?.hero_image_url === 'string' ? raw.hero_image_url.trim() : '',
+    hero_product_id:
+      typeof raw?.hero_product_id === 'string' ? raw.hero_product_id.trim().slice(0, 80) : '',
+    offer_style:
+      raw?.offer_style && VALID_OFFER_STYLES.includes(raw.offer_style)
+        ? raw.offer_style
+        : DEFAULT_LAYOUT_CONFIG.offer_style,
+    home_offers: normalizeHomeOffers(raw?.home_offers),
   };
 }
 

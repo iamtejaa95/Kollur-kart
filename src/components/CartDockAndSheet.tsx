@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import {
   ArrowRight,
   Minus,
   Plus,
   ShoppingBasket,
+  ShoppingCart,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { resolveAssetUrl } from '../lib/imageUpload';
 import { useScrollLock } from '../lib/useScrollLock';
+import { RollingNumber } from './RollingNumber';
 import type {
   CartEntry,
   ComplexId,
@@ -49,6 +51,8 @@ interface CartDockAndSheetProps {
   dict: Dictionary;
   config: PlatformConfig;
   errorMsg: string | null;
+  /** True when the Home mobile bottom nav splits into Home (left) + Search (right). */
+  isNavSplit?: boolean;
   onAdd: (product: ShopProduct) => void;
   onDecrement: (product: ShopProduct) => void;
   onRemoveItem: (product: ShopProduct) => void;
@@ -313,15 +317,14 @@ function SwipeableCartItem({
               </p>
             </div>
             <span
-              key={`lt-${entry.qty}`}
               dir="ltr"
-              className="kk-num-bump px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums shrink-0"
+              className="px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums shrink-0"
               style={{
                 backgroundColor: 'var(--kk-surface-muted)',
                 color: 'var(--kk-ink)',
               }}
             >
-              {formatINR(product.price_inr * entry.qty)}
+              <RollingNumber value={product.price_inr * entry.qty} prefix="₹" localeFormat />
             </span>
           </div>
 
@@ -346,14 +349,11 @@ function SwipeableCartItem({
               >
                 <Minus size={12} />
               </button>
-              <span
-                key={`cq-${entry.qty}`}
-                dir="ltr"
-                className="kk-num-bump w-6 text-center text-xs font-bold tabular-nums"
+              <RollingNumber
+                value={entry.qty}
+                className="w-6 justify-center text-xs font-bold"
                 style={{ color: 'var(--kk-ink)' }}
-              >
-                {entry.qty}
-              </span>
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -395,6 +395,7 @@ export function CartDockAndSheet({
   dict,
   config,
   errorMsg,
+  isNavSplit = false,
   onAdd,
   onDecrement,
   onRemoveItem,
@@ -405,6 +406,20 @@ export function CartDockAndSheet({
   const addressCheck = validateKolluruAddress(selectedComplex, blockTower, flatNo, isInsideKolluru2Bhk);
   const [openSwipeMap, setOpenSwipeMap] = useState<Record<string, SwipeOpenSide>>({});
   const [hintArmed, setHintArmed] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : true
+  );
+  const expandedContentRef = useRef<HTMLDivElement>(null);
+  const [expandedHeight, setExpandedHeight] = useState<number>(98);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const lines = cart
     .map((entry) => {
@@ -442,14 +457,45 @@ export function CartDockAndSheet({
           .slice(0, 3)
       : [];
 
+  const isCircleSplit = Boolean(isNavSplit) && isMobileViewport;
+
+  useLayoutEffect(() => {
+    if (open || itemCount === 0 || isCircleSplit) return;
+    const el = expandedContentRef.current;
+    if (!el) return;
+    const measured = Math.ceil(el.getBoundingClientRect().height);
+    if (measured > 60 && measured !== expandedHeight) {
+      setExpandedHeight(measured);
+    }
+  }, [open, itemCount, isCircleSplit, bill.remainingForFreeDeliveryInr, expandedHeight]);
+
+  const progressRatio = Math.max(0, Math.min(1, bill.freeDeliveryProgressPct / 100));
+  const ringRadius = 24;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - progressRatio);
+
   return (
     <>
-      {/* Floating Cart Card + Bottom Free-Delivery Bar */}
+      {/* Floating Cart Card + Bottom Free-Delivery Bar (morphs to right-aligned circle on Home nav split) */}
       {!open && itemCount > 0 && (
         <div
-          className="fixed bottom-[88px] left-1/2 md:left-auto md:right-5 md:bottom-24 w-[calc(100%-2rem)] max-w-[440px] md:w-auto md:min-w-[290px] z-40 kk-cart-dock-enter"
-          style={{ transform: 'translate3d(-50%, 0, 0)' }}
+          className="fixed z-40 kk-cart-dock-enter kk-cart-dock-morph"
+          style={
+            isMobileViewport
+              ? {
+                  right: isCircleSplit ? '12px' : 'max(16px, calc(50% - 220px))',
+                  bottom: isCircleSplit ? 'calc(max(0.75rem, env(safe-area-inset-bottom)) + 62px)' : '88px',
+                  width: isCircleSplit ? '56px' : 'min(calc(100vw - 2rem), 440px)',
+                }
+              : {
+                  right: '20px',
+                  bottom: '96px',
+                  minWidth: '290px',
+                }
+          }
           data-coach="dock"
+          data-morph-circle={isCircleSplit ? 'true' : 'false'}
+          data-testid="floating-cart-bar"
         >
           <button
             type="button"
@@ -458,91 +504,177 @@ export function CartDockAndSheet({
               onToggle(true);
             }}
             aria-label={`${dict.cartLabel}: ${itemCount} ${dict.itemsWord}, ${formatINR(bill.totalInr)}`}
-            className="w-full md:min-w-[280px] overflow-hidden text-start cursor-pointer kk-morph-card"
+            className="w-full overflow-hidden text-start cursor-pointer relative kk-cart-dock-morph"
             style={{
               background: 'var(--kk-primary-grad)',
               color: 'var(--kk-primary-contrast)',
               boxShadow: 'var(--kk-shadow-dock)',
+              borderRadius: isCircleSplit ? '9999px' : '24px',
+              height: isMobileViewport ? (isCircleSplit ? 56 : expandedHeight) : undefined,
             }}
           >
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <span className="inline-flex items-center gap-2.5 text-sm font-semibold whitespace-nowrap min-w-0">
-                <span className="inline-flex items-center -space-x-2 shrink-0">
-                  {lines.slice(0, 3).map(({ product }) => (
-                    <span
-                      key={product.id}
-                      className="w-7 h-7 rounded-lg overflow-hidden inline-flex items-center justify-center shrink-0"
-                      style={{
-                        backgroundColor: 'var(--kk-surface-muted)',
-                        border: '1.5px solid var(--kk-primary)',
-                      }}
-                    >
-                      {product.thumb_url ? (
-                        <img
-                          src={resolveAssetUrl(product.thumb_url)}
-                          alt=""
-                          aria-hidden="true"
-                          className="w-full h-full object-cover scale-[1.2]"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <ShoppingBasket size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
-                      )}
-                    </span>
-                  ))}
-                </span>
-                <span dir="ltr" className="tabular-nums">
-                  {itemCount} {itemCount === 1 && dict.itemsWord === 'items' ? 'item' : dict.itemsWord}
-                </span>
-              </span>
-              <span className="inline-flex items-center gap-2 text-sm font-semibold whitespace-nowrap shrink-0">
-                <span dir="ltr" className="tabular-nums">
-                  {formatINR(bill.totalInr)}
-                </span>
-                <ArrowRight size={16} className="rtl:rotate-180" aria-hidden="true" />
-              </span>
-            </div>
-
+            {/* Wide Cart + Free-Delivery Progress Bar Layer */}
             <div
-              className="px-4 pb-2.5 pt-2 space-y-1.5"
+              ref={expandedContentRef}
+              aria-hidden={isCircleSplit}
               style={{
-                backgroundColor: 'rgba(0, 0, 0, 0.16)',
+                opacity: isCircleSplit ? 0 : 1,
+                transform: isCircleSplit ? 'scale(0.84)' : 'scale(1)',
+                transition: 'opacity 180ms ease, transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+                pointerEvents: isCircleSplit ? 'none' : 'auto',
               }}
             >
-              <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
-                <span>
-                  {bill.remainingForFreeDeliveryInr === 0 ? (
-                    dict.freeDeliveryUnlocked
-                  ) : (
-                    <>
-                      <span dir="ltr" className="font-semibold tabular-nums">
-                        {formatINR(bill.remainingForFreeDeliveryInr)}
-                      </span>{' '}
-                      {dict.addMoreForFree}
-                    </>
-                  )}
+              <div className="px-4 py-3 flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-2.5 text-sm font-semibold whitespace-nowrap min-w-0">
+                  <span className="inline-flex items-center -space-x-2 shrink-0">
+                    {lines.slice(0, 3).map(({ product }) => (
+                      <span
+                        key={product.id}
+                        className="w-7 h-7 rounded-lg overflow-hidden inline-flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: 'var(--kk-surface-muted)',
+                          border: '1.5px solid var(--kk-primary)',
+                        }}
+                      >
+                        {product.thumb_url ? (
+                          <img
+                            src={resolveAssetUrl(product.thumb_url)}
+                            alt=""
+                            aria-hidden="true"
+                            className="w-full h-full object-cover scale-[1.2]"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <ShoppingBasket size={13} style={{ color: 'var(--kk-primary)' }} aria-hidden="true" />
+                        )}
+                      </span>
+                    ))}
+                  </span>
+                  <span dir="ltr" className="inline-flex items-baseline gap-1">
+                    <RollingNumber value={itemCount} />
+                    <span>{itemCount === 1 && dict.itemsWord === 'items' ? 'item' : dict.itemsWord}</span>
+                  </span>
                 </span>
-                <span dir="ltr" className="tabular-nums opacity-90">
-                  {bill.freeDeliveryProgressPct}%
+                <span className="inline-flex items-center gap-2 text-sm font-semibold whitespace-nowrap shrink-0">
+                  <RollingNumber value={bill.totalInr} prefix="₹" localeFormat />
+                  <ArrowRight size={16} className="rtl:rotate-180" aria-hidden="true" />
                 </span>
               </div>
+
               <div
-                className="h-1.5 w-full rounded-full overflow-hidden"
-                style={{ backgroundColor: 'rgba(248, 249, 244, 0.24)' }}
+                className="px-4 pb-2.5 pt-2 space-y-1.5"
+                style={{
+                  backgroundColor: 'rgba(0, 0, 0, 0.16)',
+                }}
               >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
+                  <span>
+                    {bill.remainingForFreeDeliveryInr === 0 ? (
+                      dict.freeDeliveryUnlocked
+                    ) : (
+                      <>
+                        <RollingNumber
+                          value={bill.remainingForFreeDeliveryInr}
+                          prefix="₹"
+                          localeFormat
+                          className="font-semibold"
+                        />{' '}
+                        {dict.addMoreForFree}
+                      </>
+                    )}
+                  </span>
+                  <RollingNumber
+                    value={bill.freeDeliveryProgressPct}
+                    suffix="%"
+                    className="opacity-90"
+                  />
+                </div>
                 <div
-                  className="h-full w-full rounded-full kk-free-bar-fill"
-                  style={{
-                    transform: `scaleX(${Math.max(0, Math.min(1, bill.freeDeliveryProgressPct / 100))})`,
-                    background:
-                      bill.remainingForFreeDeliveryInr === 0
-                        ? 'linear-gradient(90deg, #9EE078 0%, #D4F0A0 100%)'
-                        : 'linear-gradient(90deg, #B5D26B 0%, #E4F0A8 100%)',
-                  }}
-                />
+                  className="h-1.5 w-full rounded-full overflow-hidden"
+                  style={{ backgroundColor: 'rgba(248, 249, 244, 0.24)' }}
+                >
+                  <div
+                    className="h-full w-full rounded-full kk-free-bar-fill"
+                    style={{
+                      transform: `scaleX(${progressRatio})`,
+                      background:
+                        bill.remainingForFreeDeliveryInr === 0
+                          ? 'linear-gradient(90deg, #9EE078 0%, #D4F0A0 100%)'
+                          : 'linear-gradient(90deg, #B5D26B 0%, #E4F0A8 100%)',
+                    }}
+                  />
+                </div>
               </div>
             </div>
+
+            {/* Compact Circular Morph Layer (Animated Cart Icon + Radial Free-Delivery Ring) */}
+            <div
+              aria-hidden={!isCircleSplit}
+              className="absolute inset-0 flex items-center justify-center pointer-events-none"
+              style={{
+                opacity: isCircleSplit ? 1 : 0,
+                transform: isCircleSplit ? 'scale(1)' : 'scale(0.55)',
+                transition: 'opacity 240ms ease 80ms, transform 420ms cubic-bezier(0.22, 1.24, 0.36, 1)',
+              }}
+            >
+              <svg
+                width="56"
+                height="56"
+                viewBox="0 0 56 56"
+                className="absolute inset-0 -rotate-90 pointer-events-none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="28"
+                  cy="28"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="rgba(248, 249, 244, 0.22)"
+                  strokeWidth="2.75"
+                />
+                <circle
+                  cx="28"
+                  cy="28"
+                  r={ringRadius}
+                  fill="none"
+                  stroke={bill.remainingForFreeDeliveryInr === 0 ? '#9EE078' : '#D4F0A0'}
+                  strokeWidth="2.75"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                  style={{
+                    transition: 'stroke-dashoffset 520ms cubic-bezier(0.22, 1, 0.36, 1), stroke 260ms ease',
+                  }}
+                />
+              </svg>
+              {isCircleSplit && (
+                <ShoppingCart
+                  key={`circle-cart-${itemCount}`}
+                  size={22}
+                  strokeWidth={2.2}
+                  className="kk-cart-icon-anim"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
           </button>
+
+          {/* Crisp Item-Count Badge on Circle State */}
+          <span
+            aria-hidden="true"
+            dir="ltr"
+            className="pointer-events-none absolute -top-1 -end-1 min-w-[20px] h-5 px-1 rounded-full inline-flex items-center justify-center text-[11px] font-extrabold tabular-nums shadow-sm"
+            style={{
+              backgroundColor: 'var(--kk-primary-contrast)',
+              color: 'var(--kk-primary)',
+              border: '1.5px solid var(--kk-primary)',
+              opacity: isCircleSplit ? 1 : 0,
+              transform: isCircleSplit ? 'scale(1)' : 'scale(0.45)',
+              transition: 'opacity 220ms ease 60ms, transform 340ms cubic-bezier(0.22, 1.32, 0.36, 1)',
+            }}
+          >
+            {itemCount}
+          </span>
         </div>
       )}
 
@@ -593,15 +725,14 @@ export function CartDockAndSheet({
               <div className="flex items-center gap-2 shrink-0">
                 {itemCount > 0 && (
                   <span
-                    key={`badge-${itemCount}`}
                     dir="ltr"
-                    className="kk-num-bump w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-extrabold tabular-nums"
+                    className="w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-extrabold tabular-nums"
                     style={{
                       backgroundColor: 'var(--kk-cart-badge-bg)',
                       color: 'var(--kk-cart-badge-ink)',
                     }}
                   >
-                    {itemCount}
+                    <RollingNumber value={itemCount} />
                   </span>
                 )}
                 {lines.length > 0 && (
@@ -691,37 +822,44 @@ export function CartDockAndSheet({
                   <div className="kk-cart-ticket px-5 py-5 space-y-3">
                     <div className="flex justify-between text-xs font-medium">
                       <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.subtotal}</span>
-                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
-                        {formatINR(bill.subtotalInr)}
-                      </span>
+                      <RollingNumber
+                        value={bill.subtotalInr}
+                        prefix="₹"
+                        localeFormat
+                        className="font-semibold"
+                        style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                      />
                     </div>
                     <div className="flex justify-between text-xs font-medium">
                       <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.deliveryFee}</span>
-                      <span
-                        dir="ltr"
-                        className="font-semibold tabular-nums"
-                        style={{
-                          color: bill.deliveryFeeInr === 0 ? '#236628' : 'var(--kk-cart-ticket-ink)',
-                        }}
-                      >
-                        {bill.deliveryFeeInr === 0 ? dict.freeLabel : formatINR(bill.deliveryFeeInr)}
-                      </span>
+                      {bill.deliveryFeeInr === 0 ? (
+                        <span className="font-semibold" style={{ color: 'var(--kk-cart-ticket-free, #236628)' }}>
+                          {dict.freeLabel}
+                        </span>
+                      ) : (
+                        <RollingNumber
+                          value={bill.deliveryFeeInr}
+                          prefix="₹"
+                          localeFormat
+                          className="font-semibold"
+                          style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                        />
+                      )}
                     </div>
                     <div
                       className="pt-3 flex items-end justify-between"
-                      style={{ borderTop: '1px dashed rgba(34, 47, 22, 0.22)' }}
+                      style={{ borderTop: '1px dashed var(--kk-cart-ticket-divider, rgba(34, 47, 22, 0.22))' }}
                     >
                       <span className="text-xs font-semibold" style={{ color: 'var(--kk-cart-ticket-muted)' }}>
                         {dict.totalPayable}
                       </span>
-                      <span
-                        key={`bill-${bill.totalInr}`}
-                        dir="ltr"
-                        className="kk-num-bump font-display text-[26px] font-extrabold tracking-tight tabular-nums leading-none"
+                      <RollingNumber
+                        value={bill.totalInr}
+                        prefix="₹"
+                        localeFormat
+                        className="font-display text-[26px] font-extrabold tracking-tight"
                         style={{ color: 'var(--kk-cart-ticket-ink)' }}
-                      >
-                        {formatINR(bill.totalInr)}
-                      </span>
+                      />
                     </div>
                   </div>
 
@@ -845,9 +983,7 @@ export function CartDockAndSheet({
                       <span>Continue to Checkout</span>
                       <ArrowRight size={16} className="rtl:rotate-180" />
                     </span>
-                    <span key={`cta-tot-${bill.totalInr}`} dir="ltr" className="kk-num-bump font-display tabular-nums">
-                      {formatINR(bill.totalInr)}
-                    </span>
+                    <RollingNumber value={bill.totalInr} prefix="₹" localeFormat className="font-display" />
                   </button>
 
                   <div
@@ -860,16 +996,21 @@ export function CartDockAndSheet({
                           dict.freeDeliveryUnlocked
                         ) : (
                           <>
-                            <span dir="ltr" className="tabular-nums font-semibold">
-                              {formatINR(bill.remainingForFreeDeliveryInr)}
-                            </span>{' '}
+                            <RollingNumber
+                              value={bill.remainingForFreeDeliveryInr}
+                              prefix="₹"
+                              localeFormat
+                              className="font-semibold"
+                            />{' '}
                             {dict.addMoreForFree}
                           </>
                         )}
                       </span>
-                      <span dir="ltr" className="tabular-nums opacity-85">
-                        {bill.freeDeliveryProgressPct}%
-                      </span>
+                      <RollingNumber
+                        value={bill.freeDeliveryProgressPct}
+                        suffix="%"
+                        className="opacity-85"
+                      />
                     </div>
                     <div
                       className="h-1.5 w-full rounded-full overflow-hidden"

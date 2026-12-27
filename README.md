@@ -124,6 +124,54 @@ xychart-beta
 
 ---
 
+## How the Whole App Works (Storefront, Shop & Driver)
+
+Kollur Kart connects **three dedicated portals** over one synchronized real-time workflow so orders move cleanly from a flat in Complexes 1–3 to local shop counters and back to the doorstep:
+
+```mermaid
+flowchart TB
+    C["Customer Storefront<br/>Browse Complexes 1–3 · Basket · Checkout"] -->|"Order + Address + Payment Mode"| API["Core App Server<br/>Server-validated totals, stock &amp; PIN"]
+    API -->|"3-min SLA Alert"| S["Shopkeeper Portal<br/>Accept · Pack · Ready for Pickup"]
+    S -->|"Ready Batch"| R["Delivery Driver Portal<br/>Pickup · Live Township GPS · Door Handover"]
+    R -->|"4-digit Delivery PIN Verified"| DONE["Order Completed<br/>Receipt &amp; Cash/UPI Ledger Settled"]
+```
+
+### Shopkeeper Portal
+Local store owners manage incoming household orders, stock, and payouts from one mobile-friendly workspace:
+- **Live Order Queue & 3-Minute SLA**: New orders ring in with an auto-countdown timer; shopkeepers confirm orders, mark partial out-of-stock items if needed (automatically recalculating the customer bill), advance status to **Packing**, and hand off at **Ready for Pickup**.
+- **Store Availability & Notices**: One-tap Open/Closed switch, scheduled store hours, and optional custom customer notices (for example, afternoon break timings).
+- **Catalog, Photos & Bulk Import**: Add or update products in **English, తెలుగు, हिन्दी, and اردو**, adjust stock quantities with low-stock alerts, upload crisp photos directly to cloud media storage, or import entire price lists via **`.json` / `.csv` files**.
+- **Daily Milk Plans & COD Ledger**: Track active morning/evening household milk subscriptions and reconcile cash collected by delivery riders at the end of the day.
+
+### Delivery Driver (Rider) Portal
+Riders assigned to **Complexes 1, 2, and 3** handle multi-shop pickups and flat-door handovers:
+- **Smart Pickup Batching & Open Queue**: Groups orders bound for the same destination so riders can pick up across nearby shops in one trip.
+- **Active-Delivery Live GPS Map**: Shares real-time scooter location onto the illustrated **Kollur Township Map** only while an order is actively out for delivery, pausing automatically once delivered.
+- **Doorstep Payment Helpers**: Displays the customer's booked cash note (`₹100` / `₹200` / `₹500`) so riders carry exact change, tracks cash-in-hand limits, and provides a one-tap **"No change — request Shop UPI"** toggle when needed.
+- **4-Digit Delivery PIN Verification**: Every delivery requires the customer's **4-digit Handover PIN** plus slide-to-confirm protection before marking an order delivered.
+
+---
+
+## How Database, Sync & Media Architecture Work
+
+Kollur Kart combines fast direct cloud reads and CDN-hosted product photography with a hardened transactional backend:
+
+```mermaid
+flowchart LR
+    UI["Web / Android App"] -->|"Compressed Photo Upload"| CDN["Cloud Media Storage<br/>Cloudinary / Storage CDN"]
+    UI -->|"Fast Public Catalog Read"| MIRROR["Cloud Read Mirror<br/>Catalog, Categories &amp; Status"]
+    UI -->|"Authenticated Orders &amp; Mutations"| SRV["Node / Express API<br/>Rate Limits · Signed Tokens · Atomic Checks"]
+    SRV -->|"Supavisor Transaction Pool (:6543)"| PG[("Managed PostgreSQL<br/>Orders, Shops, Catalog &amp; Ledgers")]
+    PG -.->|"Sync Updates"| MIRROR
+```
+
+- **PostgreSQL + Transaction Pooling**: Primary state (orders, complex inventory, rider assignments, milk plans, and cash ledgers) lives in **PostgreSQL** accessed through **Supavisor transaction pooling**, allowing short-lived concurrent bursts during morning and evening rush hours without exhausting database connections.
+- **Hybrid Fast Reads & Resilient Sync**: Public storefront catalogs and category configurations sync via lightweight read mirrors and client-side caching so scrolling stays snappy even on weak lobby Wi-Fi, while sensitive actions (placing orders, deducting stock, checking coupons, verifying handover PINs) always execute atomically on the server.
+- **Server-Side Validation & Financial Integrity**: Item prices, delivery fees, free-delivery thresholds, and payment state transitions are always recalculated server-side with idempotency keys—preventing duplicate orders on flaky mobile networks.
+- **Direct Cloud Media Delivery**: Uploaded product photos and payment screenshots are resized, sharpened, and compressed on-device before uploading straight to **Cloudinary / cloud object storage**, keeping server load minimal and product grids fast.
+
+---
+
 ## Install on Your Phone
 
 ### Option 1: Install Android App (APK)

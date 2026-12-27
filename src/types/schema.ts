@@ -171,10 +171,12 @@ export interface ShopProduct {
   unit_label: string;
   price_inr: number;
   mrp_inr: number;
+  discount_active?: boolean;
   is_combo: boolean;
   combo_items: ComboItemRef[];
   in_stock: boolean;
   low_stock?: boolean;
+  stock_qty?: number;
   is_milk?: boolean;
   monthly_sub_price_inr?: number;
   is_restricted_blocked: boolean;
@@ -294,10 +296,27 @@ export interface HomeSectionRule {
   visible: boolean;
 }
 
-export type MobileProductGridMode = 'two_col' | 'one_col' | 'list';
+export type MobileProductGridMode = 'three_col' | 'four_col' | 'two_col' | 'one_col' | 'list';
 export type CardDensityMode = 'comfortable' | 'compact';
 export type SearchPageLayoutMode = 'bento' | 'grid' | 'list';
 export type MapPageLayoutMode = 'zones' | 'list';
+export type HeroStyleMode = 'classic' | 'minimal' | 'spotlight';
+export type OfferStyleMode = 'poster_dock' | 'editorial_cards';
+
+export interface HomeOfferProductLink {
+  product_id: string;
+  side: 'left' | 'right';
+}
+
+export interface HomeOfferPoster {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  poster_image_url: string;
+  is_active: boolean;
+  links: HomeOfferProductLink[];
+}
 
 export interface LayoutConfig {
   home_mode: HomeLayoutMode;
@@ -309,6 +328,13 @@ export interface LayoutConfig {
   show_search_recommendations: boolean;
   map_layout: MapPageLayoutMode;
   home_banner_note: string;
+  hero_style?: HeroStyleMode;
+  hero_title?: string;
+  hero_subtitle?: string;
+  hero_image_url?: string;
+  hero_product_id?: string;
+  offer_style?: OfferStyleMode;
+  home_offers?: HomeOfferPoster[];
 }
 
 export interface PlatformConfig {

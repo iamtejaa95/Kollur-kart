@@ -1,5 +1,6 @@
 import { Download, X } from 'lucide-react';
 import { playClickTick } from '../lib/audio';
+import { isAndroidWebViewRuntime } from '../lib/upi';
 
 interface UpdateBannerProps {
   latestVersion: string;
@@ -9,9 +10,18 @@ interface UpdateBannerProps {
 }
 
 /**
- * Dismissible in-app update banner shown ONLY when Admin sets a newer release version.
+ * Dismissible in-app update banner shown automatically when a newer GitHub release version is detected.
  */
 export function UpdateBanner({ latestVersion, updateUrl, notes, onDismiss }: UpdateBannerProps) {
+  const handleDownloadClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    playClickTick();
+    if (!updateUrl) return;
+    if (isAndroidWebViewRuntime()) {
+      e.preventDefault();
+      window.location.href = updateUrl;
+    }
+  };
+
   return (
     <div
       role="status"
@@ -44,7 +54,8 @@ export function UpdateBanner({ latestVersion, updateUrl, notes, onDismiss }: Upd
               href={updateUrl}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => playClickTick()}
+              download="kollur-kart.apk"
+              onClick={handleDownloadClick}
               className="inline-flex items-center gap-1.5 mt-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold kk-morph-btn"
               style={{
                 backgroundColor: 'var(--kk-primary)',
@@ -52,7 +63,7 @@ export function UpdateBanner({ latestVersion, updateUrl, notes, onDismiss }: Upd
               }}
             >
               <Download size={12} aria-hidden="true" />
-              <span>Download APK</span>
+              <span>Download &amp; Install APK</span>
             </a>
           )}
         </div>

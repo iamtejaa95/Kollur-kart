@@ -15,6 +15,8 @@ interface OrderProgressBarProps {
   lang: Language;
   /** Shifts upward cleanly when the floating Cart bar is also visible. */
   hasCartBar: boolean;
+  /** True when the Home mobile bottom nav & cart bar are in compact split circle mode. */
+  isNavSplit?: boolean;
   onOpenTracker: () => void;
   onOpenMap?: () => void;
   onDismiss: () => void;
@@ -31,6 +33,7 @@ export function OrderProgressBar({
   riderLocation,
   lang,
   hasCartBar,
+  isNavSplit = false,
   onOpenTracker,
   onDismiss,
 }: OrderProgressBarProps) {
@@ -49,7 +52,11 @@ export function OrderProgressBar({
       data-testid="confirmed-order-progress-bar"
       aria-label={`Order progress: ${meta.label}, ${progress.arrivalTimeLabel}`}
       className={`fixed inset-x-3 md:inset-x-auto md:end-5 md:w-[372px] z-40 kk-card-morph-in ${
-        hasCartBar ? 'bottom-[198px] md:bottom-[204px]' : 'bottom-[78px] md:bottom-6'
+        hasCartBar
+          ? isNavSplit
+            ? 'bottom-[144px] md:bottom-[204px]'
+            : 'bottom-[198px] md:bottom-[204px]'
+          : 'bottom-[78px] md:bottom-6'
       }`}
     >
       <div

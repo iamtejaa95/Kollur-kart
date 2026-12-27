@@ -46,4 +46,7 @@ test('Dirty Dozen & Eight Pillars structural audit on Firestore rules', () => {
   assert.ok(rulesText.includes('data.thumb_url.size() <= 512'));
   assert.ok(rulesText.includes("incoming().role == 'customer' || isAdmin()"));
   assert.ok(rulesText.includes("!(existing().status in ['delivered', 'cancelled', 'rejected', 'auto_rejected']) || isAdmin()"));
+  assert.ok(Boolean(blueprint.entities.ProductRecord.properties.discount_active));
+  assert.ok(rulesText.includes('discount_active'));
+  assert.ok(rulesText.includes('(data.mrp_inr - data.price_inr) * 100 <= data.mrp_inr * 60'));
 });

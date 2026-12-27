@@ -391,6 +391,24 @@ export function OrderTracker({
                         )}
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playClickTick();
+                        onOpenReceipt(order);
+                      }}
+                      aria-label="View receipt"
+                      title="View receipt"
+                      data-testid="order-receipt-icon-btn"
+                      className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer transition-transform active:scale-90"
+                      style={{
+                        backgroundColor: 'var(--kk-surface-muted)',
+                        color: 'var(--kk-ink-muted)',
+                        border: '1px solid var(--kk-border)',
+                      }}
+                    >
+                      <Receipt size={15} aria-hidden="true" />
+                    </button>
                     {isDelivered && (
                       <button
                         type="button"
@@ -726,20 +744,59 @@ export function OrderTracker({
                   ))}
                 </div>
 
-                <div className="pt-2 flex flex-wrap items-center justify-between gap-2" style={{ borderTop: '1px solid var(--kk-border)' }}>
+                <div className="pt-2.5 flex flex-wrap items-center justify-between gap-2" style={{ borderTop: '1px solid var(--kk-border)' }}>
+                  {/* Left side: Cancel Order (separated far from top-right Receipt icon) + View Map / Rate */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenReceipt(order)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--kk-surface-muted)',
-                        color: 'var(--kk-ink)',
-                      }}
-                    >
-                      <Receipt size={13} />
-                      <span>View Receipt</span>
-                    </button>
+                    {canCancel && onCancelOrder && (
+                      confirmCancelId === order.id ? (
+                        <div className="flex items-center gap-1.5 kk-error-shake">
+                          <button
+                            type="button"
+                            disabled={cancellingId === order.id}
+                            onClick={async () => {
+                              playClickTick();
+                              setCancellingId(order.id);
+                              try {
+                                await onCancelOrder(order.id);
+                                setConfirmCancelId(null);
+                              } finally {
+                                setCancellingId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50 transition-transform active:scale-95"
+                            style={{
+                              backgroundColor: 'var(--kk-status-red)',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            {cancellingId === order.id ? 'Cancelling...' : 'Yes, Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancelId(null)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--kk-surface-muted)',
+                              color: 'var(--kk-ink)',
+                            }}
+                          >
+                            Keep
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            setConfirmCancelId(order.id);
+                          }}
+                          className="kk-cancel-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          <X size={13} aria-hidden="true" />
+                          <span>Cancel Order</span>
+                        </button>
+                      )
+                    )}
                     {['accepted', 'packing', 'ready_for_pickup', 'out_for_delivery'].includes(order.status) && (
                       <button
                         type="button"
@@ -763,86 +820,34 @@ export function OrderTracker({
                         <span>{expandedMapOrderId === order.id ? 'Hide Map' : 'View Map'}</span>
                       </button>
                     )}
-                    {shopDialHref && !isAutoRejected && (
-                      <a
-                        href={shopDialHref}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold"
-                        style={{
-                          backgroundColor: 'var(--kk-primary-soft)',
-                          color: 'var(--kk-primary)',
-                        }}
+                    {isDelivered && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenReceipt(order)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                        style={{ color: order.rating ? '#D97706' : 'var(--kk-primary)' }}
                       >
-                        <Phone size={13} aria-hidden="true" />
-                        <span>Call Shop</span>
-                      </a>
+                        <Star size={13} fill={order.rating ? '#D97706' : 'none'} />
+                        <span>{order.rating ? `${order.rating.stars}/5 rated` : 'Rate delivery'}</span>
+                      </button>
                     )}
                   </div>
 
-                  {canCancel && onCancelOrder && (
-                    confirmCancelId === order.id ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={cancellingId === order.id}
-                          onClick={async () => {
-                            playClickTick();
-                            setCancellingId(order.id);
-                            try {
-                              await onCancelOrder(order.id);
-                              setConfirmCancelId(null);
-                            } finally {
-                              setCancellingId(null);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
-                          style={{
-                            backgroundColor: 'var(--kk-status-red)',
-                            color: '#FFFFFF',
-                          }}
-                        >
-                          {cancellingId === order.id ? 'Cancelling...' : 'Yes, Cancel'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmCancelId(null)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--kk-surface-muted)',
-                            color: 'var(--kk-ink)',
-                          }}
-                        >
-                          Keep
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playClickTick();
-                          setConfirmCancelId(order.id);
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--kk-status-red-soft)',
-                          color: 'var(--kk-status-red)',
-                        }}
-                      >
-                        <X size={13} aria-hidden="true" />
-                        <span>Cancel Order</span>
-                      </button>
-                    )
-                  )}
-
-                  {isDelivered && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenReceipt(order)}
-                      className="inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                      style={{ color: order.rating ? '#D97706' : 'var(--kk-primary)' }}
+                  {/* Right side: Muted color Call Shop button */}
+                  {shopDialHref && !isAutoRejected && (
+                    <a
+                      href={shopDialHref}
+                      data-testid="order-call-shop-btn"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-transform active:scale-95 ms-auto"
+                      style={{
+                        backgroundColor: 'var(--kk-surface-muted)',
+                        color: 'var(--kk-ink-muted)',
+                        border: '1px solid var(--kk-border-strong)',
+                      }}
                     >
-                      <Star size={13} fill={order.rating ? '#D97706' : 'none'} />
-                      <span>{order.rating ? `${order.rating.stars}/5 rated` : 'Rate delivery'}</span>
-                    </button>
+                      <Phone size={13} aria-hidden="true" />
+                      <span>Call Shop</span>
+                    </a>
                   )}
                 </div>
 

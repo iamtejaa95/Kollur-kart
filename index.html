@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#F5F6EC" />
+    <meta name="theme-color" content="#222F16" />
     <script>
       (function () {
         try {
@@ -21,7 +21,7 @@
           }
           document.documentElement.dataset.theme = mode;
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', mode === 'dark' ? '#12170D' : '#F5F6EC');
+          if (meta) meta.setAttribute('content', mode === 'dark' ? '#1C2711' : '#222F16');
         } catch (e) {
           document.documentElement.dataset.theme = 'light';
         }
@@ -55,7 +55,7 @@
       rel="stylesheet"
     />
   </head>
-  <body style="margin:0;background-color:#F5F7EA;color:#1A2013;">
+  <body style="margin:0;">
     <div id="root">
       <div
         id="kk-boot-splash"

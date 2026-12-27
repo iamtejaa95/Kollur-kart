@@ -45,6 +45,8 @@ async function upsertRows(
   }
 }
 
+let kkProductsSupportsDiscountColumn: boolean | null = null;
+
 export const supabaseMirror = {
   isConfigured(): boolean {
     return Boolean(getSupabaseUrl() && getSupabaseApiKey());
@@ -99,23 +101,33 @@ export const supabaseMirror = {
     ]);
   },
 
-  syncProduct(product: ShopProduct): Promise<boolean> {
-    return upsertRows('kk_products', [
-      {
-        id: product.id,
-        shop_id: product.shop_id,
-        name_en: product.name_i18n?.en || 'Item',
-        name_i18n: product.name_i18n,
-        category: product.category,
-        unit_label: product.unit_label,
-        price_inr: product.price_inr,
-        mrp_inr: product.mrp_inr,
-        in_stock: product.in_stock,
-        thumb_url: product.thumb_url,
-        description: product.description ?? null,
-        updated_at: new Date().toISOString(),
-      },
+  async syncProduct(product: ShopProduct): Promise<boolean> {
+    const baseRow = {
+      id: product.id,
+      shop_id: product.shop_id,
+      name_en: product.name_i18n?.en || 'Item',
+      name_i18n: product.name_i18n,
+      category: product.category,
+      unit_label: product.unit_label,
+      price_inr: product.price_inr,
+      mrp_inr: product.mrp_inr,
+      in_stock: product.in_stock,
+      thumb_url: product.thumb_url,
+      description: product.description ?? null,
+      updated_at: new Date().toISOString(),
+    };
+    if (kkProductsSupportsDiscountColumn === false) {
+      return upsertRows('kk_products', [baseRow]);
+    }
+    const okWithDiscount = await upsertRows('kk_products', [
+      { ...baseRow, discount_active: Boolean(product.discount_active) },
     ]);
+    if (okWithDiscount) {
+      kkProductsSupportsDiscountColumn = true;
+      return true;
+    }
+    kkProductsSupportsDiscountColumn = false;
+    return upsertRows('kk_products', [baseRow]);
   },
 
   syncCategories(categories: CategoryItem[]): Promise<boolean> {

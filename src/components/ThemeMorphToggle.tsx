@@ -1,8 +1,8 @@
-import { useId } from 'react';
+import { useId, type MouseEvent } from 'react';
 
 interface ThemeMorphToggleProps {
   mode: 'light' | 'dark';
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
   className?: string;
 }
 
@@ -17,7 +17,7 @@ export function ThemeMorphToggle({ mode, onToggle, className = '' }: ThemeMorphT
   return (
     <button
       type="button"
-      onClick={onToggle}
+      onClick={(e) => onToggle(e)}
       data-testid="theme-morph-toggle"
       aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       title={isDark ? 'Light mode' : 'Dark mode'}

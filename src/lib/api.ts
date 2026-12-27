@@ -20,6 +20,9 @@ import {
   clampSubscriptionMonths,
 } from './subscriptions';
 import { ensurePointInsideComplex } from './mapCoords';
+import { InFlightDeduper } from './securityGuards';
+import { applyOrderStockDeduction, resolveStockFromQty } from './stock';
+import { validateProductDiscount } from './discount';
 import {
   saveCategoriesToSupabase,
   saveOrderToSupabase,
@@ -62,11 +65,29 @@ export function sanitizeLiveApiBase(rawBase: string, isBrowserRuntime: boolean):
   return isBrowserRuntime ? DEFAULT_LIVE_API_BASE : '';
 }
 
+export function isLocalDevExpressOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+    KollurNative?: unknown;
+  };
+  if (win.KollurNative || win.Capacitor?.isNativePlatform?.()) return false;
+  const { protocol, hostname, port } = window.location;
+  return (
+    (protocol === 'http:' || protocol === 'https:') &&
+    (hostname === 'localhost' || hostname === '127.0.0.1') &&
+    port === '3000'
+  );
+}
+
 const rawEnvApiBase = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
 ).trim();
 
-const API_BASE = sanitizeLiveApiBase(rawEnvApiBase, typeof window !== 'undefined');
+const API_BASE =
+  !rawEnvApiBase && isLocalDevExpressOrigin()
+    ? ''
+    : sanitizeLiveApiBase(rawEnvApiBase, typeof window !== 'undefined');
 
 export function getApiBaseUrl(): string {
   return API_BASE;
@@ -344,27 +365,60 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
   return body as T;
 }
 
-export async function checkServerHealth(): Promise<boolean> {
-  if (isStrictBrowserOffline()) return false;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer =
-    controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 30000)
-      : null;
-  try {
-    const res = await fetch(resolveApiUrl('/api/health'), {
-      method: 'GET',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    if (timer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(timer);
+export interface PublicHealthInfo {
+  ok: boolean;
+  phone_email_client_id?: string;
+  github_release?: {
+    version: string;
+    tag: string;
+    apk_url: string;
+    notes?: string;
+    published_at?: string;
+  } | null;
+}
+
+const readDeduper = new InFlightDeduper();
+
+export async function fetchPublicHealth(): Promise<PublicHealthInfo> {
+  if (isStrictBrowserOffline()) return { ok: false };
+  return readDeduper.run('health', async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 20000)
+        : null;
+    try {
+      const res = await fetch(resolveApiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) return { ok: false };
+      const body = (await res.json()) as PublicHealthInfo;
+      return { ...body, ok: true };
+    } catch {
+      return { ok: false };
+    } finally {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
     }
-  }
+  });
+}
+
+export async function checkServerHealth(): Promise<boolean> {
+  const health = await fetchPublicHealth();
+  return Boolean(health.ok);
+}
+
+export function refreshLatestGithubRelease(force = true): Promise<{
+  repo: string;
+  release: { version: string; tag: string; apk_url: string; notes: string; published_at: string } | null;
+}> {
+  return requestJson(`/api/app-update/latest${force ? '?refresh=1' : ''}`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
 }
 
 /**
@@ -399,28 +453,30 @@ export async function probeRealInternet(): Promise<boolean> {
 }
 
 export async function fetchAppState(): Promise<AppStatePayload> {
-  try {
-    const data = await requestJson<AppStatePayload>('/api/state');
-    if (
-      !data ||
-      !Array.isArray(data.shops) ||
-      !Array.isArray(data.products) ||
-      !Array.isArray(data.orders) ||
-      !Array.isArray(data.riders) ||
-      !Array.isArray(data.ledger) ||
-      !data.config
-    ) {
-      throw new Error('Invalid state payload received');
+  return readDeduper.run('app_state', async () => {
+    try {
+      const data = await requestJson<AppStatePayload>('/api/state');
+      if (
+        !data ||
+        !Array.isArray(data.shops) ||
+        !Array.isArray(data.products) ||
+        !Array.isArray(data.orders) ||
+        !Array.isArray(data.riders) ||
+        !Array.isArray(data.ledger) ||
+        !data.config
+      ) {
+        throw new Error('Invalid state payload received');
+      }
+      data.milk_subscriptions = Array.isArray(data.milk_subscriptions) ? data.milk_subscriptions : [];
+      saveOfflineState(data);
+      return data;
+    } catch (err) {
+      if (typeof window !== 'undefined') {
+        throw err instanceof Error ? err : new OfflineError();
+      }
+      return loadOfflineState();
     }
-    data.milk_subscriptions = Array.isArray(data.milk_subscriptions) ? data.milk_subscriptions : [];
-    saveOfflineState(data);
-    return data;
-  } catch (err) {
-    if (typeof window !== 'undefined') {
-      throw err instanceof Error ? err : new OfflineError();
-    }
-    return loadOfflineState();
-  }
+  });
 }
 
 export type OtpLoginResponse =
@@ -686,6 +742,23 @@ export function verifyOtpLogin(
   });
 }
 
+export function verifyPhoneEmailLogin(
+  userJsonUrl: string,
+  adminCode?: string
+): Promise<OtpLoginResponse> {
+  const trimmedUrl = userJsonUrl.trim();
+  if (!trimmedUrl) {
+    return Promise.reject(new Error('Missing Phone.Email verification URL.'));
+  }
+  return requestJson<OtpLoginResponse>('/api/auth/phone-email', {
+    method: 'POST',
+    body: JSON.stringify({
+      user_json_url: trimmedUrl,
+      ...(adminCode?.trim() ? { admin_code: adminCode.trim() } : {}),
+    }),
+  });
+}
+
 export function claimInitialAdminCode(
   phoneOrCode: string,
   otp: string,
@@ -871,10 +944,14 @@ export function placeOrderAtomic(payload: {
     let subtotal = 0;
     let totalQty = 0;
     const snapshots: Order['items'] = [];
+    const deductedProducts: ShopProduct[] = [];
     for (const line of payload.items) {
       const prod = state.products.find((p) => p.id === line.product_id && p.shop_id === shop.id);
       if (!prod || !prod.in_stock) throw new Error('One or more items are out of stock.');
       const qty = Math.max(1, Math.min(50, Math.floor(line.qty)));
+      const stockCheck = applyOrderStockDeduction(prod, qty);
+      if (!stockCheck.ok) throw new Error(stockCheck.error);
+      deductedProducts.push(stockCheck.updated);
       subtotal += prod.price_inr * qty;
       totalQty += qty;
       snapshots.push({
@@ -958,6 +1035,10 @@ export function placeOrderAtomic(payload: {
         },
       ],
     };
+    for (const updatedProd of deductedProducts) {
+      const idx = state.products.findIndex((p) => p.id === updatedProd.id);
+      if (idx >= 0) state.products[idx] = updatedProd;
+    }
     state.orders.unshift(order);
     saveOfflineState(state);
     void saveOrderToSupabase(order);
@@ -1412,24 +1493,42 @@ export function createShopProduct(product: Partial<ShopProduct>) {
       if (isHttpBusinessError(err)) throw err;
       const state = loadOfflineState();
       const en = product.name_i18n?.en?.trim() || 'Item';
-      const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
-      const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
+      const requestedDiscountActive = Boolean(product.discount_active);
+      const rawPriceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
+      const rawMrpInr = requestedDiscountActive
+        ? Math.round(Number(product.mrp_inr ?? rawPriceInr))
+        : Math.max(rawPriceInr, Math.round(Number(product.mrp_inr ?? rawPriceInr)));
+      const discountCheck = validateProductDiscount({
+        priceInr: rawPriceInr,
+        mrpInr: rawMrpInr,
+        discountActive: requestedDiscountActive,
+      });
+      if (!discountCheck.valid) {
+        throw new Error(discountCheck.error || 'Invalid product discount.');
+      }
+      const stockMeta = resolveStockFromQty(
+        product.stock_qty,
+        product.in_stock !== false,
+        Boolean(product.low_stock)
+      );
       const newProduct: ShopProduct = {
         id: `p-${Date.now()}`,
         shop_id: product.shop_id || state.shops[0]?.id || 'shop-c1-fresh',
         name_i18n: { en, te: en, hi: en, ur: en },
         category: product.category || 'staples',
         unit_label: product.unit_label || '1 unit',
-        price_inr: priceInr,
-        mrp_inr: mrpInr,
+        price_inr: discountCheck.priceInr,
+        mrp_inr: discountCheck.mrpInr,
+        discount_active: discountCheck.discountActive,
         monthly_sub_price_inr:
           typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
             ? Math.round(product.monthly_sub_price_inr)
             : undefined,
         is_combo: Boolean(product.is_combo),
         combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
-        in_stock: product.in_stock !== false,
-        low_stock: Boolean(product.low_stock),
+        in_stock: stockMeta.in_stock,
+        low_stock: stockMeta.low_stock,
+        ...(typeof stockMeta.stock_qty === 'number' ? { stock_qty: stockMeta.stock_qty } : {}),
         is_milk: Boolean(product.is_milk),
         is_restricted_blocked: false,
         thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
@@ -1462,8 +1561,25 @@ export function bulkCreateShopProducts(
         skipped.push(`Row ${idx + 1}: Missing item name.`);
         return;
       }
-      const priceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
-      const mrpInr = Math.max(priceInr, Math.round(Number(product.mrp_inr || priceInr)));
+      const requestedDiscountActive = Boolean(product.discount_active);
+      const rawPriceInr = Math.max(1, Math.round(Number(product.price_inr || 50)));
+      const rawMrpInr = requestedDiscountActive
+        ? Math.round(Number(product.mrp_inr ?? rawPriceInr))
+        : Math.max(rawPriceInr, Math.round(Number(product.mrp_inr ?? rawPriceInr)));
+      const discountCheck = validateProductDiscount({
+        priceInr: rawPriceInr,
+        mrpInr: rawMrpInr,
+        discountActive: requestedDiscountActive,
+      });
+      if (!discountCheck.valid) {
+        skipped.push(`${en}: ${discountCheck.error || 'Invalid product discount.'}`);
+        return;
+      }
+      const stockMeta = resolveStockFromQty(
+        product.stock_qty,
+        product.in_stock !== false,
+        Boolean(product.low_stock)
+      );
       const newProduct: ShopProduct = {
         id: `p-${baseTs}-${idx}`,
         shop_id: shopId || state.shops[0]?.id || 'shop-c1-fresh',
@@ -1475,16 +1591,18 @@ export function bulkCreateShopProducts(
         },
         category: product.category || 'staples',
         unit_label: product.unit_label || '1 unit',
-        price_inr: priceInr,
-        mrp_inr: mrpInr,
+        price_inr: discountCheck.priceInr,
+        mrp_inr: discountCheck.mrpInr,
+        discount_active: discountCheck.discountActive,
         monthly_sub_price_inr:
           typeof product.monthly_sub_price_inr === 'number' && product.monthly_sub_price_inr > 0
             ? Math.round(product.monthly_sub_price_inr)
             : undefined,
         is_combo: Boolean(product.is_combo),
         combo_items: Array.isArray(product.combo_items) ? product.combo_items : [],
-        in_stock: product.in_stock !== false,
-        low_stock: Boolean(product.low_stock),
+        in_stock: stockMeta.in_stock,
+        low_stock: stockMeta.low_stock,
+        ...(typeof stockMeta.stock_qty === 'number' ? { stock_qty: stockMeta.stock_qty } : {}),
         is_milk: Boolean(product.is_milk),
         is_restricted_blocked: false,
         thumb_url: product.thumb_url || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
@@ -1509,9 +1627,11 @@ export function patchShopProduct(
       ShopProduct,
       | 'price_inr'
       | 'mrp_inr'
+      | 'discount_active'
       | 'monthly_sub_price_inr'
       | 'in_stock'
       | 'low_stock'
+      | 'stock_qty'
       | 'is_milk'
       | 'unit_label'
       | 'thumb_url'
@@ -1533,7 +1653,41 @@ export function patchShopProduct(
       const state = loadOfflineState();
       const prod = state.products.find((p) => p.id === id);
       if (!prod) throw new Error('Product not found.');
-      Object.assign(prod, updates);
+      const nextUpdates = { ...updates };
+      const nextPrice =
+        typeof updates.price_inr === 'number' && Number.isFinite(updates.price_inr)
+          ? Math.max(1, Math.round(updates.price_inr))
+          : prod.price_inr;
+      const nextDiscountActive =
+        typeof updates.discount_active === 'boolean'
+          ? updates.discount_active
+          : Boolean(prod.discount_active);
+      const rawNextMrp =
+        typeof updates.mrp_inr === 'number' && Number.isFinite(updates.mrp_inr)
+          ? Math.max(1, Math.round(updates.mrp_inr))
+          : prod.mrp_inr;
+      const discountCheck = validateProductDiscount({
+        priceInr: nextPrice,
+        mrpInr: nextDiscountActive ? rawNextMrp : Math.max(nextPrice, rawNextMrp),
+        discountActive: nextDiscountActive,
+      });
+      if (!discountCheck.valid) {
+        throw new Error(discountCheck.error || 'Invalid product discount.');
+      }
+      nextUpdates.price_inr = discountCheck.priceInr;
+      nextUpdates.mrp_inr = discountCheck.mrpInr;
+      nextUpdates.discount_active = discountCheck.discountActive;
+      if ('stock_qty' in updates) {
+        if (updates.stock_qty === undefined || updates.stock_qty === null) {
+          delete prod.stock_qty;
+        } else {
+          const stockMeta = resolveStockFromQty(updates.stock_qty, prod.in_stock, Boolean(prod.low_stock));
+          nextUpdates.stock_qty = stockMeta.stock_qty;
+          nextUpdates.in_stock = stockMeta.in_stock;
+          nextUpdates.low_stock = stockMeta.low_stock;
+        }
+      }
+      Object.assign(prod, nextUpdates);
       saveOfflineState(state);
       void saveProductToSupabase(prod);
       return { product: prod };
@@ -1936,3 +2090,64 @@ export async function adminDownloadExport(format: ExportFormat, fallbackState: A
     return meta.filename;
   }
 }
+
+export interface WeeklyExportArchiveMeta {
+  filename: string;
+  format: 'json' | 'csv';
+  size_bytes: number;
+  created_at: string;
+  summary?: {
+    total_orders: number;
+    delivered_orders: number;
+    gross_revenue_inr: number;
+    delivery_fees_inr: number;
+    shop_payout_inr: number;
+    low_stock_products: number;
+    out_of_stock_products: number;
+  };
+}
+
+export interface WeeklyExportStatusResponse {
+  schedule: {
+    next_run_iso: string;
+    next_run_label: string;
+    schedule_desc: string;
+    webhook_configured: boolean;
+    email_configured: boolean;
+  };
+  archives: WeeklyExportArchiveMeta[];
+}
+
+export function adminListWeeklyExports(): Promise<WeeklyExportStatusResponse> {
+  return requestJson('/api/admin/weekly-exports', { method: 'GET' });
+}
+
+export function adminRunWeeklyExport(): Promise<
+  WeeklyExportStatusResponse & {
+    ok: boolean;
+    json_file: string;
+    csv_file: string;
+    delivered_webhook: boolean;
+    delivered_email: boolean;
+  }
+> {
+  return requestJson('/api/admin/weekly-exports/run', { method: 'POST' });
+}
+
+export async function adminDownloadWeeklyExportFile(filename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+  const res = await fetch(
+    resolveApiUrl(`/api/admin/weekly-exports/${encodeURIComponent(filename)}`),
+    { method: 'GET', headers }
+  );
+  if (!res.ok) {
+    throw new Error(`Unable to download ${filename} (${res.status}).`);
+  }
+  const text = await res.text();
+  const mime = filename.endsWith('.csv') ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
+  triggerFileDownload(filename, text, mime);
+}
+

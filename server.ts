@@ -13,6 +13,7 @@ import {
   DEFAULT_COUPONS,
   calculateBill,
   calculateEnhancedBill,
+  compareSemver,
   formatShopHours,
   generateDeliveryPin,
   isRestrictedItemQuery,
@@ -25,10 +26,24 @@ import {
   validateKolluruAddress,
 } from './src/lib/economics.ts';
 import {
+  applyOrderStockDeduction,
+  normalizeStockQty,
+  resolveStockFromQty,
+} from './src/lib/stock.ts';
+import { validateProductDiscount } from './src/lib/discount.ts';
+import { normalizePhoneEmailUser, validatePhoneEmailJsonUrl } from './src/lib/phoneEmail.ts';
+import {
   type ExportFormat,
   generateExportContent,
   getExportMeta,
 } from './src/lib/export.ts';
+import {
+  getWeeklyScheduleInfo,
+  listStoredWeeklyExports,
+  readStoredWeeklyExport,
+  runWeeklyAdminExport,
+  startWeeklyMonday3AMScheduler,
+} from './server/weeklyExport.ts';
 import {
   calculateMilkSubscriptionQuote,
   clampAdvancePct,
@@ -53,6 +68,13 @@ import {
 } from './server/sms.ts';
 import { supabaseMirror } from './server/supabase.ts';
 import {
+  buildSecurityHeaders,
+  hasSuspiciousPathOrQuery,
+  isBlockedProbePath,
+  verifyImageMagicBytes,
+} from './src/lib/securityGuards.ts';
+import {
+  AuditTrail,
   LatencyTracker,
   RateLimiter,
   TtlCache,
@@ -123,11 +145,16 @@ function loadOrCreateSessionSecret(): string {
 }
 
 const SESSION_SECRET = loadOrCreateSessionSecret();
-const neonDb = new NeonDatabase(process.env.DATABASE_URL, SESSION_SECRET);
+const neonDb = new NeonDatabase(
+  process.env.SUPABASE_POOLER_URL || process.env.DATABASE_URL,
+  SESSION_SECRET
+);
 const stateCache = new TtlCache<{ publicState: AppStatePayload; adminState: AppStatePayload }>(2000);
 const latencyTracker = new LatencyTracker(250);
 const authLimiter = new RateLimiter(30, 10 * 60 * 1000);
 const mutationLimiter = new RateLimiter(180, 60 * 1000);
+const uploadLimiter = new RateLimiter(20, 60 * 1000);
+const auditTrail = new AuditTrail(500);
 
 function invalidateStateCache(): void {
   stateCache.invalidate();
@@ -642,6 +669,110 @@ function sanitizeProductThumbUrl(raw?: string): string | null {
   return null;
 }
 
+const GITHUB_RELEASE_REPO = (process.env.APP_GITHUB_REPO || 'iamtejaa95/Kollur-kart').trim();
+const GITHUB_RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
+const GITHUB_RELEASE_ERR_TTL_MS = 2 * 60 * 1000;
+
+interface GithubReleaseInfo {
+  version: string;
+  tag: string;
+  apk_url: string;
+  notes: string;
+  published_at: string;
+  checked_at: number;
+}
+
+let cachedGithubRelease: GithubReleaseInfo | null = null;
+let githubReleaseLastCheckedAt = 0;
+let githubReleaseFetchPromise: Promise<GithubReleaseInfo | null> | null = null;
+
+function parseSemverTag(rawTag: string): string {
+  const clean = String(rawTag || '').trim().replace(/^v/i, '');
+  const m = clean.match(/(\d+\.\d+\.\d+)/);
+  return m ? m[1] : clean.split('-')[0] || '1.0.0';
+}
+
+async function refreshGithubLatestRelease(force = false): Promise<GithubReleaseInfo | null> {
+  const now = Date.now();
+  const ttl = cachedGithubRelease ? GITHUB_RELEASE_CACHE_TTL_MS : GITHUB_RELEASE_ERR_TTL_MS;
+  if (!force && now - githubReleaseLastCheckedAt < ttl) {
+    return cachedGithubRelease;
+  }
+  if (githubReleaseFetchPromise) return githubReleaseFetchPromise;
+
+  githubReleaseFetchPromise = (async () => {
+    try {
+      const ghHeaders: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'kollur-kart-auto-updater',
+      };
+      const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+      if (token) ghHeaders.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(
+        `https://api.github.com/repos/${GITHUB_RELEASE_REPO}/releases/latest`,
+        { headers: ghHeaders, signal: AbortSignal.timeout(4500) }
+      );
+      githubReleaseLastCheckedAt = Date.now();
+      if (!res.ok) return cachedGithubRelease;
+
+      const data = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const tag = String(data.tag_name || '').trim();
+      const version = parseSemverTag(tag);
+      const apkAsset = Array.isArray(data.assets)
+        ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'))
+        : undefined;
+      const apkUrl =
+        apkAsset?.browser_download_url ||
+        data.html_url ||
+        `https://github.com/${GITHUB_RELEASE_REPO}/releases/latest`;
+      const rawBody = String(data.body || data.name || '').replace(/[#*_`>]/g, ' ').replace(/\s+/g, ' ').trim();
+      const notes =
+        rawBody.slice(0, 180) ||
+        'Fresh build pushed to GitHub. Tap Download APK to install the latest Kollur Kart update.';
+
+      cachedGithubRelease = {
+        version,
+        tag,
+        apk_url: apkUrl,
+        notes,
+        published_at: data.published_at || new Date().toISOString(),
+        checked_at: githubReleaseLastCheckedAt,
+      };
+      invalidateStateCache();
+      return cachedGithubRelease;
+    } catch {
+      githubReleaseLastCheckedAt = Date.now();
+      return cachedGithubRelease;
+    } finally {
+      githubReleaseFetchPromise = null;
+    }
+  })();
+
+  return githubReleaseFetchPromise;
+}
+
+function getEffectiveConfigWithRelease(base: PlatformConfig): PlatformConfig {
+  if (!cachedGithubRelease || !cachedGithubRelease.version) return base;
+  const baseVer = base.latest_app_version || '1.0.0';
+  if (compareSemver(cachedGithubRelease.version, baseVer) >= 0) {
+    return {
+      ...base,
+      latest_app_version: cachedGithubRelease.version,
+      app_update_url: cachedGithubRelease.apk_url,
+      app_update_notes: cachedGithubRelease.notes,
+    };
+  }
+  return base;
+}
+
 function normalizeAdminAllowlistMirror(): void {
   const allowlist = Array.isArray(db.staff_allowlist) ? db.staff_allowlist : [];
   db.staff_allowlist = allowlist.filter((e) => normalizePhone(e.phone_e164) !== '+919848099999');
@@ -884,6 +1015,7 @@ async function startServer() {
   setInterval(() => {
     authLimiter.prune();
     mutationLimiter.prune();
+    uploadLimiter.prune();
     if (neonDb.isConnected()) {
       void neonDb.cleanupExpiredArtifacts().catch(() => {});
     }
@@ -950,14 +1082,43 @@ async function startServer() {
     next();
   });
 
-  // Request ID tracing, structured JSON logs, latency tracking & security headers
+  // Bot/scanner WAF probe blocker + URL traversal guard + hardened security headers
   app.use((req, res, next) => {
     const reqId = String(req.headers['x-request-id'] || crypto.randomUUID().slice(0, 12));
     res.setHeader('X-Request-Id', reqId);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-DNS-Prefetch-Control', 'off');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
+    const isHttps =
+      req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+    const headers = buildSecurityHeaders({
+      isProd: process.env.NODE_ENV === 'production',
+      isHttps,
+    });
+    for (const [key, val] of Object.entries(headers)) {
+      res.setHeader(key, val);
+    }
+
+    if (hasSuspiciousPathOrQuery(req.originalUrl || req.url)) {
+      auditTrail.record({
+        actor: getClientKey(req),
+        role: 'anonymous',
+        action: 'waf_block_suspicious_url',
+        target: req.path,
+        outcome: 'denied',
+      });
+      res.status(400).json({ error: 'Blocked suspicious request.' });
+      return;
+    }
+    if (isBlockedProbePath(req.path)) {
+      auditTrail.record({
+        actor: getClientKey(req),
+        role: 'anonymous',
+        action: 'waf_block_probe',
+        target: req.path,
+        outcome: 'denied',
+      });
+      res.status(404).end();
+      return;
+    }
+
     const started = Date.now();
     res.on('finish', () => {
       const durationMs = Date.now() - started;
@@ -1045,12 +1206,36 @@ async function startServer() {
       supabase_configured: supabaseMirror.isConfigured(),
       better_auth_configured: Boolean(betterAuthSetup),
       better_auth_dash_configured: Boolean(betterAuthSetup?.dashConfigured),
+      phone_email_client_id: (
+        process.env.PHONE_EMAIL_CLIENT_ID ||
+        process.env.VITE_PHONE_EMAIL_CLIENT_ID ||
+        ''
+      ).trim(),
+      github_release: cachedGithubRelease
+        ? {
+            version: cachedGithubRelease.version,
+            tag: cachedGithubRelease.tag,
+            apk_url: cachedGithubRelease.apk_url,
+            published_at: cachedGithubRelease.published_at,
+          }
+        : null,
+    });
+  });
+
+  app.get('/api/app-update/latest', async (req, res) => {
+    const force = req.query.refresh === '1';
+    const release = await refreshGithubLatestRelease(force);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      repo: GITHUB_RELEASE_REPO,
+      release,
     });
   });
 
   // Authoritative state endpoint with short TTL cache (always invalidated immediately on writes)
   app.get('/api/state', async (req, res) => {
     runAutoRejectSweep();
+    void refreshGithubLatestRelease(false);
     res.setHeader('Cache-Control', 'no-store');
     const isAdmin = extractVerifiedSession(req)?.role === 'admin';
     const limitParam = req.query.limit ? Math.max(1, Math.min(500, Number(req.query.limit))) : null;
@@ -1059,9 +1244,11 @@ async function startServer() {
     let cached = stateCache.get();
     if (!cached) {
       db.server_time = new Date().toISOString();
-      const adminState: AppStatePayload = { ...db, server_time: db.server_time };
+      const effectiveConfig = getEffectiveConfigWithRelease(db.config);
+      const adminState: AppStatePayload = { ...db, config: effectiveConfig, server_time: db.server_time };
       const publicState: AppStatePayload = {
         ...db,
+        config: effectiveConfig,
         server_time: db.server_time,
         staff_allowlist: db.staff_allowlist.map(({ login_code: _hidden, ...rest }) => rest),
       };
@@ -1387,6 +1574,82 @@ async function startServer() {
     });
   });
 
+  // Phone.Email backend verification: fetches user JSON from https://user.phone.email/... strictly server-side
+  app.post('/api/auth/phone-email', async (req, res) => {
+    if (!checkAuthRateLimit(req, res)) return;
+    const urlCheck = validatePhoneEmailJsonUrl(req.body?.user_json_url);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
+      return;
+    }
+
+    let rawJson: unknown;
+    try {
+      const upstream = await fetch(urlCheck.url.toString(), {
+        method: 'GET',
+        redirect: 'error',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!upstream.ok) {
+        res.status(401).json({ error: 'Phone.Email verification failed or expired. Please verify again.' });
+        return;
+      }
+      rawJson = await upstream.json();
+    } catch {
+      res.status(502).json({ error: 'Unable to reach Phone.Email verification service. Please retry.' });
+      return;
+    }
+
+    const normalized = normalizePhoneEmailUser(rawJson);
+    if (!normalized.ok) {
+      res.status(400).json({ error: normalized.error });
+      return;
+    }
+
+    const phone = normalizePhone(normalized.phone_e164);
+    const allow = db.staff_allowlist.find(
+      (entry) => entry.is_active && normalizePhone(entry.phone_e164) === phone
+    );
+
+    if (allow?.role === 'admin') {
+      const adminCode = typeof req.body?.admin_code === 'string' ? req.body.admin_code.trim() : '';
+      if (!isAdminCodeConfigured()) {
+        res.json({ status: 'admin_setup_required', phone_e164: phone });
+        return;
+      }
+      if (!adminCode) {
+        res.json({ status: 'admin_code_required', phone_e164: phone });
+        return;
+      }
+      if (!(await verifyAdminCode(adminCode))) {
+        res.status(401).json({ error: 'Incorrect admin security PIN. Please try again.' });
+        return;
+      }
+    }
+
+    const role: PortalRole = allow ? allow.role : 'customer';
+    const token = signSessionToken(phone, role);
+    const refresh = await issueRefreshToken(phone, role);
+    const savedProfile =
+      userProfiles[phone] ??
+      (await upsertUserProfile(phone, {
+        full_name: allow?.label || normalized.full_name,
+      }));
+    res.json({
+      status: 'authenticated',
+      phone_e164: phone,
+      role,
+      shop_id: allow?.shop_id ?? null,
+      rider_id: allow?.rider_id ?? null,
+      label: allow?.label ?? savedProfile?.full_name ?? normalized.full_name,
+      token,
+      refresh_token: refresh.refresh_token,
+      refresh_expires_at: refresh.refresh_expires_at,
+      profile: savedProfile,
+    });
+  });
+
   app.post('/api/auth/refresh', async (req, res) => {
     const rawRefresh = String(req.body?.refresh_token ?? '').trim();
     const rotated = await consumeAndRotateRefreshToken(rawRefresh);
@@ -1620,6 +1883,7 @@ async function startServer() {
     let totalQty = 0;
     const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+    const pendingStockUpdates: ShopProduct[] = [];
     for (const line of items) {
       const prod = db.products.find((p) => p.id === line.product_id && p.shop_id === shop.id);
       if (!prod) {
@@ -1635,6 +1899,14 @@ async function startServer() {
         return;
       }
       const qty = Math.max(1, Math.min(50, Math.floor(Number(line.qty || 1))));
+      const stockCheck = applyOrderStockDeduction(prod, qty);
+      if (!stockCheck.ok) {
+        res.status(409).json({ error: stockCheck.error });
+        return;
+      }
+      if (stockCheck.updated !== prod) {
+        pendingStockUpdates.push(stockCheck.updated);
+      }
       subtotal += prod.price_inr * qty;
       totalQty += qty;
       snapshots.push({
@@ -1744,6 +2016,18 @@ async function startServer() {
         });
         return;
       }
+    }
+
+    if (pendingStockUpdates.length > 0) {
+      for (const updatedProd of pendingStockUpdates) {
+        const idx = db.products.findIndex((p) => p.id === updatedProd.id);
+        if (idx >= 0) db.products[idx] = updatedProd;
+        if (neonDb.isConnected()) {
+          void neonDb.upsertProduct(updatedProd).catch(() => {});
+        }
+        void supabaseMirror.syncProduct(updatedProd);
+      }
+      invalidateStateCache();
     }
 
     db.orders.unshift(newOrder);
@@ -2181,9 +2465,27 @@ async function startServer() {
   });
 
   app.post('/api/orders/:id/rate', async (req, res) => {
+    const session = extractVerifiedSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Please sign in to rate your order.' });
+      return;
+    }
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const sessionLast10 = session.phone_e164.replace(/\D/g, '').slice(-10);
+    const orderLast10 = order.customer_phone.replace(/\D/g, '').slice(-10);
+    if (session.role !== 'admin' && (!sessionLast10 || sessionLast10 !== orderLast10)) {
+      auditTrail.record({
+        actor: session.phone_e164,
+        role: session.role,
+        action: 'order_rate_idor_denied',
+        target: order.id,
+        outcome: 'denied',
+      });
+      res.status(403).json({ error: 'You can only rate your own orders.' });
       return;
     }
     if (order.status !== 'delivered') {
@@ -2197,21 +2499,48 @@ async function startServer() {
     }
     const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
     order.rating = { stars: rawStars, note, created_at: new Date().toISOString() };
+    auditTrail.record({
+      actor: session.phone_e164,
+      role: session.role,
+      action: 'order_rated',
+      target: order.id,
+      outcome: 'ok',
+      meta: { stars: rawStars },
+    });
     if (neonDb.isConnected()) await neonDb.syncOrderSnapshot(order).catch(() => {});
     saveDatabaseLocal(db);
     res.json({ order });
   });
 
   app.post('/api/upload-image', async (req, res) => {
+    const uploadLimit = uploadLimiter.allow(getClientKey(req));
+    if (!uploadLimit.allowed) {
+      res.setHeader('Retry-After', String(uploadLimit.retryAfterSeconds));
+      res.status(429).json({ error: 'Too many image uploads. Please wait a moment and try again.' });
+      return;
+    }
     const rawDataUrl = String(req.body?.data_url ?? '').trim();
     const match = rawDataUrl.match(/^data:image\/(webp|jpeg|jpg|png);base64,([a-zA-Z0-9+/=]+)$/);
     if (!match || rawDataUrl.length > 3_000_000) {
       res.status(400).json({ error: 'Invalid image payload. Supported: compressed WebP, JPEG, or PNG.' });
       return;
     }
-    const mimeSubtype = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
+    const rawDeclared = match[1].toLowerCase() as 'webp' | 'jpeg' | 'jpg' | 'png';
+    const mimeSubtype = rawDeclared === 'jpg' ? 'jpeg' : rawDeclared;
     const ext = mimeSubtype === 'jpeg' ? 'jpg' : mimeSubtype;
     const base64Body = match[2];
+    if (!verifyImageMagicBytes(base64Body, rawDeclared)) {
+      auditTrail.record({
+        actor: getClientKey(req),
+        role: 'client',
+        action: 'upload_magic_byte_rejected',
+        target: '/api/upload-image',
+        outcome: 'denied',
+        meta: { declared: rawDeclared },
+      });
+      res.status(400).json({ error: 'Uploaded file does not match a valid image signature.' });
+      return;
+    }
     const folder =
       req.body?.folder === 'proofs'
         ? 'proofs'
@@ -2534,13 +2863,30 @@ async function startServer() {
       res.status(403).json({ error: 'Restricted non-grocery items cannot be added to catalog.' });
       return;
     }
-    const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
-    const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
+    const requestedDiscountActive = Boolean(payload.discount_active);
+    const rawPriceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
+    const rawMrpInr = requestedDiscountActive
+      ? Math.round(Number(payload.mrp_inr ?? rawPriceInr))
+      : Math.max(rawPriceInr, Math.round(Number(payload.mrp_inr ?? rawPriceInr)));
+    const discountCheck = validateProductDiscount({
+      priceInr: rawPriceInr,
+      mrpInr: rawMrpInr,
+      discountActive: requestedDiscountActive,
+    });
+    if (!discountCheck.valid) {
+      res.status(400).json({ error: discountCheck.error || 'Invalid product discount.' });
+      return;
+    }
     const monthlySubPrice =
       typeof payload.monthly_sub_price_inr === 'number' && payload.monthly_sub_price_inr > 0
         ? Math.round(payload.monthly_sub_price_inr)
         : undefined;
     const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
+    const resolvedStock = resolveStockFromQty(
+      normalizeStockQty(payload.stock_qty),
+      payload.in_stock !== false,
+      Boolean(payload.low_stock)
+    );
     const newProduct: ShopProduct = {
       id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       shop_id: payload.shop_id,
@@ -2552,12 +2898,15 @@ async function startServer() {
       },
       category: slugifyCategoryId(String(payload.category || 'staples')) || 'staples',
       unit_label: payload.unit_label || '1 unit',
-      price_inr: priceInr,
-      mrp_inr: mrpInr,
+      price_inr: discountCheck.priceInr,
+      mrp_inr: discountCheck.mrpInr,
+      discount_active: discountCheck.discountActive,
       monthly_sub_price_inr: monthlySubPrice,
       is_combo: Boolean(payload.is_combo),
       combo_items: Array.isArray(payload.combo_items) ? payload.combo_items : [],
-      in_stock: payload.in_stock !== false,
+      in_stock: resolvedStock.in_stock,
+      low_stock: resolvedStock.low_stock,
+      ...(resolvedStock.stock_qty !== undefined ? { stock_qty: resolvedStock.stock_qty } : {}),
       is_milk: Boolean(payload.is_milk),
       is_restricted_blocked: false,
       thumb_url: safeThumb || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
@@ -2606,13 +2955,30 @@ async function startServer() {
         skipped.push(`${englishName}: Restricted non-grocery item skipped.`);
         return;
       }
-      const priceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
-      const mrpInr = Math.max(priceInr, Math.round(Number(payload.mrp_inr || priceInr)));
+      const requestedDiscountActive = Boolean(payload.discount_active);
+      const rawPriceInr = Math.max(1, Math.round(Number(payload.price_inr || 50)));
+      const rawMrpInr = requestedDiscountActive
+        ? Math.round(Number(payload.mrp_inr ?? rawPriceInr))
+        : Math.max(rawPriceInr, Math.round(Number(payload.mrp_inr ?? rawPriceInr)));
+      const discountCheck = validateProductDiscount({
+        priceInr: rawPriceInr,
+        mrpInr: rawMrpInr,
+        discountActive: requestedDiscountActive,
+      });
+      if (!discountCheck.valid) {
+        skipped.push(`${englishName}: ${discountCheck.error || 'Invalid product discount.'}`);
+        return;
+      }
       const monthlySubPrice =
         typeof payload.monthly_sub_price_inr === 'number' && payload.monthly_sub_price_inr > 0
           ? Math.round(payload.monthly_sub_price_inr)
           : undefined;
       const safeThumb = sanitizeProductThumbUrl(payload.thumb_url);
+      const resolvedStock = resolveStockFromQty(
+        normalizeStockQty(payload.stock_qty),
+        payload.in_stock !== false,
+        Boolean(payload.low_stock)
+      );
       created.push({
         id: `p-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         shop_id: shopId,
@@ -2624,12 +2990,15 @@ async function startServer() {
         },
         category: slugifyCategoryId(String(payload.category || 'staples')) || 'staples',
         unit_label: (payload.unit_label || '1 unit').trim().slice(0, 40) || '1 unit',
-        price_inr: priceInr,
-        mrp_inr: mrpInr,
+        price_inr: discountCheck.priceInr,
+        mrp_inr: discountCheck.mrpInr,
+        discount_active: discountCheck.discountActive,
         monthly_sub_price_inr: monthlySubPrice,
         is_combo: Boolean(payload.is_combo),
         combo_items: Array.isArray(payload.combo_items) ? payload.combo_items : [],
-        in_stock: payload.in_stock !== false,
+        in_stock: resolvedStock.in_stock,
+        low_stock: resolvedStock.low_stock,
+        ...(resolvedStock.stock_qty !== undefined ? { stock_qty: resolvedStock.stock_qty } : {}),
         is_milk: Boolean(payload.is_milk),
         is_restricted_blocked: false,
         thumb_url: safeThumb || '/src/assets/images/prod_staples_grains_1797883196156.jpg',
@@ -2664,18 +3033,47 @@ async function startServer() {
       res.status(403).json({ error: 'Only the owning shopkeeper or admin can edit this product.' });
       return;
     }
-    if (typeof req.body?.price_inr === 'number' && Number.isFinite(req.body.price_inr)) {
-      prod.price_inr = Math.max(1, Math.round(req.body.price_inr));
-      if (prod.mrp_inr < prod.price_inr) prod.mrp_inr = prod.price_inr;
+    const nextPrice =
+      typeof req.body?.price_inr === 'number' && Number.isFinite(req.body.price_inr)
+        ? Math.max(1, Math.round(req.body.price_inr))
+        : prod.price_inr;
+    const mrpProvided = typeof req.body?.mrp_inr === 'number' && Number.isFinite(req.body.mrp_inr);
+    const nextDiscountActive =
+      typeof req.body?.discount_active === 'boolean'
+        ? req.body.discount_active
+        : Boolean(prod.discount_active);
+    const rawNextMrp = mrpProvided
+      ? Math.max(1, Math.round(req.body.mrp_inr))
+      : prod.mrp_inr;
+    const discountCheck = validateProductDiscount({
+      priceInr: nextPrice,
+      mrpInr: nextDiscountActive ? rawNextMrp : Math.max(nextPrice, rawNextMrp),
+      discountActive: nextDiscountActive,
+    });
+    if (!discountCheck.valid) {
+      res.status(400).json({ error: discountCheck.error || 'Invalid product discount.' });
+      return;
     }
-    if (typeof req.body?.mrp_inr === 'number' && Number.isFinite(req.body.mrp_inr)) {
-      prod.mrp_inr = Math.max(1, Math.round(req.body.mrp_inr));
-    }
+    prod.price_inr = discountCheck.priceInr;
+    prod.mrp_inr = discountCheck.mrpInr;
+    prod.discount_active = discountCheck.discountActive;
+
     if (typeof req.body?.monthly_sub_price_inr === 'number' && Number.isFinite(req.body.monthly_sub_price_inr)) {
       if (req.body.monthly_sub_price_inr > 0) prod.monthly_sub_price_inr = Math.round(req.body.monthly_sub_price_inr);
       else delete prod.monthly_sub_price_inr;
     } else if (req.body?.monthly_sub_price_inr === null) {
       delete prod.monthly_sub_price_inr;
+    }
+    if (req.body?.stock_qty === null) {
+      delete prod.stock_qty;
+    } else if (req.body?.stock_qty !== undefined) {
+      const nextQty = normalizeStockQty(req.body.stock_qty);
+      if (nextQty !== undefined) {
+        const resolvedStock = resolveStockFromQty(nextQty, true, false);
+        prod.stock_qty = resolvedStock.stock_qty;
+        prod.in_stock = resolvedStock.in_stock;
+        prod.low_stock = resolvedStock.low_stock;
+      }
     }
     if (typeof req.body?.in_stock === 'boolean') prod.in_stock = req.body.in_stock;
     if (typeof req.body?.low_stock === 'boolean') prod.low_stock = req.body.low_stock;
@@ -3038,6 +3436,45 @@ async function startServer() {
     res.send(content);
   });
 
+  app.get('/api/admin/weekly-exports', (_req, res) => {
+    res.json({
+      schedule: getWeeklyScheduleInfo(new Date()),
+      archives: listStoredWeeklyExports(),
+    });
+  });
+
+  app.post('/api/admin/weekly-exports/run', async (_req, res) => {
+    try {
+      const result = await runWeeklyAdminExport(
+        { ...db, server_time: new Date().toISOString() },
+        new Date()
+      );
+      res.json({
+        ok: true,
+        ...result,
+        schedule: getWeeklyScheduleInfo(new Date()),
+        archives: listStoredWeeklyExports(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to run weekly export.',
+      });
+    }
+  });
+
+  app.get('/api/admin/weekly-exports/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    const file = readStoredWeeklyExport(filename);
+    if (!file) {
+      res.status(404).json({ error: 'Weekly export archive not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(file.content);
+  });
+
   app.delete('/api/admin/allowlist/:phone', async (req, res) => {
     const target = normalizePhone(decodeURIComponent(req.params.phone || ''));
     if (target === '+919030197951') {
@@ -3060,9 +3497,23 @@ async function startServer() {
 
   app.patch('/api/admin/config', async (req, res) => {
     const updates = (req.body ?? {}) as Partial<PlatformConfig>;
-    const mergedLayout = updates.layout
+    const rawMergedLayout = updates.layout
       ? normalizeLayoutConfig({ ...normalizeLayoutConfig(db.config.layout), ...updates.layout })
       : normalizeLayoutConfig(db.config.layout);
+
+    const sanitizedHeroImg = rawMergedLayout.hero_image_url
+      ? sanitizeProductThumbUrl(rawMergedLayout.hero_image_url) || ''
+      : '';
+    const sanitizedOffers = (rawMergedLayout.home_offers || []).map((offer) => ({
+      ...offer,
+      poster_image_url: sanitizeProductThumbUrl(offer.poster_image_url) || '',
+    }));
+
+    const mergedLayout = normalizeLayoutConfig({
+      ...rawMergedLayout,
+      hero_image_url: sanitizedHeroImg,
+      home_offers: sanitizedOffers,
+    });
 
     db.config = {
       ...db.config,
@@ -3097,10 +3548,27 @@ async function startServer() {
         : normalizeCategories(db.config.categories || DEFAULT_CATEGORIES),
       layout: mergedLayout,
     };
+    auditTrail.record({
+      actor: extractVerifiedSession(req)?.phone_e164 || 'admin',
+      role: 'admin',
+      action: 'admin_config_updated',
+      target: 'platform_config',
+      outcome: 'ok',
+    });
     if (neonDb.isConnected()) await neonDb.saveConfig(db.config).catch(() => {});
     void supabaseMirror.syncCategories(db.config.categories || []);
     saveDatabaseLocal(db);
     res.json({ config: db.config });
+  });
+
+  // Admin-only tamper-evident audit trail read endpoint (verified SHA-256 hash chain)
+  app.get('/api/admin/audit-log', (req, res) => {
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 100) || 100));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      integrity: auditTrail.verifyIntegrity(),
+      entries: auditTrail.recent(limit),
+    });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -3109,19 +3577,60 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     logJson('info', 'server_listening', {
       port: PORT,
       db_engine: neonDb.isConnected() ? 'neon_postgres' : 'local_json',
       env: isProd ? 'production' : 'development',
     });
+    startWeeklyMonday3AMScheduler(
+      () => ({ ...db, server_time: new Date().toISOString() }),
+      (event, data) => logJson('info', event, data)
+    );
   });
+
+  // Graceful shutdown: drain active requests & close Postgres pool cleanly on Render/Cloud Run restarts
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logJson('info', 'server_shutdown_start', { signal });
+    server.close(() => {
+      void neonDb
+        .close()
+        .catch(() => {})
+        .finally(() => {
+          logJson('info', 'server_shutdown_complete', { signal });
+          process.exit(0);
+        });
+    });
+    setTimeout(() => process.exit(0), 8000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 void startServer();

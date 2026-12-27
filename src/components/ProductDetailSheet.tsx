@@ -6,6 +6,7 @@ import { playClickTick, playSuccessChime } from '../lib/audio';
 import { PRESET_SUB_MONTHS, calculateMilkSubscriptionQuote } from '../lib/subscriptions';
 import { useScrollLock } from '../lib/useScrollLock';
 import { resolveAssetUrl } from '../lib/imageUpload';
+import { getVerifiedProductDiscount } from '../lib/discount';
 import {
   UPI_APPS,
   buildUpiAppIntentUrl,
@@ -91,7 +92,6 @@ export function ProductDetailSheet({
   ];
   const title = pickText(product.name_i18n, lang);
   const shopName = shop ? pickText(shop.name_i18n, lang) : '';
-  const savings = Math.max(0, product.mrp_inr - product.price_inr);
   const unavailable = !product.in_stock || (shop ? !shop.is_open : false);
   const isMilk = isMilkProduct(product);
   const quote = calculateMilkSubscriptionQuote({
@@ -181,11 +181,11 @@ export function ProductDetailSheet({
 
               <p className="text-sm" style={{ color: 'var(--kk-ink-muted)' }}>
                 {product.unit_label}
-                {savings > 0 && (
+                {product.in_stock && typeof product.stock_qty === 'number' && product.stock_qty > 0 && product.stock_qty <= 5 && (
                   <>
                     <span aria-hidden="true"> · </span>
-                    <span style={{ color: 'var(--kk-status-green)' }}>
-                      Save <span dir="ltr">{formatINR(savings)}</span>
+                    <span className="font-semibold" style={{ color: 'var(--kk-status-amber)' }}>
+                      Only {product.stock_qty} left
                     </span>
                   </>
                 )}
@@ -640,24 +640,41 @@ export function ProductDetailSheet({
             className="pt-3 flex items-center justify-between gap-4"
             style={{ borderTop: '1px solid var(--kk-border)' }}
           >
-            <div className="flex items-baseline gap-2">
-              <span
-                dir="ltr"
-                className="text-2xl font-bold tabular-nums"
-                style={{ color: 'var(--kk-ink)' }}
-              >
-                {formatINR(product.price_inr)}
-              </span>
-              {savings > 0 && (
-                <span
-                  dir="ltr"
-                  className="text-sm line-through tabular-nums"
-                  style={{ color: 'var(--kk-ink-subtle)' }}
-                >
-                  {formatINR(product.mrp_inr)}
-                </span>
-              )}
-            </div>
+            {(() => {
+              const verifiedDiscount = getVerifiedProductDiscount(product);
+              return (
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span
+                    dir="ltr"
+                    className="text-2xl font-bold tabular-nums"
+                    style={{ color: 'var(--kk-ink)' }}
+                  >
+                    {formatINR(product.price_inr)}
+                  </span>
+                  {verifiedDiscount && (
+                    <>
+                      <span
+                        dir="ltr"
+                        className="text-sm line-through tabular-nums"
+                        style={{ color: 'var(--kk-ink-subtle)' }}
+                      >
+                        {formatINR(verifiedDiscount.mrpInr)}
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--kk-status-green-soft)',
+                          color: 'var(--kk-status-green)',
+                        }}
+                      >
+                        {verifiedDiscount.discountPct}% off · Save {formatINR(verifiedDiscount.savingsInr)}
+                      </span>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {unavailable ? (
               <span className="text-sm font-semibold" style={{ color: 'var(--kk-status-red)' }}>

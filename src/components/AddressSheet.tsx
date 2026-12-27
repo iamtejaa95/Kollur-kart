@@ -118,9 +118,9 @@ export function AddressSheet({
           </div>
 
           <div
-            key={inside && !error ? 'inside' : 'outside'}
+            key={inside && !error ? 'inside' : `outside-${error || 'no'}`}
             className={`kk-sticker-pop flex flex-col items-center gap-1.5 rounded-2xl py-2 px-3 ${
-              inside && !error ? '' : 'border'
+              inside && !error ? '' : 'border kk-error-shake'
             }`}
             style={{
               backgroundColor: inside && !error ? 'transparent' : 'var(--kk-status-red-soft)',

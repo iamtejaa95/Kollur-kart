@@ -5,7 +5,6 @@ import {
   Camera,
   Check,
   Clock,
-  Copy,
   FileSpreadsheet,
   ImagePlus,
   Milk,
@@ -32,7 +31,6 @@ import {
 import { playClickTick, playOrderChime, playSuccessChime } from '../lib/audio';
 import { computeMultiShopBatchCodes } from '../lib/batchPickup';
 import {
-  AI_CATALOG_PROMPT_TEMPLATE,
   buildDraftProductPayload,
   parseBulkCatalogInput,
 } from '../lib/bulkCatalog';
@@ -45,9 +43,15 @@ import {
   isMilkProduct,
   normalizeCategories,
 } from '../lib/economics';
+import {
+  computeDiscountedPriceFromPct,
+  getVerifiedProductDiscount,
+  validateProductDiscount,
+} from '../lib/discount';
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { resolveAssetUrl, uploadCompressedImage } from '../lib/imageUpload';
 import { requestShopkeeperCameraPermission } from '../lib/permissions';
+import { formatStockLabel, normalizeStockQty, resolveStockFromQty } from '../lib/stock';
 import { getEffectiveMonthlySubPrice, normalizeMilkSubscriptionRecord } from '../lib/subscriptions';
 import { useScrollLock } from '../lib/useScrollLock';
 import { isUpiDoorMode } from '../lib/upi';
@@ -93,6 +97,9 @@ export function ShopkeeperPortal({
   const [newName, setNewName] = useState('');
   const [newUnit, setNewUnit] = useState('500 g');
   const [newPrice, setNewPrice] = useState('65');
+  const [newDiscountActive, setNewDiscountActive] = useState(false);
+  const [newMrp, setNewMrp] = useState('80');
+  const [newStockQty, setNewStockQty] = useState('20');
   const [newDescription, setNewDescription] = useState('');
   const [newMonthlySubPrice, setNewMonthlySubPrice] = useState('');
   const [newCategory, setNewCategory] = useState<string>(categoryList[0]?.id || 'vegetables');
@@ -100,7 +107,19 @@ export function ShopkeeperPortal({
   const [isMilk, setIsMilk] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'low_or_oos'>('all');
   const [priceDrafts, setPriceDrafts] = useState<
-    Record<string, { price: string; mrp: string; monthly: string; unit: string; category: string; description: string }>
+    Record<
+      string,
+      {
+        price: string;
+        mrp: string;
+        discountActive: boolean;
+        monthly: string;
+        unit: string;
+        category: string;
+        description: string;
+        stockQty: string;
+      }
+    >
   >({});
   const [holidayNote, setHolidayNote] = useState(shop.holiday_note || '');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -115,7 +134,6 @@ export function ShopkeeperPortal({
   const [showAddSingleForm, setShowAddSingleForm] = useState(false);
   const [bulkRawText, setBulkRawText] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [promptCopied, setPromptCopied] = useState(false);
 
   const selectedProduct = selectedProductId
     ? products.find((p) => p.id === selectedProductId) ?? null
@@ -244,7 +262,19 @@ export function ShopkeeperPortal({
     e.preventDefault();
     if (!newName.trim()) return;
     const basePrice = Math.max(1, Math.round(Number(newPrice) || 50));
+    const candidateMrp = newDiscountActive ? Math.round(Number(newMrp) || basePrice) : basePrice;
+    const discountCheck = validateProductDiscount({
+      priceInr: basePrice,
+      mrpInr: candidateMrp,
+      discountActive: newDiscountActive,
+    });
+    if (!discountCheck.valid) {
+      setFeedback(discountCheck.error || 'Invalid product discount.');
+      return;
+    }
     const parsedMonthly = Number(newMonthlySubPrice);
+    const parsedQty = normalizeStockQty(newStockQty);
+    const stockMeta = resolveStockFromQty(parsedQty, true, false);
     void handleAction(
       () =>
         createShopProduct({
@@ -252,8 +282,9 @@ export function ShopkeeperPortal({
           name_i18n: { en: newName.trim(), te: newName.trim(), hi: newName.trim(), ur: newName.trim() },
           category: isCombo ? 'combos' : newCategory,
           unit_label: newUnit.trim() || '1 unit',
-          price_inr: basePrice,
-          mrp_inr: Math.round(basePrice * 1.1),
+          price_inr: discountCheck.priceInr,
+          mrp_inr: discountCheck.mrpInr,
+          discount_active: discountCheck.discountActive,
           monthly_sub_price_inr:
             isMilk && Number.isFinite(parsedMonthly) && parsedMonthly > 0
               ? Math.round(parsedMonthly)
@@ -261,7 +292,9 @@ export function ShopkeeperPortal({
           is_combo: isCombo,
           is_milk: isMilk,
           combo_items: isCombo ? [{ title: newName.trim(), qty: 1 }] : [],
-          in_stock: true,
+          in_stock: stockMeta.in_stock,
+          low_stock: stockMeta.low_stock,
+          ...(typeof stockMeta.stock_qty === 'number' ? { stock_qty: stockMeta.stock_qty } : {}),
           ...(newDescription.trim() ? { description: newDescription.trim() } : {}),
           ...(newPhotoUrl ? { thumb_url: newPhotoUrl } : {}),
         }),
@@ -270,6 +303,9 @@ export function ShopkeeperPortal({
       if (!ok) return;
       setNewName('');
       setNewDescription('');
+      setNewDiscountActive(false);
+      setNewMrp('80');
+      setNewStockQty('20');
       setNewMonthlySubPrice('');
       setIsCombo(false);
       setIsMilk(false);
@@ -288,18 +324,6 @@ export function ShopkeeperPortal({
       setFeedback(`Loaded ${file.name} — review items below and tap Import.`);
     } catch {
       setFeedback('Could not read catalog file. Please select a .json or .csv file.');
-    }
-  };
-
-  const handleCopyAiPrompt = async () => {
-    playClickTick();
-    try {
-      await navigator.clipboard.writeText(AI_CATALOG_PROMPT_TEMPLATE);
-      setPromptCopied(true);
-      window.setTimeout(() => setPromptCopied(false), 2400);
-    } catch {
-      setBulkRawText(AI_CATALOG_PROMPT_TEMPLATE);
-      setFeedback('AI prompt placed in the box below so you can copy it.');
     }
   };
 
@@ -887,6 +911,21 @@ export function ShopkeeperPortal({
                 />
               </div>
               <div>
+                <label htmlFor="add-item-stock-qty" className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Stock Qty <span className="text-[10px]">(≤5 Low, 0 Out)</span>
+                </label>
+                <input
+                  id="add-item-stock-qty"
+                  type="number"
+                  min={0}
+                  value={newStockQty}
+                  onChange={(e) => setNewStockQty(e.target.value)}
+                  placeholder="20"
+                  className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                  style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                />
+              </div>
+              <div>
                 <label className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
                   Category
                 </label>
@@ -903,21 +942,133 @@ export function ShopkeeperPortal({
                   ))}
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
-                  <input type="checkbox" checked={isCombo} onChange={(e) => setIsCombo(e.target.checked)} />
-                  Combo
-                </label>
-                <label className="inline-flex items-center gap-1 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
-                  <input type="checkbox" checked={isMilk} onChange={(e) => setIsMilk(e.target.checked)} />
-                  Milk
-                </label>
+              <div className="sm:col-span-6 p-3 rounded-xl space-y-2.5" style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="add-item-discount-toggle" className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer" style={{ color: 'var(--kk-ink)' }}>
+                    <input
+                      id="add-item-discount-toggle"
+                      type="checkbox"
+                      checked={newDiscountActive}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setNewDiscountActive(next);
+                        if (next) {
+                          const p = Math.max(1, Math.round(Number(newPrice) || 50));
+                          const m = Math.round(Number(newMrp) || 0);
+                          if (m <= p) {
+                            setNewMrp(String(Math.max(p + 5, Math.round(p * 1.15))));
+                          }
+                        }
+                      }}
+                    />
+                    <span>Offer Item Discount</span>
+                  </label>
+                  <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    Allowed: 3%–60% off real MRP (min ₹2 off)
+                  </span>
+                </div>
+                {newDiscountActive && (() => {
+                  const p = Math.max(1, Math.round(Number(newPrice) || 50));
+                  const m = Math.round(Number(newMrp) || 0);
+                  const check = validateProductDiscount({ priceInr: p, mrpInr: m, discountActive: true });
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div className="w-32">
+                          <label htmlFor="add-item-mrp" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                            Original MRP (₹)
+                          </label>
+                          <input
+                            id="add-item-mrp"
+                            type="number"
+                            min={1}
+                            value={newMrp}
+                            onChange={(e) => setNewMrp(e.target.value)}
+                            className="w-full px-3 py-1.5 rounded-lg text-xs tabular-nums font-semibold"
+                            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[10, 15, 20, 30].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                playClickTick();
+                                const baseMrp = Math.max(p, Math.round(Number(newMrp) || p));
+                                setNewMrp(String(baseMrp));
+                                setNewPrice(String(computeDiscountedPriceFromPct(baseMrp, pct)));
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            >
+                              {pct}% off
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p
+                        className="text-[11px] font-semibold"
+                        style={{ color: check.valid ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
+                      >
+                        {check.valid
+                          ? `Verified deal: Customers pay ₹${check.priceInr} instead of ₹${check.mrpInr} (${check.discountPct}% off · Save ₹${check.savingsInr})`
+                          : check.error}
+                      </p>
+                    </div>
+                  );
+                })()}
+              </div>
+              <div className="sm:col-span-6 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
+                    <input type="checkbox" checked={isCombo} onChange={(e) => setIsCombo(e.target.checked)} />
+                    Combo Pack
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs shrink-0" style={{ color: 'var(--kk-ink-muted)' }}>
+                    <input type="checkbox" checked={isMilk} onChange={(e) => setIsMilk(e.target.checked)} />
+                    Daily Milk Item
+                  </label>
+                  {(() => {
+                    const previewStock = resolveStockFromQty(normalizeStockQty(newStockQty), true, false);
+                    const badge = formatStockLabel(previewStock);
+                    return (
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                        style={{
+                          backgroundColor:
+                            badge.tone === 'red'
+                              ? 'var(--kk-status-red-soft)'
+                              : badge.tone === 'amber'
+                                ? 'var(--kk-status-amber-soft)'
+                                : 'var(--kk-status-green-soft)',
+                          color:
+                            badge.tone === 'red'
+                              ? 'var(--kk-status-red)'
+                              : badge.tone === 'amber'
+                                ? 'var(--kk-status-amber)'
+                                : 'var(--kk-status-green)',
+                        }}
+                      >
+                        Auto: {badge.label}
+                      </span>
+                    );
+                  })()}
+                </div>
                 <button
                   type="submit"
-                  className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                  disabled={
+                    newDiscountActive &&
+                    !validateProductDiscount({
+                      priceInr: Math.max(1, Math.round(Number(newPrice) || 50)),
+                      mrpInr: Math.round(Number(newMrp) || 0),
+                      discountActive: true,
+                    }).valid
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                 >
-                  <Plus size={14} /> Add
+                  <Plus size={14} /> Add Item
                 </button>
               </div>
               <div className="sm:col-span-6">
@@ -1043,6 +1194,7 @@ export function ShopkeeperPortal({
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3">
             {visibleCatalog.map((prod) => {
               const title = pickText(prod.name_i18n, lang);
+              const stockInfo = formatStockLabel(prod);
               return (
                 <button
                   key={prod.id}
@@ -1071,20 +1223,26 @@ export function ShopkeeperPortal({
                     ) : (
                       <ShoppingBag size={20} style={{ color: 'var(--kk-ink-subtle)' }} />
                     )}
-                    {!prod.in_stock && (
+                    {(!prod.in_stock || prod.low_stock || typeof prod.stock_qty === 'number') && (
                       <span
-                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold"
-                        style={{ backgroundColor: 'var(--kk-status-red)', color: '#FAF4E6' }}
+                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold tabular-nums"
+                        style={{
+                          backgroundColor:
+                            stockInfo.tone === 'red'
+                              ? 'var(--kk-status-red)'
+                              : stockInfo.tone === 'amber'
+                                ? 'var(--kk-status-amber)'
+                                : 'rgba(21, 30, 12, 0.78)',
+                          color: '#FAF4E6',
+                        }}
                       >
-                        Out
-                      </span>
-                    )}
-                    {prod.in_stock && prod.low_stock && (
-                      <span
-                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold"
-                        style={{ backgroundColor: 'var(--kk-status-amber)', color: '#FAF4E6' }}
-                      >
-                        Low
+                        {!prod.in_stock
+                          ? 'Out'
+                          : prod.low_stock
+                            ? typeof prod.stock_qty === 'number'
+                              ? `${prod.stock_qty} left`
+                              : 'Low'
+                            : `${prod.stock_qty} qty`}
                       </span>
                     )}
                   </div>
@@ -1093,7 +1251,22 @@ export function ShopkeeperPortal({
                       {title}
                     </p>
                     <p dir="ltr" className="text-[11px] font-bold tabular-nums truncate" style={{ color: 'var(--kk-primary)' }}>
-                      {formatINR(prod.price_inr)}{' '}
+                      {formatINR(prod.price_inr)}
+                      {(() => {
+                        const d = getVerifiedProductDiscount(prod);
+                        if (!d) return null;
+                        return (
+                          <>
+                            {' '}
+                            <span className="font-normal text-[10px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
+                              {formatINR(d.mrpInr)}
+                            </span>{' '}
+                            <span className="font-bold text-[10px]" style={{ color: 'var(--kk-status-green)' }}>
+                              {d.discountPct}% off
+                            </span>
+                          </>
+                        );
+                      })()}{' '}
                       <span className="font-normal text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
                         · {prod.unit_label}
                       </span>
@@ -1111,34 +1284,19 @@ export function ShopkeeperPortal({
           className="p-4 sm:p-5 rounded-2xl space-y-4"
           style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
         >
-          <div className="flex flex-wrap items-start justify-between gap-3 pb-3" style={{ borderBottom: '1px solid var(--kk-border)' }}>
-            <div className="space-y-1 max-w-xl">
-              <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
-                <FileSpreadsheet size={15} style={{ color: 'var(--kk-primary)' }} />
-                <span>Bulk File / AI Catalog Import</span>
-              </h2>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
-                Send your product photos and price list to an AI with our prompt below, then upload the{' '}
-                <strong>.json</strong> or <strong>.csv</strong> file (or paste it) to add items in bulk.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleCopyAiPrompt()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0"
-              style={{
-                backgroundColor: promptCopied ? 'var(--kk-status-green-soft)' : 'var(--kk-primary)',
-                color: promptCopied ? 'var(--kk-status-green)' : 'var(--kk-primary-contrast)',
-              }}
-            >
-              {promptCopied ? <Check size={14} /> : <Copy size={14} />}
-              <span>{promptCopied ? 'AI Prompt Copied!' : 'Copy AI Prompt'}</span>
-            </button>
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--kk-ink)' }}>
+              <FileSpreadsheet size={15} style={{ color: 'var(--kk-primary)' }} />
+              <span>Catalog File Import</span>
+            </h2>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+              Upload a <strong>.json</strong> or <strong>.csv</strong> catalog file to preview and add items with prices, photos, and stock quantities.
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <label
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer kk-morph-btn"
               style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)', border: '1px solid var(--kk-primary)' }}
             >
               <Upload size={14} />
@@ -1155,28 +1313,22 @@ export function ShopkeeperPortal({
               <button
                 type="button"
                 onClick={() => setBulkRawText('')}
-                className="px-2.5 py-2 rounded-xl text-xs font-medium cursor-pointer"
-                style={{ color: 'var(--kk-ink-muted)' }}
+                className="px-3 py-2 rounded-xl text-xs font-medium cursor-pointer"
+                style={{ color: 'var(--kk-ink-muted)', backgroundColor: 'var(--kk-canvas)' }}
               >
-                Clear
+                Clear Uploaded File
               </button>
             )}
           </div>
 
-          <div>
-            <label htmlFor="bulk-catalog-textarea" className="block text-xs font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-              Paste JSON or CSV catalog data (<code>name</code>, <code>unit</code>, <code>price_inr</code>, <code>mrp_inr</code>, <code>category</code>, <code>description</code>, <code>image_url</code>):
-            </label>
-            <textarea
-              id="bulk-catalog-textarea"
-              rows={7}
-              value={bulkRawText}
-              onChange={(e) => setBulkRawText(e.target.value)}
-              placeholder="Paste JSON array or CSV rows here..."
-              className="w-full px-3 py-2.5 rounded-xl text-xs font-mono leading-relaxed"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-          </div>
+          {!bulkRawText && (
+            <div
+              className="kk-empty-rise p-4 rounded-xl text-xs leading-relaxed"
+              style={{ backgroundColor: 'var(--kk-canvas)', color: 'var(--kk-ink-muted)' }}
+            >
+              Choose a <strong>.json</strong> or <strong>.csv</strong> file from your device to review items before importing.
+            </div>
+          )}
 
           {parsedBulk.errors.length > 0 && (
             <div
@@ -1211,37 +1363,40 @@ export function ShopkeeperPortal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
-                {parsedBulk.items.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="p-2.5 rounded-xl flex items-center gap-2.5 text-xs"
-                    style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
-                  >
+                {parsedBulk.items.map((item, idx) => {
+                  const st = formatStockLabel(item);
+                  return (
                     <div
-                      className="w-11 h-11 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
-                      style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                      key={idx}
+                      className="p-2.5 rounded-xl flex items-center gap-2.5 text-xs"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
                     >
-                      {item.thumb_url ? (
-                        <img src={resolveAssetUrl(item.thumb_url)} alt="" className="w-full h-full object-cover" />
-                      ) : (
-                        <ShoppingBag size={16} style={{ color: 'var(--kk-ink-subtle)' }} />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
-                        {item.name_i18n.en}
-                      </p>
-                      <p dir="ltr" className="text-[11px] tabular-nums" style={{ color: 'var(--kk-primary)' }}>
-                        {formatINR(item.price_inr)} · {item.unit_label} · {item.category}
-                      </p>
-                      {item.description && (
-                        <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
-                          {item.description}
+                      <div
+                        className="w-11 h-11 rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+                        style={{ backgroundColor: 'var(--kk-surface-muted)' }}
+                      >
+                        {item.thumb_url ? (
+                          <img src={resolveAssetUrl(item.thumb_url)} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          <ShoppingBag size={16} style={{ color: 'var(--kk-ink-subtle)' }} />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold truncate" style={{ color: 'var(--kk-ink)' }}>
+                          {item.name_i18n.en}
                         </p>
-                      )}
+                        <p dir="ltr" className="text-[11px] tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                          {formatINR(item.price_inr)} · {item.unit_label} · {st.label}
+                        </p>
+                        {item.description && (
+                          <p className="text-[10px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1739,11 +1894,22 @@ export function ShopkeeperPortal({
         const draft = priceDrafts[prod.id] ?? {
           price: String(prod.price_inr),
           mrp: String(prod.mrp_inr),
+          discountActive: Boolean(prod.discount_active),
           monthly: String(getEffectiveMonthlySubPrice(prod)),
           unit: prod.unit_label,
           category: prod.category,
           description: prod.description || '',
+          stockQty: typeof prod.stock_qty === 'number' ? String(prod.stock_qty) : '',
         };
+        const candidatePrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
+        const candidateMrp = draft.discountActive
+          ? Math.round(Number(draft.mrp) || 0)
+          : Math.max(candidatePrice, Math.round(Number(draft.mrp) || candidatePrice));
+        const modalDiscountCheck = validateProductDiscount({
+          priceInr: candidatePrice,
+          mrpInr: candidateMrp,
+          discountActive: draft.discountActive,
+        });
         return (
           <div
             className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
@@ -1860,7 +2026,7 @@ export function ShopkeeperPortal({
                   Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Auto-resized cleanly.
                 </p>
 
-                {/* Price, MRP, Unit, Category */}
+                {/* Price, MRP & Verified Discount Controls */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="modal-item-price" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
@@ -1881,7 +2047,7 @@ export function ShopkeeperPortal({
                   </div>
                   <div>
                     <label htmlFor="modal-item-mrp" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                      MRP (₹)
+                      Original MRP (₹)
                     </label>
                     <input
                       id="modal-item-mrp"
@@ -1896,6 +2062,94 @@ export function ShopkeeperPortal({
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
+                  <div
+                    className="col-span-2 p-3 rounded-xl space-y-2"
+                    style={{
+                      backgroundColor: 'var(--kk-canvas)',
+                      border: `1px solid ${draft.discountActive && !modalDiscountCheck.valid ? 'var(--kk-status-red)' : 'var(--kk-border)'}`,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="modal-discount-toggle" className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer" style={{ color: 'var(--kk-ink)' }}>
+                        <input
+                          id="modal-discount-toggle"
+                          type="checkbox"
+                          checked={draft.discountActive}
+                          onChange={(e) => {
+                            const nextActive = e.target.checked;
+                            const nextMrp =
+                              nextActive && candidateMrp <= candidatePrice
+                                ? String(Math.max(candidatePrice + 5, Math.round(candidatePrice * 1.15)))
+                                : draft.mrp;
+                            setPriceDrafts((prev) => ({
+                              ...prev,
+                              [prod.id]: { ...draft, discountActive: nextActive, mrp: nextMrp },
+                            }));
+                          }}
+                        />
+                        <span>Show Verified Discount to Customers</span>
+                      </label>
+                      <span className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
+                        3%–60% limit
+                      </span>
+                    </div>
+                    {draft.discountActive ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[10, 15, 20, 30].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                playClickTick();
+                                const baseMrp = Math.max(candidatePrice, Math.round(Number(draft.mrp) || candidatePrice));
+                                setPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [prod.id]: {
+                                    ...draft,
+                                    discountActive: true,
+                                    mrp: String(baseMrp),
+                                    price: String(computeDiscountedPriceFromPct(baseMrp, pct)),
+                                  },
+                                }));
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                            >
+                              {pct}% off
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playClickTick();
+                              setPriceDrafts((prev) => ({
+                                ...prev,
+                                [prod.id]: { ...draft, discountActive: false, mrp: String(candidatePrice) },
+                              }));
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ms-auto"
+                            style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink-muted)' }}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                        <p
+                          data-testid="modal-discount-status"
+                          className="text-[11px] font-semibold"
+                          style={{ color: modalDiscountCheck.valid ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
+                        >
+                          {modalDiscountCheck.valid
+                            ? `Verified: ${formatINR(modalDiscountCheck.priceInr)} (MRP ${formatINR(modalDiscountCheck.mrpInr)} · ${modalDiscountCheck.discountPct}% off · Save ${formatINR(modalDiscountCheck.savingsInr)})`
+                            : modalDiscountCheck.error}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Off — customers only see {formatINR(candidatePrice)} with no fake strikeout.
+                      </p>
+                    )}
+                  </div>
                   <div>
                     <label htmlFor="modal-item-unit" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
                       Unit / Pack
@@ -1908,6 +2162,24 @@ export function ShopkeeperPortal({
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, unit: e.target.value } }))
                       }
                       className="w-full px-3 py-2 rounded-xl text-sm"
+                      style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="modal-item-stock-qty" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
+                      Stock Quantity (0 = Out, 1–5 = Low Auto)
+                    </label>
+                    <input
+                      id="modal-item-stock-qty"
+                      type="number"
+                      min={0}
+                      dir="ltr"
+                      value={draft.stockQty}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, stockQty: e.target.value } }))
+                      }
+                      placeholder="Leave empty for manual toggle"
+                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
@@ -2004,24 +2276,35 @@ export function ShopkeeperPortal({
               >
                 <button
                   type="button"
+                  disabled={!modalDiscountCheck.valid}
                   onClick={() => {
-                    const nextPrice = Math.max(1, Math.round(Number(draft.price) || prod.price_inr));
-                    const nextMrp = Math.max(nextPrice, Math.round(Number(draft.mrp) || nextPrice));
+                    if (!modalDiscountCheck.valid) return;
+                    const nextPrice = modalDiscountCheck.priceInr;
+                    const nextMrp = modalDiscountCheck.mrpInr;
                     const nextMonthly = Math.max(1, Math.round(Number(draft.monthly) || nextPrice * 30));
+                    const parsedQty = normalizeStockQty(draft.stockQty);
+                    const stockUpdate =
+                      parsedQty !== undefined
+                        ? resolveStockFromQty(parsedQty, prod.in_stock, Boolean(prod.low_stock))
+                        : undefined;
                     void handleAction(
                       () =>
                         patchShopProduct(prod.id, {
                           price_inr: nextPrice,
                           mrp_inr: nextMrp,
+                          discount_active: modalDiscountCheck.discountActive,
                           unit_label: draft.unit.trim() || prod.unit_label,
                           category: draft.category,
                           description: draft.description.trim(),
+                          ...(stockUpdate ? stockUpdate : {}),
                           ...(isMilkItem ? { monthly_sub_price_inr: nextMonthly } : {}),
                         }),
                       `Saved ${pickText(prod.name_i18n, lang)}.`
-                    ).then(() => setSelectedProductId(null));
+                    ).then((ok) => {
+                      if (ok) setSelectedProductId(null);
+                    });
                   }}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                 >
                   Save Changes

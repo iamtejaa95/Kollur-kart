@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { CelebrationBurst } from './CelebrationBurst';
+import { RollingNumber } from './RollingNumber';
 import {
   DELIVERY_INSTRUCTION_CHIPS,
   calculateEnhancedBill,
@@ -534,7 +535,9 @@ export function CheckoutPage({
                     maxLength={24}
                     aria-label="Enter promo code"
                     placeholder="Enter promo code"
-                    className="kk-promo-input flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs font-bold tracking-wide uppercase placeholder:normal-case placeholder:font-medium focus:outline-none"
+                    className={`kk-promo-input flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs font-bold tracking-wide uppercase placeholder:normal-case placeholder:font-medium focus:outline-none ${
+                      bill.couponError ? 'kk-input-error' : ''
+                    }`}
                   />
                   <button
                     type="button"
@@ -607,7 +610,8 @@ export function CheckoutPage({
 
                 {bill.couponError && (
                   <p
-                    className="text-xs font-semibold px-1"
+                    key={`cpn-err-${bill.couponError}`}
+                    className="text-xs font-semibold px-1 kk-error-shake"
                     style={{ color: '#FFB4AC' }}
                   >
                     {bill.couponError}
@@ -890,9 +894,13 @@ export function CheckoutPage({
                     <span className="truncate pe-2">
                       {entry.qty}× {pickText(product.name_i18n, lang)} ({product.unit_label})
                     </span>
-                    <span dir="ltr" className="tabular-nums shrink-0 font-semibold" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
-                      {formatINR(product.price_inr * entry.qty)}
-                    </span>
+                    <RollingNumber
+                      value={product.price_inr * entry.qty}
+                      prefix="₹"
+                      localeFormat
+                      className="shrink-0 font-semibold"
+                      style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                    />
                   </div>
                 ))}
 
@@ -902,28 +910,42 @@ export function CheckoutPage({
                 >
                   <div className="flex justify-between text-xs font-medium">
                     <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.subtotal}</span>
-                    <span dir="ltr" className="font-semibold tabular-nums" style={{ color: 'var(--kk-cart-ticket-ink)' }}>
-                      {formatINR(bill.subtotalInr)}
-                    </span>
+                    <RollingNumber
+                      value={bill.subtotalInr}
+                      prefix="₹"
+                      localeFormat
+                      className="font-semibold"
+                      style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                    />
                   </div>
                   <div className="flex justify-between text-xs font-medium">
                     <span style={{ color: 'var(--kk-cart-ticket-muted)' }}>{dict.deliveryFee}</span>
-                    <span
-                      dir="ltr"
-                      className="font-semibold tabular-nums"
-                      style={{ color: bill.deliveryFeeInr === 0 ? '#236628' : 'var(--kk-cart-ticket-ink)' }}
-                    >
-                      {bill.deliveryFeeInr === 0 ? dict.freeLabel : formatINR(bill.deliveryFeeInr)}
-                    </span>
+                    {bill.deliveryFeeInr === 0 ? (
+                      <span className="font-semibold" style={{ color: '#236628' }}>
+                        {dict.freeLabel}
+                      </span>
+                    ) : (
+                      <RollingNumber
+                        value={bill.deliveryFeeInr}
+                        prefix="₹"
+                        localeFormat
+                        className="font-semibold"
+                        style={{ color: 'var(--kk-cart-ticket-ink)' }}
+                      />
+                    )}
                   </div>
                   {bill.surgeFeeInr > 0 && (
                     <div className="flex justify-between text-xs font-medium">
                       <span style={{ color: '#9B5A12' }}>
                         {config.rain_surge_note || 'Rain / busy hour fee'}
                       </span>
-                      <span dir="ltr" className="font-semibold tabular-nums" style={{ color: '#9B5A12' }}>
-                        +{formatINR(bill.surgeFeeInr)}
-                      </span>
+                      <RollingNumber
+                        value={bill.surgeFeeInr}
+                        prefix="+₹"
+                        localeFormat
+                        className="font-semibold"
+                        style={{ color: '#9B5A12' }}
+                      />
                     </div>
                   )}
                   {bill.discountInr > 0 && (
@@ -931,9 +953,13 @@ export function CheckoutPage({
                       <span style={{ color: '#236628' }}>
                         Coupon ({bill.appliedCoupon?.code})
                       </span>
-                      <span dir="ltr" className="font-bold tabular-nums" style={{ color: '#236628' }}>
-                        -{formatINR(bill.discountInr)}
-                      </span>
+                      <RollingNumber
+                        value={bill.discountInr}
+                        prefix="-₹"
+                        localeFormat
+                        className="font-bold"
+                        style={{ color: '#236628' }}
+                      />
                     </div>
                   )}
                   <div
@@ -943,14 +969,13 @@ export function CheckoutPage({
                     <span className="text-xs font-semibold" style={{ color: 'var(--kk-cart-ticket-muted)' }}>
                       {dict.totalPayable}
                     </span>
-                    <span
-                      key={`ck-total-${bill.totalInr}`}
-                      dir="ltr"
-                      className="kk-num-bump font-display text-[26px] font-extrabold tracking-tight tabular-nums leading-none"
+                    <RollingNumber
+                      value={bill.totalInr}
+                      prefix="₹"
+                      localeFormat
+                      className="font-display text-[26px] font-extrabold tracking-tight"
                       style={{ color: 'var(--kk-cart-ticket-ink)' }}
-                    >
-                      {formatINR(bill.totalInr)}
-                    </span>
+                    />
                   </div>
                 </div>
               </div>

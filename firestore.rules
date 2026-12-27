@@ -86,7 +86,7 @@ service cloud.firestore {
 
     function isValidProductRecord(data) {
       return data.keys().hasAll(['id', 'shop_id', 'ownerUid', 'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'in_stock', 'thumb_url', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'shop_id', 'ownerUid', 'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'in_stock', 'low_stock', 'is_milk', 'thumb_url', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'shop_id', 'ownerUid', 'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'discount_active', 'in_stock', 'low_stock', 'is_milk', 'thumb_url', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.shop_id)
         && isValidId(data.ownerUid)
@@ -95,6 +95,16 @@ service cloud.firestore {
         && data.unit_label is string && data.unit_label.size() >= 1 && data.unit_label.size() <= 40
         && data.price_inr is number && data.price_inr >= 1 && data.price_inr <= 100000
         && data.mrp_inr is number && data.mrp_inr >= data.price_inr && data.mrp_inr <= 100000
+        && (!('discount_active' in data) || (
+          data.discount_active is bool && (
+            !data.discount_active || (
+              data.mrp_inr > data.price_inr
+              && (data.mrp_inr - data.price_inr) >= 2
+              && (data.mrp_inr - data.price_inr) * 100 >= data.mrp_inr * 3
+              && (data.mrp_inr - data.price_inr) * 100 <= data.mrp_inr * 60
+            )
+          )
+        ))
         && data.in_stock is bool
         && (!('low_stock' in data) || data.low_stock is bool)
         && (!('is_milk' in data) || data.is_milk is bool)
@@ -324,11 +334,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr',
+            'name_en', 'category', 'unit_label', 'price_inr', 'mrp_inr', 'discount_active',
             'in_stock', 'low_stock', 'is_milk', 'thumb_url', 'updatedAt'
           ])) ||
           (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-            'price_inr', 'mrp_inr', 'in_stock', 'low_stock', 'is_milk', 'unit_label', 'category', 'thumb_url', 'updatedAt'
+            'price_inr', 'mrp_inr', 'discount_active', 'in_stock', 'low_stock', 'is_milk', 'unit_label', 'category', 'thumb_url', 'updatedAt'
           ]))
         );
       allow delete: if isValidId(productId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());

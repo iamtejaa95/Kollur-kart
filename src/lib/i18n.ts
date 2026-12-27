@@ -249,7 +249,7 @@ export const DICTIONARY: Record<Language, Dictionary> = {
       },
       product: {
         title: 'Item Details & Quick Add',
-        body: 'Check bundle contents, savings, and shop details here. Tap Add to morph the button into a quantity stepper.',
+        body: 'Check bundle contents, prices, and shop details here. Tap Add to morph the button into a quantity stepper.',
       },
       cart: {
         title: 'Cart Bill & Free-Delivery Bar',

@@ -36,14 +36,20 @@ import {
   adminDeleteRider,
   adminDeleteShop,
   adminDownloadExport,
+  adminDownloadWeeklyExportFile,
+  adminListWeeklyExports,
   adminPatchRider,
   adminPatchShop,
+  adminRunWeeklyExport,
   adminSaveAllowlist,
   adminUpdateConfig,
   deleteMilkSubscription,
   patchShopProduct,
+  refreshLatestGithubRelease,
   updateMilkSubscription,
+  type WeeklyExportStatusResponse,
 } from '../lib/api';
+import { HoldConfirmButton } from './HoldConfirmButton';
 import {
   APP_VERSION,
   DEFAULT_LAYOUT_CONFIG,
@@ -74,7 +80,10 @@ import type {
   CardDensityMode,
   ComplexId,
   Coupon,
+  HeroStyleMode,
   HomeLayoutMode,
+  HomeOfferPoster,
+  HomeOfferProductLink,
   HomeSectionId,
   Language,
   LayoutConfig,
@@ -165,9 +174,18 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
   const [surgeFee, setSurgeFee] = useState(String(state.config.rain_surge_fee_inr ?? 10));
   const [surgeNote, setSurgeNote] = useState(state.config.rain_surge_note || 'Light rain / busy hour fee');
   const [minVersion, setMinVersion] = useState(state.config.min_supported_version);
-  const [latestVersion, setLatestVersion] = useState(state.config.latest_app_version || APP_VERSION);
-  const [updateUrl, setUpdateUrl] = useState(state.config.app_update_url || '');
-  const [updateNotes, setUpdateNotes] = useState(state.config.app_update_notes || '');
+  const [checkingGithubUpdate, setCheckingGithubUpdate] = useState(false);
+  const [uploadingHeroImg, setUploadingHeroImg] = useState(false);
+  const [offerTitle, setOfferTitle] = useState('');
+  const [offerSubtitle, setOfferSubtitle] = useState('');
+  const [offerBadge, setOfferBadge] = useState('Special Offer');
+  const [offerPosterUrl, setOfferPosterUrl] = useState('');
+  const [uploadingOfferImg, setUploadingOfferImg] = useState(false);
+  const [offerLinks, setOfferLinks] = useState<HomeOfferProductLink[]>([]);
+  const [offerPickProductId, setOfferPickProductId] = useState(state.products[0]?.id || '');
+  const [offerPickSide, setOfferPickSide] = useState<'left' | 'right'>('left');
+  const [weeklyExports, setWeeklyExports] = useState<WeeklyExportStatusResponse | null>(null);
+  const [weeklyExportBusy, setWeeklyExportBusy] = useState(false);
   const [maxCod, setMaxCod] = useState(String(state.config.max_cod_order_inr ?? 2000));
   const [blockPhoneInput, setBlockPhoneInput] = useState('');
   const [maintMode, setMaintMode] = useState(Boolean(state.config.maintenance_mode));
@@ -202,6 +220,19 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
       setLayoutDraft(normalizeLayoutConfig(state.config.layout));
     }
   }, [state.config.layout, layoutDirty]);
+
+  useEffect(() => {
+    if (adminTab !== 'downloads') return;
+    let active = true;
+    void adminListWeeklyExports()
+      .then((res) => {
+        if (active) setWeeklyExports(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [adminTab]);
 
   const totalAutoRejects = state.orders.filter((o) => o.status === 'auto_rejected').length;
   const deliveredOrders = state.orders.filter((o) => o.status === 'delivered');
@@ -251,6 +282,98 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
         sec.id === id ? { ...sec, visible: !sec.visible } : sec
       ),
     }));
+  };
+
+  const handleHeroImageUpload = async (file?: File) => {
+    if (!file) return;
+    setUploadingHeroImg(true);
+    try {
+      const url = await uploadCompressedImage(file, {
+        maxDim: 1200,
+        minDim: 640,
+        quality: 0.85,
+        targetMaxBytes: 120 * 1024,
+        enhance: true,
+        folder: 'categories',
+        refId: 'hero-banner',
+      });
+      updateDraft((prev) => ({ ...prev, hero_image_url: url }));
+      setNotice('Hero banner photo uploaded — tap Save Layout to publish.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to upload hero photo.');
+    } finally {
+      setUploadingHeroImg(false);
+    }
+  };
+
+  const handleOfferImageUpload = async (file?: File) => {
+    if (!file) return;
+    setUploadingOfferImg(true);
+    try {
+      const url = await uploadCompressedImage(file, {
+        maxDim: 1200,
+        minDim: 640,
+        quality: 0.85,
+        targetMaxBytes: 120 * 1024,
+        enhance: true,
+        folder: 'categories',
+        refId: 'home-offer',
+      });
+      setOfferPosterUrl(url);
+      setNotice('Offer poster image uploaded.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to upload offer poster.');
+    } finally {
+      setUploadingOfferImg(false);
+    }
+  };
+
+  const handleAddOfferLink = () => {
+    if (!offerPickProductId) return;
+    if (offerLinks.length >= 3) {
+      setNotice('You can link up to 3 products per offer poster.');
+      return;
+    }
+    if (offerLinks.some((l) => l.product_id === offerPickProductId)) {
+      setNotice('That product is already linked to this offer.');
+      return;
+    }
+    playClickTick();
+    setOfferLinks((prev) => [...prev, { product_id: offerPickProductId, side: offerPickSide }]);
+  };
+
+  const handlePublishOfferPoster = () => {
+    const cleanTitle = offerTitle.trim();
+    const cleanPoster = offerPosterUrl.trim();
+    if (!cleanTitle && !cleanPoster) {
+      setNotice('Please add an offer title or upload a poster photo.');
+      return;
+    }
+    const nextOffer: HomeOfferPoster = {
+      id: `offer-${Date.now()}`,
+      title: cleanTitle || 'Special Offer',
+      subtitle: offerSubtitle.trim() || undefined,
+      badge: offerBadge.trim() || undefined,
+      poster_image_url: cleanPoster,
+      is_active: true,
+      links: offerLinks.slice(0, 3),
+    };
+    const nextLayout = normalizeLayoutConfig({
+      ...layoutDraft,
+      home_offers: [nextOffer, ...(layoutDraft.home_offers || [])].slice(0, 8),
+    });
+    setLayoutDraft(nextLayout);
+    setLayoutDirty(false);
+    void exec(
+      () => adminUpdateConfig({ layout: nextLayout }),
+      'Offer poster published to home screen!'
+    ).then((ok) => {
+      if (!ok) return;
+      setOfferTitle('');
+      setOfferSubtitle('');
+      setOfferPosterUrl('');
+      setOfferLinks([]);
+    });
   };
 
   const exec = async (fn: () => Promise<unknown>, okText: string): Promise<boolean> => {
@@ -979,100 +1102,229 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             ))}
           </div>
         </section>
+
+        <section
+          className="p-5 sm:p-6 rounded-2xl space-y-4"
+          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Automated Weekly Export · Monday 3:00 AM IST
+              </h2>
+              <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+                Runs quietly in a separate off-peak background archive every Monday at <strong>3:00 AM IST</strong> so live customer traffic is never slowed down.
+                {weeklyExports?.schedule?.next_run_label && (
+                  <> Next scheduled run: <strong>{weeklyExports.schedule.next_run_label}</strong>.</>
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={weeklyExportBusy}
+              onClick={() => {
+                playClickTick();
+                setWeeklyExportBusy(true);
+                void adminRunWeeklyExport()
+                  .then((res) => {
+                    setWeeklyExports({ schedule: res.schedule, archives: res.archives });
+                    playSuccessChime();
+                    setNotice(
+                      `Weekly export saved (${res.csv_file} & ${res.json_file})${
+                        res.delivered_email ? ' · emailed' : ''
+                      }${res.delivered_webhook ? ' · webhook sent' : ''}.`
+                    );
+                  })
+                  .catch((err) => {
+                    setNotice(err instanceof Error ? err.message : 'Unable to run weekly export.');
+                  })
+                  .finally(() => setWeeklyExportBusy(false));
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50 kk-morph-btn"
+              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+            >
+              {weeklyExportBusy ? 'Saving Archive...' : 'Run Export Now'}
+            </button>
+          </div>
+
+          {weeklyExports && weeklyExports.archives.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs kk-clean-table">
+                <thead>
+                  <tr className="text-start" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    <th className="py-2 pe-3 font-semibold text-start">Archive File</th>
+                    <th className="py-2 px-3 font-semibold text-start">Type</th>
+                    <th className="py-2 px-3 font-semibold text-start">Orders</th>
+                    <th className="py-2 ps-3 font-semibold text-end">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {weeklyExports.archives.map((item) => (
+                    <tr key={item.filename}>
+                      <td className="py-2.5 pe-3 font-medium" style={{ color: 'var(--kk-ink)' }}>
+                        {item.filename}
+                      </td>
+                      <td className="py-2.5 px-3 uppercase" style={{ color: 'var(--kk-ink-muted)' }}>
+                        {item.format}
+                      </td>
+                      <td className="py-2.5 px-3 tabular-nums" style={{ color: 'var(--kk-ink-muted)' }}>
+                        {item.summary ? `${item.summary.total_orders} orders` : '—'}
+                      </td>
+                      <td className="py-2.5 ps-3 text-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playClickTick();
+                            void adminDownloadWeeklyExportFile(item.filename).catch((err) =>
+                              setNotice(err instanceof Error ? err.message : 'Download failed.')
+                            );
+                          }}
+                          className="text-xs font-semibold underline underline-offset-4 cursor-pointer"
+                          style={{ color: 'var(--kk-primary)' }}
+                        >
+                          Download
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p
+              className="kk-empty-rise text-xs py-3 px-4 rounded-xl"
+              style={{ backgroundColor: 'var(--kk-canvas)', color: 'var(--kk-ink-muted)' }}
+            >
+              No weekly archives created yet. The next automatic run is scheduled for Monday at 3:00 AM IST, or tap <strong>Run Export Now</strong> to test immediately.
+            </p>
+          )}
+        </section>
         </div>
       )}
 
-      {/* TAB: App & Updates */}
+      {/* TAB: App & Maintenance */}
       {adminTab === 'app' && (
-        <section
-          className="p-5 rounded-2xl space-y-4"
-          style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
-        >
-          <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
-            In-App Update Banner &amp; Maintenance
-          </h2>
-          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            Current installed app version: <strong>v{APP_VERSION}</strong>. The update banner only appears when Latest Version is higher than v{APP_VERSION}.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Latest Release Version
+        <div className="space-y-4">
+          <section
+            className="p-5 rounded-2xl space-y-3"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Automatic GitHub App Updates
+                </h2>
+                <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--kk-ink-muted)' }}>
+                  Every time you push changes to GitHub (<code>main</code>), Android builds automatically and notifies older apps to download the new APK. No manual version entry needed.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingGithubUpdate}
+                onClick={() => {
+                  playClickTick();
+                  setCheckingGithubUpdate(true);
+                  void refreshLatestGithubRelease(true)
+                    .then(async (res) => {
+                      await onRefresh();
+                      setNotice(
+                        res.release
+                          ? `Latest GitHub release: v${res.release.version}`
+                          : 'No GitHub APK release published yet — push to main to trigger a build.'
+                      );
+                    })
+                    .catch(() => {
+                      setNotice('Could not reach GitHub releases right now.');
+                    })
+                    .finally(() => setCheckingGithubUpdate(false));
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--kk-primary-soft)',
+                  color: 'var(--kk-primary)',
+                  border: '1px solid var(--kk-primary)',
+                }}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{checkingGithubUpdate ? 'Checking...' : 'Check GitHub Now'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div
+                className="p-3 rounded-xl"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+              >
+                <p style={{ color: 'var(--kk-ink-muted)' }}>Installed App Version</p>
+                <p dir="ltr" className="text-sm font-bold mt-0.5 tabular-nums" style={{ color: 'var(--kk-ink)' }}>
+                  v{APP_VERSION}
+                </p>
+              </div>
+              <div
+                className="p-3 rounded-xl"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+              >
+                <p style={{ color: 'var(--kk-ink-muted)' }}>Latest GitHub Release</p>
+                <p dir="ltr" className="text-sm font-bold mt-0.5 tabular-nums" style={{ color: 'var(--kk-primary)' }}>
+                  {state.config.latest_app_version ? `v${state.config.latest_app_version}` : `v${APP_VERSION}`}
+                </p>
+              </div>
+            </div>
+
+            <div
+              className="p-3 rounded-xl text-[11px] leading-relaxed"
+              style={{ backgroundColor: 'var(--kk-status-amber-soft)', color: 'var(--kk-ink)' }}
+            >
+              <strong>Updating without uninstalling older APK:</strong> In GitHub → Settings → Secrets and variables → Actions, set the 4 permanent signing secrets once (<code>KEYSTORE_BASE64</code>, <code>KEYSTORE_PASSWORD</code>, <code>KEY_ALIAS</code>, <code>KEY_PASSWORD</code>). That gives every pushed APK the exact same digital signature so Android installs updates right over the old app.
+            </div>
+          </section>
+
+          <section
+            className="p-5 rounded-2xl space-y-4"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <h2 className="text-base font-bold" style={{ color: 'var(--kk-ink)' }}>
+              App Maintenance Switch
+            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                <input
+                  type="checkbox"
+                  checked={maintMode}
+                  onChange={(e) => setMaintMode(e.target.checked)}
+                />
+                Pause app for maintenance
               </label>
               <input
                 type="text"
-                value={latestVersion}
-                onChange={(e) => setLatestVersion(e.target.value)}
-                dir="ltr"
-                placeholder="1.0.1"
-                className="w-full px-3 py-2 rounded-xl text-xs"
+                value={maintMsg}
+                onChange={(e) => setMaintMsg(e.target.value)}
+                placeholder="Maintenance message"
+                className="flex-1 min-w-[200px] px-3 py-2 rounded-xl text-xs"
                 style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
               />
             </div>
-            <div>
-              <label className="block text-[11px] mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Release APK Download URL
-              </label>
-              <input
-                type="url"
-                value={updateUrl}
-                onChange={(e) => setUpdateUrl(e.target.value)}
-                dir="ltr"
-                placeholder="https://github.com/.../releases/latest"
-                className="w-full px-3 py-2 rounded-xl text-xs"
-                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-              />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void exec(
+                    () =>
+                      adminUpdateConfig({
+                        maintenance_mode: maintMode,
+                        maintenance_message: maintMsg.trim(),
+                      }),
+                    'Maintenance settings saved.'
+                  )
+                }
+                className="px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                Save Maintenance Settings
+              </button>
             </div>
-          </div>
-          <input
-            type="text"
-            value={updateNotes}
-            onChange={(e) => setUpdateNotes(e.target.value)}
-            placeholder="What's new in this update?"
-            className="w-full px-3 py-2 rounded-xl text-xs"
-            style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-          />
-          <div className="pt-2 flex flex-wrap items-center justify-between gap-3" style={{ borderTop: '1px solid var(--kk-border)' }}>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              <input
-                type="checkbox"
-                checked={maintMode}
-                onChange={(e) => setMaintMode(e.target.checked)}
-              />
-              Pause app for maintenance
-            </label>
-            <input
-              type="text"
-              value={maintMsg}
-              onChange={(e) => setMaintMsg(e.target.value)}
-              placeholder="Maintenance message"
-              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl text-xs"
-              style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                void exec(
-                  () =>
-                    adminUpdateConfig({
-                      latest_app_version: latestVersion.trim() || APP_VERSION,
-                      app_update_url: updateUrl.trim(),
-                      app_update_notes: updateNotes.trim(),
-                      maintenance_mode: maintMode,
-                      maintenance_message: maintMsg.trim(),
-                    }),
-                  'App update & maintenance settings saved.'
-                )
-              }
-              className="px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
-            >
-              Save App Settings
-            </button>
-          </div>
-        </section>
+          </section>
+        </div>
       )}
 
       {/* TAB: Monthly Milk Subscriptions & Plan Pricing */}
@@ -1614,13 +1866,17 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
             style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
           >
             <p className="text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              Mobile Product Layout
+              Mobile Products Per Row (2–4)
             </p>
-            <div className="flex items-center gap-1.5">
+            <p className="text-[11px] leading-snug" style={{ color: 'var(--kk-ink-muted)' }}>
+              2 shows classic cards · 3–4 shows compact square-style cards.
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
-                  { id: 'two_col' as MobileProductGridMode, label: '2 Columns' },
-                  { id: 'one_col' as MobileProductGridMode, label: '1 Column' },
+                  { id: 'two_col' as MobileProductGridMode, label: '2 Items / Row' },
+                  { id: 'three_col' as MobileProductGridMode, label: '3 Items / Row' },
+                  { id: 'four_col' as MobileProductGridMode, label: '4 Items / Row' },
                   { id: 'list' as MobileProductGridMode, label: 'List Rows' },
                 ] as const
               ).map((opt) => {
@@ -1633,7 +1889,7 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
                       playClickTick();
                       updateDraft((prev) => ({ ...prev, mobile_grid: opt.id }));
                     }}
-                    className="flex-1 py-1.5 px-2 rounded-xl text-[11px] font-semibold cursor-pointer kk-morph-chip"
+                    className="py-1.5 px-2 rounded-xl text-[11px] font-semibold cursor-pointer kk-morph-chip"
                     style={{
                       backgroundColor: active ? 'var(--kk-primary)' : 'var(--kk-surface)',
                       color: active ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
@@ -1880,6 +2136,379 @@ export function AdminPortal({ state, lang, dict, onRefresh, onPreviewPortal }: A
               }}
             />
           </div>
+        </div>
+
+        {/* Simple Top Hero Banner Style & Photo Studio */}
+        <div
+          className="p-4 rounded-2xl space-y-3.5"
+          style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+                Top Home Poster Style &amp; Photo
+              </h3>
+              <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                Pick how the top poster looks and optionally upload your own headline photo.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'classic' as HeroStyleMode, label: 'Classic Editorial', hint: 'Warm card + arched photo' },
+                { id: 'minimal' as HeroStyleMode, label: 'Minimal Compact', hint: 'Short strip, shows items sooner' },
+                { id: 'spotlight' as HeroStyleMode, label: 'Full Photo Spotlight', hint: 'Wide poster banner with dark overlay' },
+              ] as const
+            ).map((styleOpt) => {
+              const active = (layoutDraft.hero_style || 'classic') === styleOpt.id;
+              return (
+                <button
+                  key={styleOpt.id}
+                  type="button"
+                  onClick={() => {
+                    playClickTick();
+                    updateDraft((prev) => ({ ...prev, hero_style: styleOpt.id }));
+                  }}
+                  className="p-3 rounded-xl text-start cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--kk-primary-soft)' : 'var(--kk-surface)',
+                    border: `1.5px solid ${active ? 'var(--kk-primary)' : 'var(--kk-border)'}`,
+                  }}
+                >
+                  <p className="text-xs font-bold" style={{ color: active ? 'var(--kk-primary)' : 'var(--kk-ink)' }}>
+                    {styleOpt.label}
+                  </p>
+                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+                    {styleOpt.hint}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              type="text"
+              maxLength={80}
+              value={layoutDraft.hero_title || ''}
+              onChange={(e) => updateDraft((prev) => ({ ...prev, hero_title: e.target.value }))}
+              placeholder="Custom poster title (leave blank for default)"
+              className="px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+            <input
+              type="text"
+              maxLength={140}
+              value={layoutDraft.hero_subtitle || ''}
+              onChange={(e) => updateDraft((prev) => ({ ...prev, hero_subtitle: e.target.value }))}
+              placeholder="Custom short subtitle (optional)"
+              className="px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)', border: '1px solid var(--kk-primary)' }}
+            >
+              <ImagePlus size={14} aria-hidden="true" />
+              <span>{uploadingHeroImg ? 'Uploading...' : 'Upload Top Poster Photo'}</span>
+              <input
+                type="file"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                className="sr-only"
+                disabled={uploadingHeroImg}
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  void handleHeroImageUpload(input.files?.[0]).finally(() => {
+                    input.value = '';
+                  });
+                }}
+              />
+            </label>
+            {layoutDraft.hero_image_url && (
+              <div className="flex items-center gap-2">
+                <img
+                  src={resolveAssetUrl(layoutDraft.hero_image_url)}
+                  alt="Custom Hero Poster"
+                  className="w-16 h-10 rounded-lg object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => updateDraft((prev) => ({ ...prev, hero_image_url: '' }))}
+                  className="text-xs underline cursor-pointer"
+                  style={{ color: 'var(--kk-status-red)' }}
+                >
+                  Use Default Photo
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="hero-linked-product" className="block text-[11px] font-semibold" style={{ color: 'var(--kk-ink)' }}>
+              Click Poster Image to Open Product (Optional — no extra buttons)
+            </label>
+            <select
+              id="hero-linked-product"
+              value={layoutDraft.hero_product_id || ''}
+              onChange={(e) => updateDraft((prev) => ({ ...prev, hero_product_id: e.target.value }))}
+              className="w-full sm:w-auto min-w-[240px] px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border-strong)', color: 'var(--kk-ink)' }}
+            >
+              <option value="">No product link (image only)</option>
+              {state.products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {pickText(p.name_i18n, lang)} · {formatINR(p.price_inr)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Home Offer Posters Builder (up to 3 linked products with Left/Right placement) */}
+        <div
+          className="p-4 rounded-2xl space-y-4"
+          style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}
+        >
+          <div>
+            <h3 className="text-sm font-bold" style={{ color: 'var(--kk-ink)' }}>
+              Home Offer Posters (Clickable Image — No Buttons)
+            </h3>
+            <p className="text-[11px] mt-0.5" style={{ color: 'var(--kk-ink-muted)' }}>
+              Upload a wide poster and link 1 to 3 items. Tapping the poster image (or its Left / Right side) opens that product directly with zero clutter buttons.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="text"
+              maxLength={70}
+              value={offerTitle}
+              onChange={(e) => setOfferTitle(e.target.value)}
+              placeholder="Offer headline (e.g. Weekend Fresh Deal)"
+              className="px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+            <input
+              type="text"
+              maxLength={24}
+              value={offerBadge}
+              onChange={(e) => setOfferBadge(e.target.value)}
+              placeholder="Badge (e.g. Save ₹30)"
+              className="px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+            <input
+              type="text"
+              maxLength={120}
+              value={offerSubtitle}
+              onChange={(e) => setOfferSubtitle(e.target.value)}
+              placeholder="Short offer note (optional)"
+              className="px-3 py-2 rounded-xl text-xs"
+              style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)', border: '1px solid var(--kk-primary)' }}
+            >
+              <ImagePlus size={14} aria-hidden="true" />
+              <span>{uploadingOfferImg ? 'Uploading...' : offerPosterUrl ? 'Change Offer Poster' : 'Upload Offer Poster'}</span>
+              <input
+                type="file"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
+                className="sr-only"
+                disabled={uploadingOfferImg}
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  void handleOfferImageUpload(input.files?.[0]).finally(() => {
+                    input.value = '';
+                  });
+                }}
+              />
+            </label>
+            {offerPosterUrl && (
+              <img
+                src={resolveAssetUrl(offerPosterUrl)}
+                alt="Offer poster preview"
+                className="h-12 w-24 rounded-xl object-cover"
+                style={{ border: '1px solid var(--kk-border)' }}
+              />
+            )}
+          </div>
+
+          <div
+            className="p-3 rounded-xl space-y-2.5"
+            style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+          >
+            <p className="text-[11px] font-semibold" style={{ color: 'var(--kk-ink)' }}>
+              Link Products ({offerLinks.length}/3)
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={offerPickProductId}
+                onChange={(e) => setOfferPickProductId(e.target.value)}
+                className="flex-1 min-w-[160px] px-2.5 py-2 rounded-xl text-xs"
+                style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
+              >
+                {state.products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {pickText(p.name_i18n, lang)} (₹{p.price_inr})
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex rounded-xl p-0.5" style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)' }}>
+                {(['left', 'right'] as const).map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => setOfferPickSide(side)}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold capitalize cursor-pointer"
+                    style={{
+                      backgroundColor: offerPickSide === side ? 'var(--kk-primary)' : 'transparent',
+                      color: offerPickSide === side ? 'var(--kk-primary-contrast)' : 'var(--kk-ink-muted)',
+                    }}
+                  >
+                    {side} Side
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={offerLinks.length >= 3}
+                onClick={handleAddOfferLink}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-45"
+                style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+              >
+                <Plus size={13} /> Link Item
+              </button>
+            </div>
+
+            {offerLinks.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {offerLinks.map((lnk) => {
+                  const prod = state.products.find((p) => p.id === lnk.product_id);
+                  return (
+                    <span
+                      key={lnk.product_id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
+                      style={{ backgroundColor: 'var(--kk-primary-soft)', color: 'var(--kk-primary)' }}
+                    >
+                      <span>{prod ? pickText(prod.name_i18n, lang) : lnk.product_id}</span>
+                      <span className="uppercase text-[9px] px-1.5 py-0.5 rounded bg-white/70">
+                        {lnk.side}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOfferLinks((prev) => prev.filter((x) => x.product_id !== lnk.product_id))
+                        }
+                        className="cursor-pointer font-bold"
+                        aria-label="Remove linked product"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handlePublishOfferPoster}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+            style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>Add &amp; Publish Offer Poster</span>
+          </button>
+
+          {(layoutDraft.home_offers || []).length > 0 && (
+            <div className="space-y-2 pt-2" style={{ borderTop: '1px solid var(--kk-border)' }}>
+              <p className="text-xs font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                Published Offer Posters ({(layoutDraft.home_offers || []).length})
+              </p>
+              <div className="space-y-2">
+                {(layoutDraft.home_offers || []).map((offer) => (
+                  <div
+                    key={offer.id}
+                    className="p-2.5 rounded-xl flex items-center justify-between gap-3 text-xs"
+                    style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)' }}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {offer.poster_image_url && (
+                        <img
+                          src={resolveAssetUrl(offer.poster_image_url)}
+                          alt={offer.title}
+                          className="w-12 h-9 rounded-lg object-cover shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
+                          {offer.title}
+                        </p>
+                        <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
+                          {offer.links.length} linked item{offer.links.length === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextLayout = normalizeLayoutConfig({
+                            ...layoutDraft,
+                            home_offers: (layoutDraft.home_offers || []).map((o) =>
+                              o.id === offer.id ? { ...o, is_active: !o.is_active } : o
+                            ),
+                          });
+                          setLayoutDraft(nextLayout);
+                          setLayoutDirty(false);
+                          void exec(() => adminUpdateConfig({ layout: nextLayout }), 'Offer visibility updated.');
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: offer.is_active ? 'var(--kk-status-green-soft)' : 'var(--kk-surface-muted)',
+                          color: offer.is_active ? 'var(--kk-status-green)' : 'var(--kk-ink-muted)',
+                        }}
+                      >
+                        {offer.is_active ? 'Shown' : 'Hidden'}
+                      </button>
+                      <HoldConfirmButton
+                        label={`Hold to delete ${offer.title}`}
+                        holdingLabel="Hold..."
+                        holdMs={950}
+                        onConfirm={() => {
+                          const nextLayout = normalizeLayoutConfig({
+                            ...layoutDraft,
+                            home_offers: (layoutDraft.home_offers || []).filter((o) => o.id !== offer.id),
+                          });
+                          setLayoutDraft(nextLayout);
+                          setLayoutDirty(false);
+                          void exec(() => adminUpdateConfig({ layout: nextLayout }), 'Offer poster deleted.');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold"
+                        style={{ backgroundColor: 'var(--kk-status-red-soft)', color: 'var(--kk-status-red)' }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        <span>Hold</span>
+                      </HoldConfirmButton>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
       </>
