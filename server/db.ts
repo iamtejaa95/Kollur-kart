@@ -463,21 +463,16 @@ export class NeonDatabase {
 
     if (Number(countRes.rows[0]?.cnt || 0) === 0) {
       await this.withTransaction(async (client) => {
-        for (let i = 0; i < seed.shops.length; i++) {
-          const shop = seed.shops[i];
-          const inside = ensurePointInsideComplex(shop.complex_id, { lat: shop.lat, lng: shop.lng }, i);
-          const upiId = isValidUpiId(shop.upi_id)
-            ? shop.upi_id
-            : `${shop.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}@okicici`;
-          await client.query(
-            `INSERT INTO shops (
-              id, name_i18n, complex_id, lat, lng, map_x, map_y, category, fulfillment_mode,
-              is_open, is_approved, trial_ends_at, commission_pct, sla_miss_count,
-              owner_phone, upi_id, upi_name, holiday_note, open_time, close_time
-            ) VALUES (
-              $1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
-            ) ON CONFLICT (id) DO NOTHING`,
-            [
+        if (seed.shops.length > 0) {
+          const cols = 20;
+          const shopValues: unknown[] = [];
+          const shopPlaceholders = seed.shops.map((shop, i) => {
+            const inside = ensurePointInsideComplex(shop.complex_id, { lat: shop.lat, lng: shop.lng }, i);
+            const upiId = isValidUpiId(shop.upi_id)
+              ? shop.upi_id
+              : `${shop.id.replace(/[^a-z0-9]/gi, '').toLowerCase()}@okicici`;
+            const base = i * cols;
+            shopValues.push(
               shop.id,
               JSON.stringify(shop.name_i18n),
               shop.complex_id,
@@ -497,30 +492,49 @@ export class NeonDatabase {
               shop.upi_name || shop.name_i18n.en,
               shop.holiday_note || null,
               isValidTimeHHMM(shop.open_time) ? shop.open_time : null,
-              isValidTimeHHMM(shop.close_time) ? shop.close_time : null,
-            ]
+              isValidTimeHHMM(shop.close_time) ? shop.close_time : null
+            );
+            return `($${base + 1},$${base + 2}::jsonb,$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15},$${base + 16},$${base + 17},$${base + 18},$${base + 19},$${base + 20})`;
+          });
+          await client.query(
+            `INSERT INTO shops (
+              id, name_i18n, complex_id, lat, lng, map_x, map_y, category, fulfillment_mode,
+              is_open, is_approved, trial_ends_at, commission_pct, sla_miss_count,
+              owner_phone, upi_id, upi_name, holiday_note, open_time, close_time
+            ) VALUES ${shopPlaceholders.join(',')} ON CONFLICT (id) DO NOTHING`,
+            shopValues
           );
         }
 
-        for (const r of seed.riders) {
+        if (seed.riders.length > 0) {
+          const cols = 6;
+          const riderValues: unknown[] = [];
+          const riderPlaceholders = seed.riders.map((r, i) => {
+            const base = i * cols;
+            riderValues.push(
+              r.id,
+              r.name,
+              r.phone_e164,
+              JSON.stringify(r.assigned_complex_ids),
+              r.cash_limit_inr,
+              r.is_active
+            );
+            return `($${base + 1},$${base + 2},$${base + 3},$${base + 4}::jsonb,$${base + 5},$${base + 6})`;
+          });
           await client.query(
             `INSERT INTO riders (id, name, phone_e164, assigned_complex_ids, cash_limit_inr, is_active)
-             VALUES ($1,$2,$3,$4::jsonb,$5,$6)
+             VALUES ${riderPlaceholders.join(',')}
              ON CONFLICT (id) DO NOTHING`,
-            [r.id, r.name, r.phone_e164, JSON.stringify(r.assigned_complex_ids), r.cash_limit_inr, r.is_active]
+            riderValues
           );
         }
 
-        for (const p of seed.products) {
-          await client.query(
-            `INSERT INTO products (
-              id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr,
-              is_combo, combo_items, in_stock, low_stock, is_milk, monthly_sub_price_inr,
-              is_restricted_blocked, thumb_url, description, likes_count
-            ) VALUES (
-              $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17
-            ) ON CONFLICT (id) DO NOTHING`,
-            [
+        if (seed.products.length > 0) {
+          const cols = 17;
+          const prodValues: unknown[] = [];
+          const prodPlaceholders = seed.products.map((p, i) => {
+            const base = i * cols;
+            prodValues.push(
               p.id,
               p.shop_id,
               JSON.stringify(p.name_i18n),
@@ -537,14 +551,23 @@ export class NeonDatabase {
               Boolean(p.is_restricted_blocked),
               p.thumb_url,
               p.description ?? null,
-              p.likes_count ?? 0,
-            ]
+              p.likes_count ?? 0
+            );
+            return `($${base + 1},$${base + 2},$${base + 3}::jsonb,$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9}::jsonb,$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15},$${base + 16},$${base + 17})`;
+          });
+          await client.query(
+            `INSERT INTO products (
+              id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr,
+              is_combo, combo_items, in_stock, low_stock, is_milk, monthly_sub_price_inr,
+              is_restricted_blocked, thumb_url, description, likes_count
+            ) VALUES ${prodPlaceholders.join(',')} ON CONFLICT (id) DO NOTHING`,
+            prodValues
           );
         }
       });
     }
 
-    if (Number(allowRes.rows[0]?.cnt || 0) === 0) {
+    if (Number(allowRes.rows[0]?.cnt || 0) === 0 && seed.staff_allowlist.length > 0) {
       const defaultCodes: Record<string, string> = {
         '+919030197951': '9963',
         '+919848022334': 'shop1',
@@ -552,10 +575,40 @@ export class NeonDatabase {
         '+919848033445': 'rider1',
         '+919848033446': 'rider2',
       };
-      for (const entry of seed.staff_allowlist) {
-        const rawCode = entry.login_code || defaultCodes[entry.phone_e164] || null;
-        await this.upsertAllowlist(entry, rawCode || undefined);
-      }
+      const cols = 9;
+      const allowValues: unknown[] = [];
+      const allowPlaceholders = seed.staff_allowlist.map((entry, i) => {
+        const rawCode = (entry.login_code || defaultCodes[entry.phone_e164] || '').trim();
+        const base = i * cols;
+        allowValues.push(
+          entry.phone_e164,
+          entry.role,
+          entry.shop_id ?? null,
+          entry.rider_id ?? null,
+          entry.label,
+          entry.approved_by,
+          entry.is_active,
+          rawCode ? hashSecretCode(rawCode) : null,
+          rawCode ? encryptText(rawCode, this.masterSecret) : null
+        );
+        return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},NOW())`;
+      });
+      await this.query(
+        `INSERT INTO staff_allowlist (
+          phone_e164, role, shop_id, rider_id, label, approved_by, is_active,
+          login_code_hash, login_code_enc, updated_at
+        ) VALUES ${allowPlaceholders.join(',')}
+        ON CONFLICT (phone_e164) DO UPDATE SET
+          role = EXCLUDED.role,
+          shop_id = EXCLUDED.shop_id,
+          rider_id = EXCLUDED.rider_id,
+          label = EXCLUDED.label,
+          is_active = EXCLUDED.is_active,
+          login_code_hash = COALESCE(EXCLUDED.login_code_hash, staff_allowlist.login_code_hash),
+          login_code_enc = COALESCE(EXCLUDED.login_code_enc, staff_allowlist.login_code_enc),
+          updated_at = NOW()`,
+        allowValues
+      );
     }
   }
 
@@ -571,24 +624,43 @@ export class NeonDatabase {
         this.query('SELECT * FROM riders ORDER BY id ASC'),
         this.query('SELECT * FROM products ORDER BY sort_order DESC, created_at DESC'),
         this.query('SELECT * FROM staff_allowlist ORDER BY role ASC, label ASC'),
-        this.query(`
-          SELECT
-            o.*,
-            COALESCE(
-              (SELECT jsonb_agg(oi ORDER BY oi.id ASC) FROM order_items oi WHERE oi.order_id = o.id),
-              '[]'::jsonb
-            ) AS items,
-            COALESCE(
-              (SELECT jsonb_agg(oe ORDER BY oe.created_at ASC, oe.id ASC) FROM order_events oe WHERE oe.order_id = o.id),
-              '[]'::jsonb
-            ) AS events
-          FROM orders o
-          ORDER BY o.created_at DESC
-          LIMIT 250
-        `),
+        this.query('SELECT * FROM orders ORDER BY created_at DESC LIMIT 250'),
         this.query('SELECT * FROM cash_ledger ORDER BY created_at DESC LIMIT 250'),
         this.query('SELECT * FROM milk_subscriptions ORDER BY created_at DESC LIMIT 200'),
       ]);
+
+    const orderIds = ordersRes.rows.map((r) => String(r.id));
+    if (orderIds.length > 0) {
+      const [itemsRes, eventsRes] = await Promise.all([
+        this.query(
+          'SELECT * FROM order_items WHERE order_id = ANY($1::text[]) ORDER BY id ASC',
+          [orderIds]
+        ),
+        this.query(
+          'SELECT * FROM order_events WHERE order_id = ANY($1::text[]) ORDER BY created_at ASC, id ASC',
+          [orderIds]
+        ),
+      ]);
+      const itemsByOrder = new Map<string, pg.QueryResultRow[]>();
+      for (const row of itemsRes.rows) {
+        const oid = String(row.order_id);
+        const list = itemsByOrder.get(oid);
+        if (list) list.push(row);
+        else itemsByOrder.set(oid, [row]);
+      }
+      const eventsByOrder = new Map<string, pg.QueryResultRow[]>();
+      for (const row of eventsRes.rows) {
+        const oid = String(row.order_id);
+        const list = eventsByOrder.get(oid);
+        if (list) list.push(row);
+        else eventsByOrder.set(oid, [row]);
+      }
+      for (const orderRow of ordersRes.rows) {
+        const oid = String(orderRow.id);
+        orderRow.items = itemsByOrder.get(oid) ?? [];
+        orderRow.events = eventsByOrder.get(oid) ?? [];
+      }
+    }
 
     const rawCfg = cfgRes.rows[0]?.data || DEFAULT_CONFIG;
     const config: PlatformConfig = {
@@ -809,14 +881,16 @@ export class NeonDatabase {
   }
 
   async findOrderByIdempotency(key: string): Promise<Order | null> {
-    const res = await this.query(
-      `SELECT o.*,
-        COALESCE((SELECT jsonb_agg(oi ORDER BY oi.id ASC) FROM order_items oi WHERE oi.order_id = o.id), '[]'::jsonb) AS items,
-        COALESCE((SELECT jsonb_agg(oe ORDER BY oe.created_at ASC) FROM order_events oe WHERE oe.order_id = o.id), '[]'::jsonb) AS events
-       FROM orders o WHERE o.idempotency_key = $1`,
-      [key]
-    );
-    return res.rows[0] ? this.mapOrderRow(res.rows[0]) : null;
+    const res = await this.query('SELECT * FROM orders WHERE idempotency_key = $1 LIMIT 1', [key]);
+    const row = res.rows[0];
+    if (!row) return null;
+    const [itemsRes, eventsRes] = await Promise.all([
+      this.query('SELECT * FROM order_items WHERE order_id = $1 ORDER BY id ASC', [row.id]),
+      this.query('SELECT * FROM order_events WHERE order_id = $1 ORDER BY created_at ASC, id ASC', [row.id]),
+    ]);
+    row.items = itemsRes.rows;
+    row.events = eventsRes.rows;
+    return this.mapOrderRow(row);
   }
 
   async insertOrderAtomic(order: Order): Promise<void> {
@@ -870,11 +944,12 @@ export class NeonDatabase {
           order.created_at,
         ]
       );
-      for (const item of order.items) {
-        await client.query(
-          `INSERT INTO order_items (id, order_id, product_id, title_snapshot, unit_label, unit_price_inr, qty, status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [
+      if (order.items.length > 0) {
+        const cols = 8;
+        const itemValues: unknown[] = [];
+        const itemPlaceholders = order.items.map((item, i) => {
+          const base = i * cols;
+          itemValues.push(
             item.id,
             order.id,
             item.product_id,
@@ -882,15 +957,28 @@ export class NeonDatabase {
             item.unit_label,
             item.unit_price_inr,
             item.qty,
-            item.status,
-          ]
+            item.status
+          );
+          return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8})`;
+        });
+        await client.query(
+          `INSERT INTO order_items (id, order_id, product_id, title_snapshot, unit_label, unit_price_inr, qty, status)
+           VALUES ${itemPlaceholders.join(',')}`,
+          itemValues
         );
       }
-      for (const ev of order.events) {
+      if (order.events.length > 0) {
+        const cols = 5;
+        const evValues: unknown[] = [];
+        const evPlaceholders = order.events.map((ev, i) => {
+          const base = i * cols;
+          evValues.push(ev.id, order.id, ev.status, ev.note, ev.created_at);
+          return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5})`;
+        });
         await client.query(
           `INSERT INTO order_events (id, order_id, status, note, created_at)
-           VALUES ($1,$2,$3,$4,$5)`,
-          [ev.id, order.id, ev.status, ev.note, ev.created_at]
+           VALUES ${evPlaceholders.join(',')}`,
+          evValues
         );
       }
     });
@@ -943,14 +1031,32 @@ export class NeonDatabase {
           order.rating ? JSON.stringify(order.rating) : null,
         ]
       );
-      for (const item of order.items) {
-        await client.query('UPDATE order_items SET status = $2 WHERE id = $1', [item.id, item.status]);
+      if (order.items.length > 0) {
+        const itemValues: unknown[] = [];
+        const itemTuples = order.items.map((item, i) => {
+          const base = i * 2;
+          itemValues.push(item.id, item.status);
+          return `($${base + 1}, $${base + 2})`;
+        });
+        await client.query(
+          `UPDATE order_items AS oi
+           SET status = v.status
+           FROM (VALUES ${itemTuples.join(',')}) AS v(id, status)
+           WHERE oi.id = v.id`,
+          itemValues
+        );
       }
-      for (const ev of order.events) {
+      if (order.events.length > 0) {
+        const evValues: unknown[] = [];
+        const evPlaceholders = order.events.map((ev, i) => {
+          const base = i * 5;
+          evValues.push(ev.id, order.id, ev.status, ev.note, ev.created_at);
+          return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5})`;
+        });
         await client.query(
           `INSERT INTO order_events (id, order_id, status, note, created_at)
-           VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING`,
-          [ev.id, order.id, ev.status, ev.note, ev.created_at]
+           VALUES ${evPlaceholders.join(',')} ON CONFLICT (id) DO NOTHING`,
+          evValues
         );
       }
       if (ledgerEntry) {
@@ -979,14 +1085,45 @@ export class NeonDatabase {
   }
 
   async upsertShop(shop: Shop): Promise<void> {
+    await this.upsertShopsBatch([shop]);
+  }
+
+  async upsertShopsBatch(shops: Shop[]): Promise<void> {
+    if (shops.length === 0) return;
+    const cols = 20;
+    const values: unknown[] = [];
+    const placeholders = shops.map((shop, i) => {
+      const base = i * cols;
+      values.push(
+        shop.id,
+        JSON.stringify(shop.name_i18n),
+        shop.complex_id,
+        shop.lat,
+        shop.lng,
+        shop.map_x,
+        shop.map_y,
+        shop.category,
+        shop.fulfillment_mode,
+        shop.is_open,
+        shop.is_approved,
+        shop.trial_ends_at,
+        shop.commission_pct,
+        shop.sla_miss_count,
+        shop.owner_phone,
+        shop.upi_id ?? null,
+        shop.upi_name ?? null,
+        shop.holiday_note ?? null,
+        shop.open_time ?? null,
+        shop.close_time ?? null
+      );
+      return `($${base + 1},$${base + 2}::jsonb,$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15},$${base + 16},$${base + 17},$${base + 18},$${base + 19},$${base + 20},NOW())`;
+    });
     await this.query(
       `INSERT INTO shops (
         id, name_i18n, complex_id, lat, lng, map_x, map_y, category, fulfillment_mode,
         is_open, is_approved, trial_ends_at, commission_pct, sla_miss_count,
         owner_phone, upi_id, upi_name, holiday_note, open_time, close_time, updated_at
-      ) VALUES (
-        $1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,NOW()
-      )
+      ) VALUES ${placeholders.join(',')}
       ON CONFLICT (id) DO UPDATE SET
         name_i18n = EXCLUDED.name_i18n,
         complex_id = EXCLUDED.complex_id,
@@ -1007,29 +1144,58 @@ export class NeonDatabase {
         open_time = EXCLUDED.open_time,
         close_time = EXCLUDED.close_time,
         updated_at = NOW()`,
-      [
-        shop.id,
-        JSON.stringify(shop.name_i18n),
-        shop.complex_id,
-        shop.lat,
-        shop.lng,
-        shop.map_x,
-        shop.map_y,
-        shop.category,
-        shop.fulfillment_mode,
-        shop.is_open,
-        shop.is_approved,
-        shop.trial_ends_at,
-        shop.commission_pct,
-        shop.sla_miss_count,
-        shop.owner_phone,
-        shop.upi_id ?? null,
-        shop.upi_name ?? null,
-        shop.holiday_note ?? null,
-        shop.open_time ?? null,
-        shop.close_time ?? null,
-      ]
+      values
     );
+  }
+
+  async updateOrdersRiderLocationBatch(
+    orderIds: string[],
+    riderLocation: NonNullable<Order['rider_location']>
+  ): Promise<void> {
+    if (orderIds.length === 0) return;
+    await this.query(
+      `UPDATE orders SET rider_location = $2::jsonb WHERE id = ANY($1::text[])`,
+      [orderIds, JSON.stringify(riderLocation)]
+    );
+  }
+
+  async syncOrdersStatusBatch(orders: Order[]): Promise<void> {
+    if (orders.length === 0) return;
+    await this.withTransaction(async (client) => {
+      const statusValues: unknown[] = [];
+      const statusTuples = orders.map((order, i) => {
+        const base = i * 2;
+        statusValues.push(order.id, order.status);
+        return `($${base + 1}, $${base + 2})`;
+      });
+      await client.query(
+        `UPDATE orders AS o
+         SET status = v.status
+         FROM (VALUES ${statusTuples.join(',')}) AS v(id, status)
+         WHERE o.id = v.id`,
+        statusValues
+      );
+
+      const evRows: Array<{ orderId: string; ev: OrderEvent }> = [];
+      for (const order of orders) {
+        for (const ev of order.events) {
+          evRows.push({ orderId: order.id, ev });
+        }
+      }
+      if (evRows.length > 0) {
+        const evValues: unknown[] = [];
+        const evPlaceholders = evRows.map(({ orderId, ev }, i) => {
+          const base = i * 5;
+          evValues.push(ev.id, orderId, ev.status, ev.note, ev.created_at);
+          return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5})`;
+        });
+        await client.query(
+          `INSERT INTO order_events (id, order_id, status, note, created_at)
+           VALUES ${evPlaceholders.join(',')} ON CONFLICT (id) DO NOTHING`,
+          evValues
+        );
+      }
+    });
   }
 
   async deleteShop(id: string): Promise<void> {
@@ -1071,32 +1237,16 @@ export class NeonDatabase {
   }
 
   async upsertProduct(p: ShopProduct): Promise<void> {
-    await this.query(
-      `INSERT INTO products (
-        id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr, discount_active,
-        is_combo, combo_items, in_stock, low_stock, stock_qty, is_milk, monthly_sub_price_inr,
-        is_restricted_blocked, thumb_url, description, likes_count
-      ) VALUES (
-        $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        name_i18n = EXCLUDED.name_i18n,
-        category = EXCLUDED.category,
-        unit_label = EXCLUDED.unit_label,
-        price_inr = EXCLUDED.price_inr,
-        mrp_inr = EXCLUDED.mrp_inr,
-        discount_active = EXCLUDED.discount_active,
-        is_combo = EXCLUDED.is_combo,
-        combo_items = EXCLUDED.combo_items,
-        in_stock = EXCLUDED.in_stock,
-        low_stock = EXCLUDED.low_stock,
-        stock_qty = EXCLUDED.stock_qty,
-        is_milk = EXCLUDED.is_milk,
-        monthly_sub_price_inr = EXCLUDED.monthly_sub_price_inr,
-        thumb_url = EXCLUDED.thumb_url,
-        description = EXCLUDED.description,
-        likes_count = EXCLUDED.likes_count`,
-      [
+    await this.upsertProductsBatch([p]);
+  }
+
+  async upsertProductsBatch(products: ShopProduct[]): Promise<void> {
+    if (products.length === 0) return;
+    const cols = 19;
+    const values: unknown[] = [];
+    const placeholders = products.map((p, i) => {
+      const base = i * cols;
+      values.push(
         p.id,
         p.shop_id,
         JSON.stringify(p.name_i18n),
@@ -1115,8 +1265,34 @@ export class NeonDatabase {
         Boolean(p.is_restricted_blocked),
         p.thumb_url,
         p.description ?? null,
-        p.likes_count ?? 0,
-      ]
+        p.likes_count ?? 0
+      );
+      return `($${base + 1},$${base + 2},$${base + 3}::jsonb,$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10}::jsonb,$${base + 11},$${base + 12},$${base + 13},$${base + 14},$${base + 15},$${base + 16},$${base + 17},$${base + 18},$${base + 19})`;
+    });
+    await this.query(
+      `INSERT INTO products (
+        id, shop_id, name_i18n, category, unit_label, price_inr, mrp_inr, discount_active,
+        is_combo, combo_items, in_stock, low_stock, stock_qty, is_milk, monthly_sub_price_inr,
+        is_restricted_blocked, thumb_url, description, likes_count
+      ) VALUES ${placeholders.join(',')}
+      ON CONFLICT (id) DO UPDATE SET
+        name_i18n = EXCLUDED.name_i18n,
+        category = EXCLUDED.category,
+        unit_label = EXCLUDED.unit_label,
+        price_inr = EXCLUDED.price_inr,
+        mrp_inr = EXCLUDED.mrp_inr,
+        discount_active = EXCLUDED.discount_active,
+        is_combo = EXCLUDED.is_combo,
+        combo_items = EXCLUDED.combo_items,
+        in_stock = EXCLUDED.in_stock,
+        low_stock = EXCLUDED.low_stock,
+        stock_qty = EXCLUDED.stock_qty,
+        is_milk = EXCLUDED.is_milk,
+        monthly_sub_price_inr = EXCLUDED.monthly_sub_price_inr,
+        thumb_url = EXCLUDED.thumb_url,
+        description = EXCLUDED.description,
+        likes_count = EXCLUDED.likes_count`,
+      values
     );
   }
 

@@ -888,11 +888,11 @@ function runAutoRejectSweep(): boolean {
   if (changed) {
     saveDatabaseLocal(db);
     if (neonDb.isConnected()) {
-      for (const ord of updatedOrders) {
-        void neonDb.syncOrderSnapshot(ord).catch(() => {});
+      if (updatedOrders.length > 0) {
+        void neonDb.syncOrdersStatusBatch(updatedOrders).catch(() => {});
       }
-      for (const sh of updatedShops) {
-        void neonDb.upsertShop(sh).catch(() => {});
+      if (updatedShops.length > 0) {
+        void neonDb.upsertShopsBatch(updatedShops).catch(() => {});
       }
     }
   }
@@ -2019,14 +2019,12 @@ async function startServer() {
     }
 
     if (pendingStockUpdates.length > 0) {
-      for (const updatedProd of pendingStockUpdates) {
-        const idx = db.products.findIndex((p) => p.id === updatedProd.id);
-        if (idx >= 0) db.products[idx] = updatedProd;
-        if (neonDb.isConnected()) {
-          void neonDb.upsertProduct(updatedProd).catch(() => {});
-        }
-        void supabaseMirror.syncProduct(updatedProd);
+      const stockById = new Map(pendingStockUpdates.map((u) => [u.id, u]));
+      db.products = db.products.map((p) => stockById.get(p.id) ?? p);
+      if (neonDb.isConnected()) {
+        void neonDb.upsertProductsBatch(pendingStockUpdates).catch(() => {});
       }
+      void supabaseMirror.syncProductsBatch(pendingStockUpdates);
       invalidateStateCache();
     }
 
@@ -2671,8 +2669,10 @@ async function startServer() {
       ) {
         order.rider_location = riderLocation;
         updatedOrderIds.push(order.id);
-        if (neonDb.isConnected()) void neonDb.syncOrderSnapshot(order).catch(() => {});
       }
+    }
+    if (updatedOrderIds.length > 0 && neonDb.isConnected()) {
+      void neonDb.updateOrdersRiderLocationBatch(updatedOrderIds, riderLocation).catch(() => {});
     }
     saveDatabaseLocal(db);
     res.json({ ok: true, rider_id: riderId, location: riderLocation, rider_location: riderLocation, updated_order_ids: updatedOrderIds });
@@ -3015,10 +3015,9 @@ async function startServer() {
     }
     db.products = [...created, ...db.products];
     if (neonDb.isConnected()) {
-      for (const p of created) {
-        await neonDb.upsertProduct(p).catch(() => {});
-      }
+      await neonDb.upsertProductsBatch(created).catch(() => {});
     }
+    void supabaseMirror.syncProductsBatch(created);
     saveDatabaseLocal(db);
     res.status(201).json({ products: created, skipped });
   });

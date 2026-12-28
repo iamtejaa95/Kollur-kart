@@ -99,7 +99,7 @@ export function ReceiptSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Receipt ${order.order_code}`}
@@ -110,7 +110,7 @@ export function ReceiptSheet({
         onClick={onClose}
       />
       <div
-        className="relative z-10 w-full sm:max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+        className="relative z-10 w-full max-w-md max-h-[86dvh] flex flex-col overflow-hidden rounded-3xl kk-card-morph-in"
         style={{
           backgroundColor: 'var(--kk-surface)',
           border: '1px solid var(--kk-border)',

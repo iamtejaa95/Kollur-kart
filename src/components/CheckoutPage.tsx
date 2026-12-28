@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Banknote,
@@ -292,7 +293,7 @@ export function CheckoutPage({
   return (
     <>
       <section
-        className="relative max-w-2xl mx-auto pb-28 kk-page-enter"
+        className="relative max-w-2xl mx-auto pb-2 kk-page-enter"
         aria-label="Checkout"
       >
         <CelebrationBurst activeKey={burstKey} />
@@ -1004,56 +1005,60 @@ export function CheckoutPage({
         </div>
       </section>
 
-      {/* Fixed Bottom Place Order Bar anchored to viewport with seamless fade */}
-      <div
-        className="fixed bottom-0 inset-x-0 z-40 px-4 pt-5 pb-3 pb-safe pointer-events-none"
-        style={{
-          background: 'linear-gradient(0deg, var(--kk-canvas) 62%, transparent 100%)',
-        }}
-      >
-        <div className="max-w-2xl mx-auto pointer-events-auto">
-          <button
-            type="button"
-            disabled={isSubmitting || uploadingProof || !addressCheck.valid || !upiReadyToProceed}
-            onClick={() => {
-              playClickTick();
-              onPlaceOrder({
-                doorPayMode: isUpiSelected ? 'upi' : 'cash',
-                ...(isUpiSelected ? { upiApp: selectedUpiApp } : {}),
-                ...(isUpiSelected && paymentScreenshotUrl
-                  ? { paymentScreenshotUrl }
-                  : {}),
-                bookedNoteInr: !isUpiSelected ? selectedNote ?? bill.totalInr : null,
-                couponCode: bill.appliedCoupon?.code ?? '',
-                deliverySlot,
-                deliveryInstructions: instructions,
-                deliveryNote: deliveryNote.trim(),
-              });
-            }}
-            className="w-full min-h-[54px] py-3.5 px-6 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
+      {/* Fixed Bottom Place Order Bar portaled to body so it always floats cleanly above the viewport bottom */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed bottom-0 inset-x-0 z-40 px-4 pt-4 pb-3 pb-safe pointer-events-none"
             style={{
-              background: 'var(--kk-cart-cta-bg)',
-              color: 'var(--kk-cart-cta-ink)',
-              boxShadow: 'var(--kk-shadow-dock)',
+              background: 'linear-gradient(0deg, var(--kk-canvas) 62%, transparent 100%)',
             }}
           >
-            <span>
-              {isSubmitting
-                ? dict.placingOrder
-                : uploadingProof
-                  ? 'Uploading screenshot...'
-                  : isUpiSelected
-                    ? upiReadyToProceed
-                      ? 'Proceed to Order'
-                      : `Pay via ${activeUpiMeta.shortLabel} first`
-                    : dict.placeOrder}
-            </span>
-            <span dir="ltr" className="tabular-nums font-display text-base">
-              {formatINR(bill.totalInr)}
-            </span>
-          </button>
-        </div>
-      </div>
+            <div className="max-w-2xl mx-auto pointer-events-auto">
+              <button
+                type="button"
+                disabled={isSubmitting || uploadingProof || !addressCheck.valid || !upiReadyToProceed}
+                onClick={() => {
+                  playClickTick();
+                  onPlaceOrder({
+                    doorPayMode: isUpiSelected ? 'upi' : 'cash',
+                    ...(isUpiSelected ? { upiApp: selectedUpiApp } : {}),
+                    ...(isUpiSelected && paymentScreenshotUrl
+                      ? { paymentScreenshotUrl }
+                      : {}),
+                    bookedNoteInr: !isUpiSelected ? selectedNote ?? bill.totalInr : null,
+                    couponCode: bill.appliedCoupon?.code ?? '',
+                    deliverySlot,
+                    deliveryInstructions: instructions,
+                    deliveryNote: deliveryNote.trim(),
+                  });
+                }}
+                className="w-full min-h-[54px] py-3.5 px-6 kk-morph-btn text-sm font-bold flex items-center justify-between cursor-pointer disabled:opacity-50"
+                style={{
+                  background: 'var(--kk-cart-cta-bg)',
+                  color: 'var(--kk-cart-cta-ink)',
+                  boxShadow: 'var(--kk-shadow-dock)',
+                }}
+              >
+                <span>
+                  {isSubmitting
+                    ? dict.placingOrder
+                    : uploadingProof
+                      ? 'Uploading screenshot...'
+                      : isUpiSelected
+                        ? upiReadyToProceed
+                          ? 'Proceed to Order'
+                          : `Pay via ${activeUpiMeta.shortLabel} first`
+                        : dict.placeOrder}
+                </span>
+                <span dir="ltr" className="tabular-nums font-display text-base">
+                  {formatINR(bill.totalInr)}
+                </span>
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

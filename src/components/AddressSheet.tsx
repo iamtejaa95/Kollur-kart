@@ -72,7 +72,7 @@ export function AddressSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Select delivery address"
@@ -84,11 +84,10 @@ export function AddressSheet({
       />
 
       <div
-        className="relative z-10 w-full sm:max-w-lg max-h-[88vh] overflow-y-auto p-6 pb-safe rounded-t-3xl kk-sheet-in flex flex-col justify-between gap-4"
+        className="relative z-10 w-full max-w-md max-h-[86dvh] overflow-y-auto p-6 rounded-3xl kk-card-morph-in flex flex-col justify-between gap-4"
         style={{
           backgroundColor: 'var(--kk-surface)',
           border: '1px solid var(--kk-border)',
-          borderBottom: 'none',
           boxShadow: 'var(--kk-shadow)',
         }}
       >
@@ -99,9 +98,6 @@ export function AddressSheet({
                 <MapPin size={18} style={{ color: inside ? 'var(--kk-primary)' : 'var(--kk-status-red)' }} aria-hidden="true" />
                 <span>{dict.deliveryComplexLabel}</span>
               </h2>
-              <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Kollur Double Bedroom (Complex 1–3) · Blocks 1 to 118 with floor & door number.
-              </p>
             </div>
             <button
               type="button"

@@ -14,6 +14,7 @@ export const CUSTOM_AUTH_PATHS = new Set<string>([
   '/api/auth/phone-email',
   '/api/auth/admin/direct',
   '/api/auth/admin/claim',
+  '/api/auth/admin/setup',
   '/api/auth/refresh',
   '/api/auth/logout',
   '/api/auth/me',

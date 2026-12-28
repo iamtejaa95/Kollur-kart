@@ -18,7 +18,11 @@ export function classifyConnectivityState(input: ConnectivityInput): Connectivit
   if (input.serverReachable) {
     return 'online';
   }
-  // While the device is connected to any network (Wi-Fi / 4G / 5G), never falsely show "No Connection".
-  // Treat temporary server slowness or cold-starts as soft reconnecting/waking state.
+  // When Wi-Fi/mobile reports connected (common in Android WebView) but BOTH our live server
+  // and the public internet probe fail, treat the device as genuinely offline.
+  if (input.internetProbeReachable === false && (input.consecutiveServerErrors ?? 0) >= 1) {
+    return 'offline';
+  }
+  // Public internet works — backend container is simply cold-starting or restarting.
   return 'server_waking';
 }

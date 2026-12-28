@@ -103,7 +103,7 @@ export function ProductDetailSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -116,7 +116,7 @@ export function ProductDetailSheet({
 
       <div
         data-coach="product-sheet"
-        className="relative z-10 w-full sm:max-w-lg max-h-[82dvh] sm:max-h-[88vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-picker-solid kk-card-morph-in"
+        className="relative z-10 w-full max-w-lg max-h-[85dvh] flex flex-col overflow-hidden rounded-3xl kk-picker-solid kk-card-morph-in"
         style={{
           boxShadow: 'var(--kk-shadow)',
         }}

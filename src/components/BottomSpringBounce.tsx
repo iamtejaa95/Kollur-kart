@@ -111,7 +111,7 @@ export function BottomSpringBounce({ children }: BottomSpringBounceProps) {
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
       style={{
-        transform: offsetY !== 0 ? `translate3d(0, ${offsetY}px, 0)` : 'translate3d(0, 0, 0)',
+        transform: offsetY !== 0 ? `translate3d(0, ${offsetY}px, 0)` : 'none',
         transition: dragging
           ? 'none'
           : 'transform 540ms cubic-bezier(0.22, 1.42, 0.36, 1)',

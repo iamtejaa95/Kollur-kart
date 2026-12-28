@@ -33,7 +33,7 @@ test('classifyConnectivityState returns server_waking (not offline) when interne
   );
 });
 
-test('classifyConnectivityState never reports offline while device has a network connection', () => {
+test('classifyConnectivityState returns offline when both server and internet probe fail', () => {
   assert.equal(
     classifyConnectivityState({
       navigatorOnline: true,
@@ -41,7 +41,7 @@ test('classifyConnectivityState never reports offline while device has a network
       internetProbeReachable: false,
       consecutiveServerErrors: 1,
     }),
-    'server_waking'
+    'offline'
   );
   assert.equal(
     classifyConnectivityState({
@@ -49,6 +49,15 @@ test('classifyConnectivityState never reports offline while device has a network
       serverReachable: false,
       internetProbeReachable: false,
       consecutiveServerErrors: 5,
+    }),
+    'offline'
+  );
+  assert.equal(
+    classifyConnectivityState({
+      navigatorOnline: true,
+      serverReachable: false,
+      internetProbeReachable: false,
+      consecutiveServerErrors: 0,
     }),
     'server_waking'
   );

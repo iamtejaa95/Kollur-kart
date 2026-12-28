@@ -65,29 +65,11 @@ export function sanitizeLiveApiBase(rawBase: string, isBrowserRuntime: boolean):
   return isBrowserRuntime ? DEFAULT_LIVE_API_BASE : '';
 }
 
-export function isLocalDevExpressOrigin(): boolean {
-  if (typeof window === 'undefined') return false;
-  const win = window as unknown as {
-    Capacitor?: { isNativePlatform?: () => boolean };
-    KollurNative?: unknown;
-  };
-  if (win.KollurNative || win.Capacitor?.isNativePlatform?.()) return false;
-  const { protocol, hostname, port } = window.location;
-  return (
-    (protocol === 'http:' || protocol === 'https:') &&
-    (hostname === 'localhost' || hostname === '127.0.0.1') &&
-    port === '3000'
-  );
-}
-
 const rawEnvApiBase = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
 ).trim();
 
-const API_BASE =
-  !rawEnvApiBase && isLocalDevExpressOrigin()
-    ? ''
-    : sanitizeLiveApiBase(rawEnvApiBase, typeof window !== 'undefined');
+const API_BASE = sanitizeLiveApiBase(rawEnvApiBase, typeof window !== 'undefined');
 
 export function getApiBaseUrl(): string {
   return API_BASE;
@@ -275,6 +257,8 @@ function resolveOfflineLogin(rawInput: string): {
 }
 
 function isHttpBusinessError(err: unknown): boolean {
+  // Real browser/APK runtimes are strictly online-only — never fall back to fake local state.
+  if (typeof window !== 'undefined') return true;
   if (err instanceof OfflineError || isStrictBrowserOffline()) return true;
   if (!(err instanceof Error)) return false;
   const status = (err as Error & { status?: number }).status;
@@ -427,29 +411,53 @@ export function refreshLatestGithubRelease(force = true): Promise<{
  */
 export async function probeRealInternet(): Promise<boolean> {
   if (isStrictBrowserOffline()) return false;
-  // First check our own live backend (works even when Google endpoints are blocked on some ISPs/DNS).
-  const ownOk = await checkServerHealth();
-  if (ownOk) return true;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer =
-    controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), 5000)
-      : null;
-  try {
-    await fetch('https://connectivitycheck.gstatic.com/generate_204', {
-      method: 'GET',
-      mode: 'no-cors',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    if (timer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(timer);
+  const gstaticProbe = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 4500)
+        : null;
+    try {
+      await fetch('https://connectivitycheck.gstatic.com/generate_204', {
+        method: 'GET',
+        mode: 'no-cors',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
     }
-  }
+  })();
+
+  const ownProbe = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 4500)
+        : null;
+    try {
+      const res = await fetch(resolveApiUrl('/api/health'), {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
+    }
+  })();
+
+  const results = await Promise.all([gstaticProbe, ownProbe]);
+  return results[0] || results[1];
 }
 
 export async function fetchAppState(): Promise<AppStatePayload> {
@@ -769,6 +777,14 @@ export function claimInitialAdminCode(
     method: 'POST',
     body: JSON.stringify({ phone: phoneOrCode, otp, new_code: newCode, confirm_code: confirmCode }),
   }).catch((err) => {
+    const status = err instanceof Error ? (err as Error & { status?: number }).status : undefined;
+    if (status === 404) {
+      const friendly = new Error(
+        'Admin PIN setup is not deployed on the live server yet. Redeploy the backend to enable first-time setup.'
+      ) as Error & { status?: number };
+      friendly.status = 404;
+      throw friendly;
+    }
     if (isHttpBusinessError(err)) throw err;
     if (!/^\d{4,12}$/.test(newCode.trim())) {
       throw new Error('Admin code must be 4 to 12 digits.');
@@ -829,7 +845,7 @@ export function refreshSessionToken(
     }
   };
 
-  if (refreshToken.startsWith('kk_rt_')) {
+  if (typeof window === 'undefined' && refreshToken.startsWith('kk_rt_')) {
     const restored = restoreLocalOfflineToken();
     if (restored) return Promise.resolve(restored);
   }

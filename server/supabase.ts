@@ -102,7 +102,13 @@ export const supabaseMirror = {
   },
 
   async syncProduct(product: ShopProduct): Promise<boolean> {
-    const baseRow = {
+    return this.syncProductsBatch([product]);
+  },
+
+  async syncProductsBatch(products: ShopProduct[]): Promise<boolean> {
+    if (!Array.isArray(products) || products.length === 0) return false;
+    const nowIso = new Date().toISOString();
+    const baseRows = products.map((product) => ({
       id: product.id,
       shop_id: product.shop_id,
       name_en: product.name_i18n?.en || 'Item',
@@ -114,20 +120,21 @@ export const supabaseMirror = {
       in_stock: product.in_stock,
       thumb_url: product.thumb_url,
       description: product.description ?? null,
-      updated_at: new Date().toISOString(),
-    };
+      updated_at: nowIso,
+    }));
     if (kkProductsSupportsDiscountColumn === false) {
-      return upsertRows('kk_products', [baseRow]);
+      return upsertRows('kk_products', baseRows);
     }
-    const okWithDiscount = await upsertRows('kk_products', [
-      { ...baseRow, discount_active: Boolean(product.discount_active) },
-    ]);
+    const okWithDiscount = await upsertRows(
+      'kk_products',
+      baseRows.map((row, idx) => ({ ...row, discount_active: Boolean(products[idx].discount_active) }))
+    );
     if (okWithDiscount) {
       kkProductsSupportsDiscountColumn = true;
       return true;
     }
     kkProductsSupportsDiscountColumn = false;
-    return upsertRows('kk_products', [baseRow]);
+    return upsertRows('kk_products', baseRows);
   },
 
   syncCategories(categories: CategoryItem[]): Promise<boolean> {

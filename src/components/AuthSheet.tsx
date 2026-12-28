@@ -275,7 +275,7 @@ export function AuthSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={showingSavedAccount ? 'Saved account' : 'Resident phone sign in'}
@@ -287,11 +287,10 @@ export function AuthSheet({
       />
 
       <div
-        className="relative z-10 w-full sm:max-w-lg max-h-[85vh] overflow-y-auto p-6 pb-safe rounded-t-3xl kk-sheet-in flex flex-col justify-between gap-4"
+        className="relative z-10 w-full max-w-md max-h-[86dvh] overflow-y-auto p-6 rounded-3xl kk-card-morph-in flex flex-col justify-between gap-4"
         style={{
           backgroundColor: 'var(--kk-surface)',
           border: '1px solid var(--kk-border)',
-          borderBottom: 'none',
           boxShadow: 'var(--kk-shadow)',
         }}
       >
@@ -309,15 +308,6 @@ export function AuthSheet({
                         ? 'Private Setup'
                         : 'Private Verification'}
               </h2>
-              {(showingSavedAccount || step === 'admin_setup' || step === 'admin_code') && (
-                <p className="text-xs mt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                  {showingSavedAccount
-                    ? 'You are signed in on this device and your details stay saved automatically.'
-                    : step === 'admin_setup'
-                      ? 'Choose a separate 4–12 digit security code.'
-                      : 'Enter your private security code to continue.'}
-                </p>
-              )}
             </div>
             <button
               type="button"
@@ -380,9 +370,6 @@ export function AuthSheet({
                   <span>{savedAddressSummary}</span>
                 </p>
               )}
-              <p className="text-[11px] pt-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                Signed in for up to 90 days automatically — no repeat OTP needed.
-              </p>
             </div>
           ) : (
             <div className="space-y-3.5">

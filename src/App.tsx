@@ -13,7 +13,6 @@ import {
   createMilkSubscription,
   fetchAppState,
   fetchCurrentSession,
-  getApiBaseUrl,
   logoutSession,
   placeOrderAtomic,
   probeRealInternet,
@@ -56,6 +55,7 @@ import { selectPrimaryConfirmedOrder } from './lib/orderProgress';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { PullToRefresh } from './components/PullToRefresh';
 import { BottomSpringBounce } from './components/BottomSpringBounce';
+import { NoInternetGate } from './components/NoInternetGate';
 import { ReceiptSheet } from './components/ReceiptSheet';
 import { RiderPortal } from './components/RiderPortal';
 import { SearchPage } from './components/SearchPage';
@@ -714,8 +714,6 @@ export default function App() {
   }, [session, portal, myOrderIds]);
 
   const handleRetryConnection = useCallback(async () => {
-    setIsOnline(true);
-    setServerWaking(false);
     setRetryingNet(true);
     try {
       await refreshState();
@@ -727,7 +725,6 @@ export default function App() {
   useEffect(() => {
     const handleOnline = () => {
       consecutiveNetErrRef.current = 0;
-      setIsOnline(true);
       void handleRetryConnection();
     };
     const handleOffline = () => {
@@ -838,9 +835,8 @@ export default function App() {
     const id = window.setInterval(() => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const elapsedMs = Date.now() - lastFullSyncAtRef.current;
-      // When pointing to remote Render backend, poll Supabase between Render syncs to reduce cold hits.
-      // When hitting same-origin local Express dev server, poll /api/state directly.
-      if (getApiBaseUrl() && elapsedMs < 28_000) {
+      // Poll Supabase between full live backend syncs to reduce cold hits (no localhost backend).
+      if (elapsedMs < 28_000) {
         void refreshDirectFromSupabase().then((ok) => {
           if (!ok && elapsedMs >= 10_000) {
             lastFullSyncAtRef.current = Date.now();
@@ -1407,6 +1403,13 @@ export default function App() {
         />
       )}
 
+      {!showLoader && !isOnline && (
+        <NoInternetGate
+          onRetry={() => void handleRetryConnection()}
+          checking={retryingNet}
+        />
+      )}
+
       {/* Clean Top Bar with deep olive-matcha frosted glass fade behind status bar */}
       <header
         className="sticky top-0 z-40 pt-safe kk-glass-bar kk-header-bar"
@@ -1511,7 +1514,7 @@ export default function App() {
       </header>
 
       {/* Dismissible In-App Update Banner (ONLY shown when a newer release version exists) */}
-      {shouldShowUpdateBanner && (
+      {shouldShowUpdateBanner && !checkoutOpen && (
         <UpdateBanner
           latestVersion={latestAppVer}
           updateUrl={state.config.app_update_url || 'https://github.com/iamtejaa95/Kollur-kart/releases/latest'}
@@ -1572,8 +1575,8 @@ export default function App() {
       {/* Main Content Workspace with elastic bottom spring rebounce */}
       <BottomSpringBounce>
       <main
-        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-10 ${
-          cartLinesCount > 0 && !checkoutOpen ? 'pb-24 md:pb-16' : 'pb-6 md:pb-8'
+        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 space-y-6 ${
+          portal === 'customer' && checkoutOpen ? 'pb-3' : 'pb-4'
         }`}
       >
         {portal !== 'customer' && session?.role !== 'admin' && (
@@ -1794,7 +1797,13 @@ export default function App() {
       {/* Subtle Brand Tagline Sign-Off Card (Option 3) */}
       <footer
         className={`mt-auto px-4 sm:px-6 pt-2 kk-footer-fade ${
-          cartLinesCount > 0 ? 'pb-48 md:pb-36' : 'pb-24 md:pb-8'
+          portal !== 'customer'
+            ? 'pb-6'
+            : checkoutOpen
+              ? 'pb-24'
+              : cartLinesCount > 0
+                ? 'pb-36 md:pb-24'
+                : 'pb-24 md:pb-8'
         }`}
       >
         <div

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bell,
   BellOff,
@@ -1174,23 +1175,13 @@ export function ShopkeeperPortal({
                         <X size={14} />
                       </button>
                     </div>
-                  ) : (
-                    <span className="text-[11px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                      Shows immediately to customers.
-                    </span>
-                  )}
+                  ) : null}
                 </div>
-                <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Larger photos are auto-resized cleanly.
-                </p>
               </div>
             </form>
           )}
 
-          {/* Multi-Item Catalog Grid — shows more items at a glance, tap any item for options popup */}
-          <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-            Tap any product to edit price, stock, description, category, or photo.
-          </p>
+          {/* Multi-Item Catalog Grid */}
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3">
             {visibleCatalog.map((prod) => {
               const title = pickText(prod.name_i18n, lang);
@@ -1613,9 +1604,9 @@ export function ShopkeeperPortal({
         const secLeft = getSlaRemainingSeconds(order.accept_deadline_at, nowMs);
         const isUpi = isUpiDoorMode(order.door_pay_mode);
         const customerTel = order.customer_phone ? `tel:${order.customer_phone.replace(/[^\d+]/g, '')}` : '';
-        return (
+        return createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label={`Order ${order.order_code} details`}
@@ -1623,7 +1614,7 @@ export function ShopkeeperPortal({
           >
             <div className="absolute inset-0 backdrop-blur-xs" style={{ backgroundColor: 'var(--kk-backdrop)' }} />
             <div
-              className="relative z-10 w-full sm:max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+              className="relative z-10 w-full max-w-lg max-h-[85dvh] flex flex-col overflow-hidden rounded-3xl kk-card-morph-in"
               style={{
                 backgroundColor: 'var(--kk-surface)',
                 border: '1px solid var(--kk-border)',
@@ -1883,7 +1874,8 @@ export function ShopkeeperPortal({
                   )}
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         );
       })()}
 
@@ -1910,9 +1902,9 @@ export function ShopkeeperPortal({
           mrpInr: candidateMrp,
           discountActive: draft.discountActive,
         });
-        return (
+        return createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label={`Edit ${pickText(prod.name_i18n, lang)}`}
@@ -1920,7 +1912,7 @@ export function ShopkeeperPortal({
           >
             <div className="absolute inset-0 backdrop-blur-xs" style={{ backgroundColor: 'var(--kk-backdrop)' }} />
             <div
-              className="relative z-10 w-full sm:max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl kk-sheet-in"
+              className="relative z-10 w-full max-w-md max-h-[85dvh] flex flex-col overflow-hidden rounded-3xl kk-card-morph-in"
               style={{
                 backgroundColor: 'var(--kk-surface)',
                 border: '1px solid var(--kk-border)',
@@ -2022,11 +2014,8 @@ export function ShopkeeperPortal({
                     </label>
                   </div>
                 </div>
-                <p className="text-[11px] -mt-1.5" style={{ color: 'var(--kk-ink-muted)' }}>
-                  Recommended photo size: <strong>square 1:1, 600×600 px</strong> (or 4:3, under 5 MB, JPG/PNG/WebP). Auto-resized cleanly.
-                </p>
 
-                {/* Price, MRP & Verified Discount Controls */}
+                {/* Price, MRP & Discount */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="modal-item-price" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
@@ -2087,10 +2076,10 @@ export function ShopkeeperPortal({
                             }));
                           }}
                         />
-                        <span>Show Verified Discount to Customers</span>
+                        <span>Offer Discount</span>
                       </label>
                       <span className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        3%–60% limit
+                        3%–60%
                       </span>
                     </div>
                     {draft.discountActive ? (
@@ -2144,11 +2133,7 @@ export function ShopkeeperPortal({
                             : modalDiscountCheck.error}
                         </p>
                       </>
-                    ) : (
-                      <p className="text-[11px]" style={{ color: 'var(--kk-ink-muted)' }}>
-                        Off — customers only see {formatINR(candidatePrice)} with no fake strikeout.
-                      </p>
-                    )}
+                    ) : null}
                   </div>
                   <div>
                     <label htmlFor="modal-item-unit" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
@@ -2167,7 +2152,7 @@ export function ShopkeeperPortal({
                   </div>
                   <div>
                     <label htmlFor="modal-item-stock-qty" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                      Stock Quantity (0 = Out, 1–5 = Low Auto)
+                      Stock Qty
                     </label>
                     <input
                       id="modal-item-stock-qty"
@@ -2178,7 +2163,7 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, stockQty: e.target.value } }))
                       }
-                      placeholder="Leave empty for manual toggle"
+                      placeholder="Optional"
                       className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
@@ -2324,46 +2309,49 @@ export function ShopkeeperPortal({
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         );
       })()}
 
-      {previewProofUrl && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Customer payment screenshot preview"
-          onClick={() => setPreviewProofUrl(null)}
-        >
-          <div className="absolute inset-0 bg-black/75" />
+      {previewProofUrl &&
+        createPortal(
           <div
-            className="relative z-10 max-w-sm w-full rounded-2xl overflow-hidden p-3 space-y-2"
-            style={{ backgroundColor: 'var(--kk-surface)' }}
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Customer payment screenshot preview"
+            onClick={() => setPreviewProofUrl(null)}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
-                Customer Payment Screenshot
-              </span>
-              <button
-                type="button"
-                aria-label="Close preview"
-                onClick={() => setPreviewProofUrl(null)}
-                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
-              >
-                <X size={14} />
-              </button>
+            <div className="absolute inset-0 bg-black/75" />
+            <div
+              className="relative z-10 max-w-sm w-full rounded-2xl overflow-hidden p-3 space-y-2"
+              style={{ backgroundColor: 'var(--kk-surface)' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold" style={{ color: 'var(--kk-ink)' }}>
+                  Payment Screenshot
+                </span>
+                <button
+                  type="button"
+                  aria-label="Close preview"
+                  onClick={() => setPreviewProofUrl(null)}
+                  className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                  style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink)' }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <img
+                src={resolveAssetUrl(previewProofUrl)}
+                alt="Customer UPI payment screenshot full preview"
+                className="w-full max-h-[70vh] object-contain rounded-xl"
+              />
             </div>
-            <img
-              src={resolveAssetUrl(previewProofUrl)}
-              alt="Customer UPI payment screenshot full preview"
-              className="w-full max-h-[70vh] object-contain rounded-xl"
-            />
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
