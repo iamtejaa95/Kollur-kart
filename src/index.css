@@ -1216,6 +1216,21 @@ html[lang="ur"] .kk-poster-word {
   animation: kkPageEnter 240ms var(--kk-ease-apple) backwards;
 }
 
+html,
+body,
+* {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 .kk-no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;

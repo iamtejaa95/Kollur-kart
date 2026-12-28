@@ -267,7 +267,12 @@ function isHttpBusinessError(err: unknown): boolean {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 35000;
 
-async function requestJson<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  options?: RequestInit,
+  retried = false,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
+): Promise<T> {
   if (isStrictBrowserOffline()) {
     throw new OfflineError();
   }
@@ -285,10 +290,21 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
   if (inMemoryAuthToken) {
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
+  const externalSignal = options?.signal ?? null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const onExternalAbort = () => {
+    controller?.abort();
+  };
+  if (controller && externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer =
     controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
       : null;
   let res: Response;
   const method = (options?.method || 'GET').toUpperCase();
@@ -296,18 +312,19 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
     res = await fetch(resolveApiUrl(url), {
       ...options,
       headers,
-      ...(controller && !options?.signal ? { signal: controller.signal } : {}),
+      ...(controller ? { signal: controller.signal } : {}),
     });
   } catch (err) {
     if (
       !retried &&
       method === 'GET' &&
       !isStrictBrowserOffline() &&
+      !externalSignal?.aborted &&
       !(err instanceof Error && err.name === 'AbortError') &&
       typeof window !== 'undefined'
     ) {
       await new Promise((r) => window.setTimeout(r, 600));
-      return requestJson<T>(url, options, true);
+      return requestJson<T>(url, options, true, timeoutMs);
     }
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('Server is taking a moment to respond. Please try again.');
@@ -316,6 +333,9 @@ async function requestJson<T>(url: string, options?: RequestInit, retried = fals
   } finally {
     if (timer !== null && typeof window !== 'undefined') {
       window.clearTimeout(timer);
+    }
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
     }
   }
   if (
@@ -460,10 +480,38 @@ export async function probeRealInternet(): Promise<boolean> {
   return results[0] || results[1];
 }
 
-export async function fetchAppState(): Promise<AppStatePayload> {
-  return readDeduper.run('app_state', async () => {
+let activeAppStateAbort: AbortController | null = null;
+
+export function abortPendingAppStateRequest(): void {
+  if (activeAppStateAbort) {
     try {
-      const data = await requestJson<AppStatePayload>('/api/state');
+      activeAppStateAbort.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    activeAppStateAbort = null;
+  }
+  readDeduper.delete('app_state');
+  readDeduper.delete('health');
+}
+
+export async function fetchAppState(opts?: {
+  forceFresh?: boolean;
+  timeoutMs?: number;
+}): Promise<AppStatePayload> {
+  if (opts?.forceFresh) {
+    abortPendingAppStateRequest();
+  }
+  return readDeduper.run('app_state', async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeAppStateAbort = controller;
+    try {
+      const data = await requestJson<AppStatePayload>(
+        '/api/state',
+        controller ? { signal: controller.signal } : undefined,
+        false,
+        opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+      );
       if (
         !data ||
         !Array.isArray(data.shops) ||
@@ -483,6 +531,10 @@ export async function fetchAppState(): Promise<AppStatePayload> {
         throw err instanceof Error ? err : new OfflineError();
       }
       return loadOfflineState();
+    } finally {
+      if (activeAppStateAbort === controller) {
+        activeAppStateAbort = null;
+      }
     }
   });
 }

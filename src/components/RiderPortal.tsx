@@ -54,9 +54,9 @@ export function RiderPortal({
   const [notice, setNotice] = useState<string | null>(null);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [gpsSharing, setGpsSharing] = useState(true);
+  const [gpsSharing, setGpsSharing] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<string>(
-    rider.last_location_at ? 'Live GPS ready' : 'Waiting for active accepted delivery'
+    rider.last_location_at ? 'Live GPS ready' : 'Tap GPS On to share live location'
   );
   const [liveCoords, setLiveCoords] = useState<RiderLocation | null>(
     typeof rider.last_lat === 'number' && typeof rider.last_lng === 'number'

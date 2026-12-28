@@ -97,3 +97,33 @@ test('InFlightDeduper runs concurrent calls once and clears on completion', asyn
   assert.equal(calls, 1);
   assert.equal(deduper.size(), 0);
 });
+
+test('InFlightDeduper delete and clear allow a fresh retry call to start immediately', async () => {
+  const deduper = new InFlightDeduper();
+  let calls = 0;
+  let resolveFirst!: (val: string) => void;
+  const first = deduper.run('app_state', () => {
+    calls += 1;
+    return new Promise<string>((resolve) => {
+      resolveFirst = resolve;
+    });
+  });
+  assert.equal(deduper.size(), 1);
+  deduper.delete('app_state');
+  assert.equal(deduper.size(), 0);
+  const second = await deduper.run('app_state', async () => {
+    calls += 1;
+    return 'fresh';
+  });
+  assert.equal(second, 'fresh');
+  assert.equal(calls, 2);
+  resolveFirst('stale');
+  assert.equal(await first, 'stale');
+  assert.equal(deduper.size(), 0);
+
+  deduper.run('a', () => new Promise<string>(() => {}));
+  deduper.run('b', () => new Promise<string>(() => {}));
+  assert.equal(deduper.size(), 2);
+  deduper.clear();
+  assert.equal(deduper.size(), 0);
+});

@@ -11,6 +11,7 @@ import {
   checkServerHealth,
   confirmOrderUpiPayment,
   createMilkSubscription,
+  abortPendingAppStateRequest,
   fetchAppState,
   fetchCurrentSession,
   logoutSession,
@@ -135,6 +136,7 @@ export default function App() {
   const [retryingNet, setRetryingNet] = useState(false);
   const consecutiveNetErrRef = useRef(0);
   const refreshInFlightRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   const [coldOpenPromptHandled, setColdOpenPromptHandled] = useState(false);
   const [nativeHydrated, setNativeHydrated] = useState<boolean>(() => readSavedSession() !== null);
 
@@ -643,11 +645,22 @@ export default function App() {
     void registerNotificationServiceWorker();
   }, []);
 
-  const refreshState = useCallback(async () => {
-    if (refreshInFlightRef.current) return;
+  const refreshState = useCallback(async (opts?: { force?: boolean }) => {
+    const force = Boolean(opts?.force);
+    if (force) {
+      abortPendingAppStateRequest();
+      refreshInFlightRef.current = false;
+      consecutiveNetErrRef.current = 0;
+    } else if (refreshInFlightRef.current) {
+      return;
+    }
+    const seq = ++refreshSeqRef.current;
     refreshInFlightRef.current = true;
     try {
-      const latest = await fetchAppState();
+      const latest = await fetchAppState(
+        force ? { forceFresh: true, timeoutMs: 12000 } : undefined
+      );
+      if (seq !== refreshSeqRef.current) return;
       if (
         latest &&
         Array.isArray(latest.shops) &&
@@ -686,6 +699,7 @@ export default function App() {
         setState(mergedState);
       }
     } catch {
+      if (seq !== refreshSeqRef.current) return;
       consecutiveNetErrRef.current += 1;
       const navOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
       if (!navOnline) {
@@ -693,6 +707,7 @@ export default function App() {
         setServerWaking(false);
       } else {
         const hasRealInternet = await probeRealInternet();
+        if (seq !== refreshSeqRef.current) return;
         const nextStatus = classifyConnectivityState({
           navigatorOnline: navOnline,
           serverReachable: false,
@@ -708,26 +723,38 @@ export default function App() {
         }
       }
     } finally {
-      refreshInFlightRef.current = false;
-      setInitialLoadDone(true);
+      if (seq === refreshSeqRef.current) {
+        refreshInFlightRef.current = false;
+        setInitialLoadDone(true);
+      }
     }
   }, [session, portal, myOrderIds]);
 
-  const handleRetryConnection = useCallback(async () => {
-    setRetryingNet(true);
+  const handleRetryConnection = useCallback(async (force = false) => {
+    const startedAt = Date.now();
+    if (force) setRetryingNet(true);
     try {
-      await refreshState();
+      await refreshState({ force });
     } finally {
-      setRetryingNet(false);
+      if (force) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 300) {
+          await new Promise((resolve) => window.setTimeout(resolve, 300 - elapsed));
+        }
+        setRetryingNet(false);
+      }
     }
   }, [refreshState]);
 
   useEffect(() => {
     const handleOnline = () => {
       consecutiveNetErrRef.current = 0;
-      void handleRetryConnection();
+      void handleRetryConnection(true);
     };
     const handleOffline = () => {
+      abortPendingAppStateRequest();
+      refreshSeqRef.current += 1;
+      refreshInFlightRef.current = false;
       setIsOnline(false);
       setServerWaking(false);
     };
@@ -743,7 +770,7 @@ export default function App() {
     if (isOnline && !serverWaking) return;
     const id = window.setInterval(() => {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        void handleRetryConnection();
+        void handleRetryConnection(false);
       }
     }, 6000);
     return () => window.clearInterval(id);
@@ -1395,7 +1422,7 @@ export default function App() {
         <ColdStartLoader
           isDataReady={initialLoadDone}
           isOnline={isOnline}
-          onRetryConnection={() => void handleRetryConnection()}
+          onRetryConnection={() => void handleRetryConnection(true)}
           onDone={() => {
             try { localStorage.setItem('kk_seen_boot_v1', '1'); } catch {}
             setShowLoader(false);
@@ -1405,7 +1432,7 @@ export default function App() {
 
       {!showLoader && !isOnline && (
         <NoInternetGate
-          onRetry={() => void handleRetryConnection()}
+          onRetry={() => void handleRetryConnection(true)}
           checking={retryingNet}
         />
       )}

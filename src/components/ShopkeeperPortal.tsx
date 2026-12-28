@@ -1182,7 +1182,7 @@ export function ShopkeeperPortal({
           )}
 
           {/* Multi-Item Catalog Grid */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3">
+          <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 gap-1.5 sm:gap-2.5">
             {visibleCatalog.map((prod) => {
               const title = pickText(prod.name_i18n, lang);
               const stockInfo = formatStockLabel(prod);
@@ -1194,14 +1194,14 @@ export function ShopkeeperPortal({
                     playClickTick();
                     setSelectedProductId(prod.id);
                   }}
-                  className="group rounded-2xl overflow-hidden text-start flex flex-col cursor-pointer kk-morph-card"
+                  className="group rounded-xl overflow-hidden text-start flex flex-col cursor-pointer kk-morph-card"
                   style={{
                     backgroundColor: 'var(--kk-surface)',
                     border: `1px solid ${!prod.in_stock ? 'var(--kk-status-red)' : prod.low_stock ? 'var(--kk-status-amber)' : 'var(--kk-border)'}`,
                   }}
                 >
                   <div
-                    className="relative aspect-square sm:aspect-[4/3] w-full overflow-hidden flex items-center justify-center"
+                    className="relative aspect-square w-full overflow-hidden flex items-center justify-center"
                     style={{ backgroundColor: 'var(--kk-studio-bg)' }}
                   >
                     {prod.thumb_url ? (
@@ -1212,11 +1212,11 @@ export function ShopkeeperPortal({
                         className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${!prod.in_stock ? 'opacity-50 grayscale' : ''}`}
                       />
                     ) : (
-                      <ShoppingBag size={20} style={{ color: 'var(--kk-ink-subtle)' }} />
+                      <ShoppingBag size={18} style={{ color: 'var(--kk-ink-subtle)' }} />
                     )}
                     {(!prod.in_stock || prod.low_stock || typeof prod.stock_qty === 'number') && (
                       <span
-                        className="absolute bottom-1 start-1 px-1.5 py-0.5 rounded text-[9px] font-bold tabular-nums"
+                        className="absolute bottom-1 start-1 px-1 py-0.5 rounded text-[8px] leading-none font-bold tabular-nums"
                         style={{
                           backgroundColor:
                             stockInfo.tone === 'red'
@@ -1237,11 +1237,11 @@ export function ShopkeeperPortal({
                       </span>
                     )}
                   </div>
-                  <div className="p-2 flex flex-col gap-0.5 min-w-0">
-                    <p className="text-[11px] sm:text-xs font-semibold line-clamp-2 leading-tight" style={{ color: 'var(--kk-ink)' }}>
+                  <div className="p-1.5 flex flex-col gap-0.5 min-w-0">
+                    <p className="text-[10px] sm:text-[11px] font-semibold line-clamp-1 leading-tight" style={{ color: 'var(--kk-ink)' }}>
                       {title}
                     </p>
-                    <p dir="ltr" className="text-[11px] font-bold tabular-nums truncate" style={{ color: 'var(--kk-primary)' }}>
+                    <p dir="ltr" className="text-[10px] font-bold tabular-nums truncate" style={{ color: 'var(--kk-primary)' }}>
                       {formatINR(prod.price_inr)}
                       {(() => {
                         const d = getVerifiedProductDiscount(prod);
@@ -1249,18 +1249,12 @@ export function ShopkeeperPortal({
                         return (
                           <>
                             {' '}
-                            <span className="font-normal text-[10px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
+                            <span className="font-normal text-[9px] line-through" style={{ color: 'var(--kk-ink-subtle)' }}>
                               {formatINR(d.mrpInr)}
-                            </span>{' '}
-                            <span className="font-bold text-[10px]" style={{ color: 'var(--kk-status-green)' }}>
-                              {d.discountPct}% off
                             </span>
                           </>
                         );
-                      })()}{' '}
-                      <span className="font-normal text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
-                        · {prod.unit_label}
-                      </span>
+                      })()}
                     </p>
                   </div>
                 </button>
@@ -1921,14 +1915,14 @@ export function ShopkeeperPortal({
               onClick={(e) => e.stopPropagation()}
             >
               <div
-                className="flex items-center justify-between gap-3 px-5 py-4"
+                className="flex items-center justify-between gap-3 px-4 py-3"
                 style={{ borderBottom: '1px solid var(--kk-border)' }}
               >
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
+                  <h2 className="text-sm font-bold truncate" style={{ color: 'var(--kk-ink)' }}>
                     {pickText(prod.name_i18n, lang)}
                   </h2>
-                  <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
+                  <p className="text-[11px] truncate" style={{ color: 'var(--kk-ink-muted)' }}>
                     {getCategoryLabel(prod.category, categoryList, dict.categories)} · {prod.unit_label}
                   </p>
                 </div>
@@ -1943,11 +1937,11 @@ export function ShopkeeperPortal({
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-                {/* Product Image + Camera & Upload buttons */}
-                <div className="space-y-3">
+              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+                {/* Compact Product Photo + Camera & Upload */}
+                <div className="flex items-center gap-3">
                   <div
-                    className="relative w-full h-48 sm:h-56 rounded-2xl overflow-hidden shrink-0"
+                    className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0"
                     style={{ backgroundColor: 'var(--kk-studio-bg)' }}
                   >
                     {prod.thumb_url ? (
@@ -1958,19 +1952,19 @@ export function ShopkeeperPortal({
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
-                        <ShoppingBag size={32} style={{ color: 'var(--kk-ink-subtle)' }} />
+                        <ShoppingBag size={24} style={{ color: 'var(--kk-ink-subtle)' }} />
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex-1 grid grid-cols-1 gap-1.5 min-w-0">
                     <label
                       onClick={() => {
                         requestShopkeeperCameraPermission();
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{ backgroundColor: 'var(--kk-primary)', color: 'var(--kk-primary-contrast)' }}
                     >
-                      <Camera size={14} />
+                      <Camera size={13} />
                       <span>{uploadingProductId === prod.id ? 'Saving...' : 'Take Photo'}</span>
                       <input
                         type="file"
@@ -1990,15 +1984,15 @@ export function ShopkeeperPortal({
                       onClick={() => {
                         requestShopkeeperCameraPermission();
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{
                         backgroundColor: 'var(--kk-primary-soft)',
                         color: 'var(--kk-primary)',
                         border: '1px solid var(--kk-primary)',
                       }}
                     >
-                      <ImagePlus size={14} />
-                      <span>{uploadingProductId === prod.id ? 'Uploading...' : 'Upload Photo'}</span>
+                      <ImagePlus size={13} />
+                      <span>{uploadingProductId === prod.id ? 'Uploading...' : 'Upload'}</span>
                       <input
                         type="file"
                         accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
@@ -2016,10 +2010,10 @@ export function ShopkeeperPortal({
                 </div>
 
                 {/* Price, MRP & Discount */}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label htmlFor="modal-item-price" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                      Selling Price (₹)
+                      Price (₹)
                     </label>
                     <input
                       id="modal-item-price"
@@ -2030,13 +2024,13 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, price: e.target.value } }))
                       }
-                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm font-semibold tabular-nums"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
                   <div>
                     <label htmlFor="modal-item-mrp" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                      Original MRP (₹)
+                      MRP (₹)
                     </label>
                     <input
                       id="modal-item-mrp"
@@ -2047,12 +2041,12 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, mrp: e.target.value } }))
                       }
-                      className="w-full px-3 py-2 rounded-xl text-sm tabular-nums"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm tabular-nums"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
                   <div
-                    className="col-span-2 p-3 rounded-xl space-y-2"
+                    className="col-span-2 p-2.5 rounded-xl space-y-1.5"
                     style={{
                       backgroundColor: 'var(--kk-canvas)',
                       border: `1px solid ${draft.discountActive && !modalDiscountCheck.valid ? 'var(--kk-status-red)' : 'var(--kk-border)'}`,
@@ -2076,7 +2070,7 @@ export function ShopkeeperPortal({
                             }));
                           }}
                         />
-                        <span>Offer Discount</span>
+                        <span>Discount</span>
                       </label>
                       <span className="text-[10px]" style={{ color: 'var(--kk-ink-subtle)' }}>
                         3%–60%
@@ -2102,10 +2096,10 @@ export function ShopkeeperPortal({
                                   },
                                 }));
                               }}
-                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
                               style={{ backgroundColor: 'var(--kk-surface)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                             >
-                              {pct}% off
+                              {pct}%
                             </button>
                           ))}
                           <button
@@ -2117,7 +2111,7 @@ export function ShopkeeperPortal({
                                 [prod.id]: { ...draft, discountActive: false, mrp: String(candidatePrice) },
                               }));
                             }}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ms-auto"
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ms-auto"
                             style={{ backgroundColor: 'var(--kk-surface-muted)', color: 'var(--kk-ink-muted)' }}
                           >
                             Remove
@@ -2129,7 +2123,7 @@ export function ShopkeeperPortal({
                           style={{ color: modalDiscountCheck.valid ? 'var(--kk-status-green)' : 'var(--kk-status-red)' }}
                         >
                           {modalDiscountCheck.valid
-                            ? `Verified: ${formatINR(modalDiscountCheck.priceInr)} (MRP ${formatINR(modalDiscountCheck.mrpInr)} · ${modalDiscountCheck.discountPct}% off · Save ${formatINR(modalDiscountCheck.savingsInr)})`
+                            ? `${formatINR(modalDiscountCheck.priceInr)} · ${modalDiscountCheck.discountPct}% off · Save ${formatINR(modalDiscountCheck.savingsInr)}`
                             : modalDiscountCheck.error}
                         </p>
                       </>
@@ -2137,7 +2131,7 @@ export function ShopkeeperPortal({
                   </div>
                   <div>
                     <label htmlFor="modal-item-unit" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                      Unit / Pack
+                      Unit
                     </label>
                     <input
                       id="modal-item-unit"
@@ -2146,7 +2140,7 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, unit: e.target.value } }))
                       }
-                      className="w-full px-3 py-2 rounded-xl text-sm"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
@@ -2163,12 +2157,12 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, stockQty: e.target.value } }))
                       }
-                      placeholder="Optional"
-                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                      placeholder="Auto"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm font-semibold tabular-nums"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     />
                   </div>
-                  <div>
+                  <div className="col-span-2">
                     <label htmlFor="modal-item-category" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
                       Category
                     </label>
@@ -2178,7 +2172,7 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, category: e.target.value } }))
                       }
-                      className="w-full px-3 py-2 rounded-xl text-sm"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm"
                       style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                     >
                       {categoryList.map((cat) => (
@@ -2192,18 +2186,18 @@ export function ShopkeeperPortal({
 
                 <div>
                   <label htmlFor="modal-item-desc" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Description
+                    Notes
                   </label>
                   <textarea
                     id="modal-item-desc"
-                    rows={3}
+                    rows={2}
                     maxLength={400}
                     value={draft.description}
                     onChange={(e) =>
                       setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, description: e.target.value } }))
                     }
-                    placeholder="Add freshness details, origin, or pack notes..."
-                    className="w-full px-3 py-2 rounded-xl text-xs leading-relaxed"
+                    placeholder="Freshness or pack notes"
+                    className="w-full px-3 py-1.5 rounded-xl text-xs leading-relaxed"
                     style={{ backgroundColor: 'var(--kk-canvas)', border: '1px solid var(--kk-border)', color: 'var(--kk-ink)' }}
                   />
                 </div>
@@ -2211,7 +2205,7 @@ export function ShopkeeperPortal({
                 {isMilkItem && (
                   <div>
                     <label htmlFor="modal-item-monthly" className="block text-[11px] font-medium mb-1" style={{ color: 'var(--kk-primary)' }}>
-                      Monthly Milk Subscription Price (₹/mo)
+                      Monthly Plan (₹/mo)
                     </label>
                     <input
                       id="modal-item-monthly"
@@ -2222,7 +2216,7 @@ export function ShopkeeperPortal({
                       onChange={(e) =>
                         setPriceDrafts((prev) => ({ ...prev, [prod.id]: { ...draft, monthly: e.target.value } }))
                       }
-                      className="w-full px-3 py-2 rounded-xl text-sm font-semibold tabular-nums"
+                      className="w-full px-3 py-1.5 rounded-xl text-sm font-semibold tabular-nums"
                       style={{ backgroundColor: 'var(--kk-primary-soft)', border: '1px solid var(--kk-primary)', color: 'var(--kk-primary)' }}
                     />
                   </div>
@@ -2233,18 +2227,18 @@ export function ShopkeeperPortal({
                   <button
                     type="button"
                     onClick={() => void handleAction(() => patchShopProduct(prod.id, { low_stock: !prod.low_stock }))}
-                    className="py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="py-2 px-3 rounded-xl text-xs font-semibold cursor-pointer"
                     style={{
                       backgroundColor: prod.low_stock ? 'var(--kk-status-amber-soft)' : 'var(--kk-surface-muted)',
                       color: prod.low_stock ? 'var(--kk-status-amber)' : 'var(--kk-ink-muted)',
                     }}
                   >
-                    {prod.low_stock ? 'Low Stock: ON' : 'Mark Low Stock'}
+                    {prod.low_stock ? 'Low Stock: ON' : 'Low Stock'}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleAction(() => patchShopProduct(prod.id, { in_stock: !prod.in_stock, low_stock: false }))}
-                    className="py-2.5 px-3 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="py-2 px-3 rounded-xl text-xs font-semibold cursor-pointer"
                     style={{
                       backgroundColor: prod.in_stock ? 'var(--kk-status-green-soft)' : 'var(--kk-status-red-soft)',
                       color: prod.in_stock ? 'var(--kk-status-green)' : 'var(--kk-status-red)',
@@ -2256,7 +2250,7 @@ export function ShopkeeperPortal({
               </div>
 
               <div
-                className="px-5 py-3.5 flex items-center gap-2"
+                className="px-4 py-3 flex items-center gap-2"
                 style={{ borderTop: '1px solid var(--kk-border)', backgroundColor: 'var(--kk-surface)' }}
               >
                 <button

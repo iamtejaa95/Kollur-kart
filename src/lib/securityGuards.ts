@@ -180,6 +180,14 @@ export class InFlightDeduper {
     return promise;
   }
 
+  delete(key: string): void {
+    this.inflight.delete(key);
+  }
+
+  clear(): void {
+    this.inflight.clear();
+  }
+
   size(): number {
     return this.inflight.size;
   }
