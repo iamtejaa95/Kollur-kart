@@ -1,13 +1,13 @@
 import type { CategoryItem, Order, SavedUserProfile, ShopProduct } from '../types/schema';
 
 export const SUPABASE_URL = (
-  import.meta.env?.VITE_SUPABASE_URL || 'https://gopneeeggqqsyahbrgvr.supabase.co'
+  import.meta.env?.VITE_SUPABASE_URL || ''
 ).replace(/\/$/, '');
 
 export const SUPABASE_ANON_KEY =
   import.meta.env?.VITE_SUPABASE_ANON_KEY ||
   import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  'sb_publishable_Fz0qKUZBbP_o3sqjU94jmA_oQq-yydP';
+  '';
 
 export const CLOUDINARY_CLOUD_NAME =
   (import.meta.env?.VITE_CLOUDINARY_CLOUD_NAME || 'bda6geek').trim();

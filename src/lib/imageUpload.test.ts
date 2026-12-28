@@ -34,9 +34,9 @@ test('dataUrlToBlob decodes compressed base64 image data URLs into binary Blobs'
   assert.equal(dataUrlToBlob('not-a-data-url'), null);
 });
 
-test('Cloudinary and Supabase public configuration defaults match project config', () => {
+test('Cloudinary config defaults and Supabase keys are not hardcoded in client source', () => {
   assert.equal(CLOUDINARY_CLOUD_NAME, 'bda6geek');
   assert.equal(CLOUDINARY_UPLOAD_PRESET, 'app_uploads');
-  assert.equal(SUPABASE_URL, 'https://gopneeeggqqsyahbrgvr.supabase.co');
-  assert.ok(SUPABASE_ANON_KEY.startsWith('sb_publishable_'));
+  assert.equal(SUPABASE_URL, '');
+  assert.equal(SUPABASE_ANON_KEY, '');
 });

@@ -26,6 +26,7 @@ import {
 import { formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { resolveAssetUrl } from '../lib/imageUpload';
+import { isProductAvailableForBrowsing } from '../lib/stock';
 import { useScrollLock } from '../lib/useScrollLock';
 import { RollingNumber } from './RollingNumber';
 import type {
@@ -450,7 +451,7 @@ export function CartDockAndSheet({
           .filter(
             (p) =>
               p.shop_id === activeShop.id &&
-              p.in_stock &&
+              isProductAvailableForBrowsing(p) &&
               !p.is_restricted_blocked &&
               !cart.some((c) => c.product_id === p.id)
           )

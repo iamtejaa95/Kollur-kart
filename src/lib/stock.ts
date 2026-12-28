@@ -83,3 +83,35 @@ export function formatStockLabel(
   }
   return { label: 'In Stock', tone: 'green' };
 }
+
+/**
+ * Returns true only when a product should appear in normal customer browsing
+ * (Home, categories, combos, popular, saved list, cart suggestions).
+ */
+export function isProductAvailableForBrowsing(
+  product: Pick<ShopProduct, 'in_stock' | 'stock_qty'>
+): boolean {
+  if (!product.in_stock) return false;
+  const qty = normalizeStockQty(product.stock_qty);
+  if (qty === 0) return false;
+  return true;
+}
+
+/**
+ * Splits search results into immediately buyable items and unavailable items
+ * so out-of-stock matches can be shown separately under a secondary section.
+ */
+export function partitionSearchResultsByStock<
+  T extends Pick<ShopProduct, 'in_stock' | 'stock_qty'>,
+>(items: T[]): { inStock: T[]; outOfStock: T[] } {
+  const inStock: T[] = [];
+  const outOfStock: T[] = [];
+  for (const item of items) {
+    if (isProductAvailableForBrowsing(item)) {
+      inStock.push(item);
+    } else {
+      outOfStock.push(item);
+    }
+  }
+  return { inStock, outOfStock };
+}

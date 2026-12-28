@@ -33,6 +33,7 @@ import {
   smartSearchProducts,
 } from '../lib/economics';
 import { getVerifiedProductDiscount } from '../lib/discount';
+import { isProductAvailableForBrowsing, partitionSearchResultsByStock } from '../lib/stock';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { buildClickablePosterZones } from '../lib/weeklyExport';
@@ -372,7 +373,10 @@ export function CustomerFeed({
   );
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const favoriteProducts = useMemo(
-    () => (hasOrderedBefore ? products.filter((p) => favoriteSet.has(p.id)) : []),
+    () =>
+      hasOrderedBefore
+        ? products.filter((p) => favoriteSet.has(p.id) && isProductAvailableForBrowsing(p))
+        : [],
     [hasOrderedBefore, products, favoriteSet]
   );
   const isSearching = query.trim().length > 0;
@@ -397,11 +401,14 @@ export function CustomerFeed({
 
   const searchOutcome = smartSearchProducts(products, query, lang);
 
-  const filteredProducts = searchOutcome.products.filter((prod) => {
+  const rawFilteredProducts = searchOutcome.products.filter((prod) => {
     if (!isSearching && focusedShopId && prod.shop_id !== focusedShopId) return false;
     if (category !== 'all' && prod.category !== category) return false;
     return true;
   });
+
+  const { inStock: filteredProducts, outOfStock: unavailableSearchMatches } =
+    partitionSearchResultsByStock(rawFilteredProducts);
 
   const combos = filteredProducts.filter((p) => p.is_combo);
   const regularProducts =
@@ -413,7 +420,7 @@ export function CustomerFeed({
     const pool = products.filter((p) => {
       if (!isSearching && focusedShopId && p.shop_id !== focusedShopId) return false;
       const shop = shops.find((s) => s.id === p.shop_id);
-      return p.in_stock && !p.is_restricted_blocked && (shop ? isShopCurrentlyOpen(shop) : true);
+      return isProductAvailableForBrowsing(p) && !p.is_restricted_blocked && (shop ? isShopCurrentlyOpen(shop) : true);
     });
     const preferredIds = ['p-milk', 'p-tomato', 'p-eggs', 'p-rice', 'p-batter', 'p-turmeric', 'p-curd'];
     const picked = preferredIds
@@ -592,7 +599,7 @@ export function CustomerFeed({
       const heroStyle = layout.hero_style || 'classic';
 
       const heroLinkedProduct = layout.hero_product_id
-        ? products.find((p) => p.id === layout.hero_product_id) ?? null
+        ? products.find((p) => p.id === layout.hero_product_id && isProductAvailableForBrowsing(p)) ?? null
         : null;
       const openHeroProduct = () => {
         if (!heroLinkedProduct) return;
@@ -1538,8 +1545,28 @@ export function CustomerFeed({
                   );
                 })}
               </div>
-            ) : (
+            ) : regularProducts.length === 0 && isSearching && unavailableSearchMatches.length > 0 ? null : (
               renderProductCollection(regularProducts)
+            )}
+
+            {isSearching && unavailableSearchMatches.length > 0 && (
+              <div
+                aria-label="Similar items"
+                className={`space-y-3 ${regularProducts.length > 0 ? 'pt-4' : ''}`}
+                style={regularProducts.length > 0 ? { borderTop: '1px solid var(--kk-border)' } : undefined}
+              >
+                <div className="flex items-baseline justify-between gap-2 px-0.5">
+                  <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
+                    Similar items
+                  </h3>
+                  <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    {unavailableSearchMatches.length}
+                  </span>
+                </div>
+                <div className="opacity-80">
+                  {renderProductCollection(unavailableSearchMatches)}
+                </div>
+              </div>
             )}
           </section>
         )}
@@ -1714,7 +1741,7 @@ export function CustomerFeed({
                 <section aria-label="Home offer posters" className="space-y-4">
                   {activeOffers.map((offer) => {
                     const zones = buildClickablePosterZones(offer.links).filter((z) =>
-                      products.some((p) => p.id === z.product_id)
+                      products.some((p) => p.id === z.product_id && isProductAvailableForBrowsing(p))
                     );
                     const hasClickZones = zones.length > 0;
 

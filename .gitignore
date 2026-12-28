@@ -15,3 +15,5 @@ coverage/
 .kolluru-uploads/
 .pw/
 .playwright-cli/
+google-services*.json
+GoogleService-Info.plist

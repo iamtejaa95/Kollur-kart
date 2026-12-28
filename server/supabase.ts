@@ -1,10 +1,7 @@
 import type { CategoryItem, Order, SavedUserProfile, ShopProduct } from '../src/types/schema.ts';
 
-const DEFAULT_SUPABASE_URL = 'https://gopneeeggqqsyahbrgvr.supabase.co';
-const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Fz0qKUZBbP_o3sqjU94jmA_oQq-yydP';
-
 function getSupabaseUrl(): string {
-  return (process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL).trim().replace(/\/$/, '');
+  return (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
 }
 
 function getSupabaseApiKey(): string {
@@ -12,7 +9,7 @@ function getSupabaseApiKey(): string {
     process.env.SUPABASE_SECRET_KEY ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_PUBLISHABLE_KEY ||
-    DEFAULT_SUPABASE_PUBLISHABLE_KEY
+    ''
   ).trim();
 }
 

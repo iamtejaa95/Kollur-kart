@@ -24,6 +24,7 @@ import {
   smartSearchProducts,
 } from '../lib/economics';
 import { getVerifiedProductDiscount } from '../lib/discount';
+import { isProductAvailableForBrowsing, partitionSearchResultsByStock } from '../lib/stock';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { ProductCard } from './ProductCard';
@@ -223,24 +224,41 @@ export function SearchPage({
   const qtyFor = (id: string) => cart.find((c) => c.product_id === id)?.qty ?? 0;
   const shopFor = (shopId: string) => shops.find((s) => s.id === shopId);
 
-  const isFiltering = debouncedQuery.trim().length > 0 || selectedCategory !== null;
+  const hasTextQuery = debouncedQuery.trim().length > 0;
+  const isFiltering = hasTextQuery || selectedCategory !== null;
   const searchOutcome = useMemo(
     () => smartSearchProducts(products, debouncedQuery, lang),
     [products, debouncedQuery, lang]
   );
 
-  const filteredProducts = useMemo(() => {
-    if (debouncedQuery.trim().length > 0) return searchOutcome.products;
-    if (selectedCategory) return products.filter((p) => p.category === selectedCategory);
-    return [];
-  }, [debouncedQuery, selectedCategory, searchOutcome.products, products]);
+  const { filteredProducts, unavailableSearchMatches } = useMemo(() => {
+    if (hasTextQuery) {
+      const partitioned = partitionSearchResultsByStock(searchOutcome.products);
+      return {
+        filteredProducts: partitioned.inStock,
+        unavailableSearchMatches: partitioned.outOfStock,
+      };
+    }
+    if (selectedCategory) {
+      return {
+        filteredProducts: products.filter(
+          (p) => p.category === selectedCategory && isProductAvailableForBrowsing(p)
+        ),
+        unavailableSearchMatches: [] as ShopProduct[],
+      };
+    }
+    return {
+      filteredProducts: [] as ShopProduct[],
+      unavailableSearchMatches: [] as ShopProduct[],
+    };
+  }, [hasTextQuery, selectedCategory, searchOutcome.products, products]);
 
-  // Curated recommendation tiers before searching
+  // Curated recommendation tiers before searching (in-stock & open shops only)
   const availableProducts = useMemo(
     () =>
       products.filter((p) => {
         const shop = shopFor(p.shop_id);
-        return p.in_stock && (shop ? isShopCurrentlyOpen(shop) : true);
+        return isProductAvailableForBrowsing(p) && (shop ? isShopCurrentlyOpen(shop) : true);
       }),
     [products, shops]
   );
@@ -530,7 +548,7 @@ export function SearchPage({
                 </p>
               )}
 
-              {filteredProducts.length === 0 ? (
+              {filteredProducts.length === 0 && unavailableSearchMatches.length === 0 ? (
                 <div
                   className="kk-empty-rise py-10 px-4 text-center rounded-2xl space-y-2"
                   style={{ backgroundColor: 'var(--kk-surface-muted)' }}
@@ -543,21 +561,58 @@ export function SearchPage({
                   </p>
                 </div>
               ) : (
-                <div className={searchGridClass}>
-                  {filteredProducts.map((prod) => (
-                    <ProductCard
-                      key={prod.id}
-                      density={searchCardDensity}
-                      product={prod}
-                      shop={shopFor(prod.shop_id)}
-                      lang={lang}
-                      dict={dict}
-                      qty={qtyFor(prod.id)}
-                      onAdd={onAdd}
-                      onDecrement={onDecrement}
-                      onInspect={onInspect}
-                    />
-                  ))}
+                <div className="space-y-6">
+                  {filteredProducts.length > 0 && (
+                    <div className={searchGridClass}>
+                      {filteredProducts.map((prod) => (
+                        <ProductCard
+                          key={prod.id}
+                          density={searchCardDensity}
+                          product={prod}
+                          shop={shopFor(prod.shop_id)}
+                          lang={lang}
+                          dict={dict}
+                          qty={qtyFor(prod.id)}
+                          onAdd={onAdd}
+                          onDecrement={onDecrement}
+                          onInspect={onInspect}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {hasTextQuery && unavailableSearchMatches.length > 0 && (
+                    <section
+                      aria-label="Similar items"
+                      className={`space-y-3 ${filteredProducts.length > 0 ? 'pt-4' : ''}`}
+                      style={filteredProducts.length > 0 ? { borderTop: '1px solid var(--kk-border)' } : undefined}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
+                          Similar items
+                        </h3>
+                        <span className="text-[11px] tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                          {unavailableSearchMatches.length}
+                        </span>
+                      </div>
+                      <div className={`${searchGridClass} opacity-80`}>
+                        {unavailableSearchMatches.map((prod) => (
+                          <ProductCard
+                            key={prod.id}
+                            density={searchCardDensity}
+                            product={prod}
+                            shop={shopFor(prod.shop_id)}
+                            lang={lang}
+                            dict={dict}
+                            qty={qtyFor(prod.id)}
+                            onAdd={onAdd}
+                            onDecrement={onDecrement}
+                            onInspect={onInspect}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
                 </div>
               )}
             </>
