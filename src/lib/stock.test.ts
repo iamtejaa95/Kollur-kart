@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  getRelatedInStockProducts,
   isProductAvailableForBrowsing,
   partitionSearchResultsByStock,
 } from './stock.ts';
@@ -29,5 +30,26 @@ test('partitionSearchResultsByStock keeps buyable and unavailable search matches
   assert.deepEqual(
     result.outOfStock.map((x) => x.id),
     ['a', 'c']
+  );
+});
+
+test('getRelatedInStockProducts prioritizes same category, excludes shown/out-of-stock items, and tops up cleanly', () => {
+  const pool = [
+    { id: 'butter', category: 'dairy', in_stock: false, stock_qty: 0 },
+    { id: 'tomato', category: 'vegetables', in_stock: true, stock_qty: 12 },
+    { id: 'milk', category: 'dairy', in_stock: true, stock_qty: 6 },
+    { id: 'curd', category: 'dairy', in_stock: true, stock_qty: 3 },
+    { id: 'rice', category: 'staples', in_stock: true, stock_qty: 8 },
+    { id: 'blocked', category: 'dairy', in_stock: true, stock_qty: 4, is_restricted_blocked: true },
+  ];
+  const related = getRelatedInStockProducts(
+    pool,
+    [pool[0]],
+    new Set(['butter']),
+    3
+  );
+  assert.deepEqual(
+    related.map((x) => x.id),
+    ['milk', 'curd', 'tomato']
   );
 });

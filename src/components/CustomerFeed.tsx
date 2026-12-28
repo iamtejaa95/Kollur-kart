@@ -33,7 +33,11 @@ import {
   smartSearchProducts,
 } from '../lib/economics';
 import { getVerifiedProductDiscount } from '../lib/discount';
-import { isProductAvailableForBrowsing, partitionSearchResultsByStock } from '../lib/stock';
+import {
+  getRelatedInStockProducts,
+  isProductAvailableForBrowsing,
+  partitionSearchResultsByStock,
+} from '../lib/stock';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { buildClickablePosterZones } from '../lib/weeklyExport';
@@ -428,6 +432,20 @@ export function CustomerFeed({
       .filter((p): p is ShopProduct => Boolean(p));
     return picked.length >= 3 ? picked : pool.slice(0, 6);
   }, [products, shops, isSearching, focusedShopId]);
+
+  const relatedSearchProducts = useMemo(() => {
+    if (!isSearching) return [];
+    const exclude = new Set<string>([
+      ...regularProducts.map((p) => p.id),
+      ...unavailableSearchMatches.map((p) => p.id),
+    ]);
+    const seeds = [...regularProducts, ...unavailableSearchMatches];
+    const openInStockPool = products.filter((p) => {
+      const shop = shops.find((s) => s.id === p.shop_id);
+      return isProductAvailableForBrowsing(p) && !p.is_restricted_blocked && (shop ? isShopCurrentlyOpen(shop) : true);
+    });
+    return getRelatedInStockProducts(openInStockPool, seeds, exclude, 8);
+  }, [isSearching, products, shops, regularProducts, unavailableSearchMatches]);
 
   // Auto-optimize home layout when admin enables Smart E-Commerce auto-adaptation:
   // If user is actively filtering a category or searching, collapse promotional shelves smoothly so products surface immediately.
@@ -1476,14 +1494,18 @@ export function CustomerFeed({
         {/* Main Ad-Free Product Grid — grouped by styled category posters when browsing All */}
         {!searchOutcome.blockedRestricted && (
           <section data-coach="catalog-grid" className="space-y-6">
-            <div className="flex items-baseline justify-between gap-4 px-0.5">
-              <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
-                <PosterHeading text={category === 'combos' ? dict.combosTitle : dict.catalogTitle} />
-              </h2>
-              <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                {regularProducts.length} items
-              </span>
-            </div>
+            {(!isSearching || regularProducts.length > 0) && (
+              <div className="flex items-baseline justify-between gap-4 px-0.5">
+                <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--kk-ink)' }}>
+                  <PosterHeading text={category === 'combos' ? dict.combosTitle : dict.catalogTitle} />
+                </h2>
+                {regularProducts.length > 0 && (
+                  <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                    {regularProducts.length} {regularProducts.length === 1 ? 'item' : 'items'}
+                  </span>
+                )}
+              </div>
+            )}
 
             {category === 'all' && !isSearching && groupedCategorySections.length > 0 && layout.mobile_grid !== 'list' ? (
               <div className="space-y-7">
@@ -1551,13 +1573,13 @@ export function CustomerFeed({
 
             {isSearching && unavailableSearchMatches.length > 0 && (
               <div
-                aria-label="Similar items"
+                aria-label="Currently unavailable"
                 className={`space-y-3 ${regularProducts.length > 0 ? 'pt-4' : ''}`}
                 style={regularProducts.length > 0 ? { borderTop: '1px solid var(--kk-border)' } : undefined}
               >
                 <div className="flex items-baseline justify-between gap-2 px-0.5">
                   <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Similar items
+                    Currently unavailable
                   </h3>
                   <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
                     {unavailableSearchMatches.length}
@@ -1566,6 +1588,23 @@ export function CustomerFeed({
                 <div className="opacity-80">
                   {renderProductCollection(unavailableSearchMatches)}
                 </div>
+              </div>
+            )}
+
+            {isSearching && relatedSearchProducts.length > 0 && (
+              <div
+                aria-label="Related items"
+                className={`space-y-3 ${regularProducts.length > 0 || unavailableSearchMatches.length > 0 ? 'pt-4' : ''}`}
+                style={
+                  regularProducts.length > 0 || unavailableSearchMatches.length > 0
+                    ? { borderTop: '1px solid var(--kk-border)' }
+                    : undefined
+                }
+              >
+                <h3 className="text-sm font-semibold px-0.5" style={{ color: 'var(--kk-ink)' }}>
+                  {regularProducts.length === 0 ? 'Similar items' : 'You might also like'}
+                </h3>
+                {renderProductCollection(relatedSearchProducts)}
               </div>
             )}
           </section>

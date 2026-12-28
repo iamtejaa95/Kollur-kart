@@ -281,9 +281,14 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               public static final String ORDER_CHANNEL_ID = "kollur_kart_orders";
-              private static final int STARTUP_PERMISSION_REQ = 1001;
               private static final int SHOPKEEPER_CAMERA_REQ = 1002;
+              private static final int LOCATION_PERMISSION_REQ = 1003;
+              private static final int AUDIO_PERMISSION_REQ = 1004;
+              private static final int NOTIFICATION_PERMISSION_REQ = 1005;
               private ValueCallback<Uri[]> pendingFileCallback;
+              private GeolocationPermissions.Callback pendingGeoCallback;
+              private String pendingGeoOrigin;
+              private PermissionRequest pendingWebPermissionRequest;
               private int lastSafeTopDp = 0;
               private int lastSafeBottomDp = 0;
 
@@ -367,29 +372,50 @@ jobs:
                       });
                   }
                   createNotificationChannel();
-                  requestEssentialStartupPermissions();
+                  // Zero permission prompts on app start — permissions are requested only when needed.
               }
 
-              private void requestEssentialStartupPermissions() {
-                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-                  List<String> missing = new ArrayList<>();
-                  // Never ask CAMERA on startup so customers are never prompted.
-                  // Shopkeepers request camera only when tapping Take Photo / Upload inside their portal.
-                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                      missing.add(Manifest.permission.RECORD_AUDIO);
-                  }
-                  if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                      missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
-                  }
-                  if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                      missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
-                  }
-                  if (Build.VERSION.SDK_INT >= 33
-                          && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                      missing.add(Manifest.permission.POST_NOTIFICATIONS);
-                  }
-                  if (!missing.isEmpty()) {
-                      requestPermissions(missing.toArray(new String[0]), STARTUP_PERMISSION_REQ);
+              private boolean hasLocationPermission() {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+                  return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                      || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == LOCATION_PERMISSION_REQ) {
+                      boolean granted = hasLocationPermission();
+                      if (pendingGeoCallback != null) {
+                          pendingGeoCallback.invoke(pendingGeoOrigin != null ? pendingGeoOrigin : "", granted, false);
+                          pendingGeoCallback = null;
+                          pendingGeoOrigin = null;
+                      }
+                  } else if (requestCode == AUDIO_PERMISSION_REQ || requestCode == SHOPKEEPER_CAMERA_REQ) {
+                      if (pendingWebPermissionRequest != null) {
+                          List<String> allowed = new ArrayList<>();
+                          for (String res : pendingWebPermissionRequest.getResources()) {
+                              if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                                          || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                      allowed.add(res);
+                                  }
+                              } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                                          || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                      allowed.add(res);
+                                  }
+                              } else {
+                                  allowed.add(res);
+                              }
+                          }
+                          if (!allowed.isEmpty()) {
+                              pendingWebPermissionRequest.grant(allowed.toArray(new String[0]));
+                          } else {
+                              pendingWebPermissionRequest.deny();
+                          }
+                          pendingWebPermissionRequest = null;
+                      }
                   }
               }
 
@@ -401,6 +427,36 @@ jobs:
                           return "granted";
                       }
                       runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.CAMERA}, SHOPKEEPER_CAMERA_REQ));
+                      return "prompt";
+                  }
+
+                  @JavascriptInterface
+                  public String requestAudioPermission() {
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "granted";
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                          return "granted";
+                      }
+                      runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION_REQ));
+                      return "prompt";
+                  }
+
+                  @JavascriptInterface
+                  public String requestLocationPermission() {
+                      if (hasLocationPermission()) return "granted";
+                      runOnUiThread(() -> requestPermissions(new String[]{
+                          Manifest.permission.ACCESS_FINE_LOCATION,
+                          Manifest.permission.ACCESS_COARSE_LOCATION
+                      }, LOCATION_PERMISSION_REQ));
+                      return "prompt";
+                  }
+
+                  @JavascriptInterface
+                  public String requestNotificationPermission() {
+                      if (Build.VERSION.SDK_INT < 33) return "granted";
+                      if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                          return "granted";
+                      }
+                      runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQ));
                       return "prompt";
                   }
 
@@ -507,24 +563,45 @@ jobs:
                       settings.setDomStorageEnabled(true);
                       settings.setDatabaseEnabled(true);
                       settings.setMediaPlaybackRequiresUserGesture(false);
+                      webView.setVerticalScrollBarEnabled(false);
+                      webView.setHorizontalScrollBarEnabled(false);
                       webView.addJavascriptInterface(new KollurNativeBridge(), "KollurNative");
                       webView.setWebChromeClient(new WebChromeClient() {
                           @Override
                           public void onPermissionRequest(final PermissionRequest request) {
                               runOnUiThread(() -> {
                                   try {
+                                      List<String> neededPerms = new ArrayList<>();
                                       List<String> allowed = new ArrayList<>();
                                       for (String res : request.getResources()) {
                                           if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
                                               if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
                                                       || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                                                   allowed.add(res);
+                                              } else {
+                                                  neededPerms.add(Manifest.permission.CAMERA);
+                                              }
+                                          } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                              if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                                                      || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                  allowed.add(res);
+                                              } else {
+                                                  neededPerms.add(Manifest.permission.RECORD_AUDIO);
                                               }
                                           } else {
                                               allowed.add(res);
                                           }
                                       }
-                                      if (!allowed.isEmpty()) {
+                                      if (!neededPerms.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                          if (pendingWebPermissionRequest != null) {
+                                              pendingWebPermissionRequest.deny();
+                                          }
+                                          pendingWebPermissionRequest = request;
+                                          int reqCode = neededPerms.contains(Manifest.permission.CAMERA)
+                                              ? SHOPKEEPER_CAMERA_REQ
+                                              : AUDIO_PERMISSION_REQ;
+                                          requestPermissions(neededPerms.toArray(new String[0]), reqCode);
+                                      } else if (!allowed.isEmpty()) {
                                           request.grant(allowed.toArray(new String[0]));
                                       } else {
                                           request.deny();
@@ -572,7 +649,19 @@ jobs:
                                   String origin,
                                   GeolocationPermissions.Callback callback
                           ) {
-                              callback.invoke(origin, true, false);
+                              if (hasLocationPermission()) {
+                                  callback.invoke(origin, true, false);
+                                  return;
+                              }
+                              if (pendingGeoCallback != null) {
+                                  pendingGeoCallback.invoke(pendingGeoOrigin != null ? pendingGeoOrigin : "", false, false);
+                              }
+                              pendingGeoOrigin = origin;
+                              pendingGeoCallback = callback;
+                              runOnUiThread(() -> requestPermissions(new String[]{
+                                  Manifest.permission.ACCESS_FINE_LOCATION,
+                                  Manifest.permission.ACCESS_COARSE_LOCATION
+                              }, LOCATION_PERMISSION_REQ));
                           }
                       });
                       getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {

@@ -24,7 +24,11 @@ import {
   smartSearchProducts,
 } from '../lib/economics';
 import { getVerifiedProductDiscount } from '../lib/discount';
-import { isProductAvailableForBrowsing, partitionSearchResultsByStock } from '../lib/stock';
+import {
+  getRelatedInStockProducts,
+  isProductAvailableForBrowsing,
+  partitionSearchResultsByStock,
+} from '../lib/stock';
 import { LANGUAGE_OPTIONS, formatINR, pickText, type Dictionary } from '../lib/i18n';
 import { playClickTick } from '../lib/audio';
 import { ProductCard } from './ProductCard';
@@ -263,6 +267,16 @@ export function SearchPage({
     [products, shops]
   );
 
+  const relatedSearchProducts = useMemo(() => {
+    if (!isFiltering) return [];
+    const exclude = new Set<string>([
+      ...filteredProducts.map((p) => p.id),
+      ...unavailableSearchMatches.map((p) => p.id),
+    ]);
+    const seeds = [...filteredProducts, ...unavailableSearchMatches];
+    return getRelatedInStockProducts(availableProducts, seeds, exclude, 8);
+  }, [isFiltering, availableProducts, filteredProducts, unavailableSearchMatches]);
+
   const featuredCombo = useMemo(
     () =>
       availableProducts.find((p) => p.is_combo && p.id === 'p-combo-daily') ||
@@ -500,18 +514,20 @@ export function SearchPage({
       {/* FILTERED / LIVE SEARCH RESULTS STATE */}
       {isFiltering ? (
         <section className="space-y-4" aria-label="Search results">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
-              {query.trim()
-                ? `Results for "${query.trim()}"`
-                : selectedCategory
-                  ? getCategoryLabel(selectedCategory, categoryItems, dict.categories)
-                  : 'Results'}
-            </h2>
-            <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-              {searchOutcome.blockedRestricted ? 0 : filteredProducts.length} items
-            </span>
-          </div>
+          {!searchOutcome.blockedRestricted && filteredProducts.length > 0 && (
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                {query.trim()
+                  ? `Results for "${query.trim()}"`
+                  : selectedCategory
+                    ? getCategoryLabel(selectedCategory, categoryItems, dict.categories)
+                    : 'Results'}
+              </h2>
+              <span className="text-xs tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                {filteredProducts.length} {filteredProducts.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+          )}
 
           {searchOutcome.blockedRestricted ? (
             <div
@@ -548,23 +564,42 @@ export function SearchPage({
                 </p>
               )}
 
-              {filteredProducts.length === 0 && unavailableSearchMatches.length === 0 ? (
-                <div
-                  className="kk-empty-rise py-10 px-4 text-center rounded-2xl space-y-2"
-                  style={{ backgroundColor: 'var(--kk-surface-muted)' }}
-                >
-                  <p className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
-                    No matching items found
-                  </p>
-                  <p className="text-xs" style={{ color: 'var(--kk-ink-muted)' }}>
-                    Try another word or pick one of the categories above.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {filteredProducts.length > 0 && (
-                    <div className={searchGridClass}>
-                      {filteredProducts.map((prod) => (
+              <div className="space-y-6">
+                {filteredProducts.length > 0 && (
+                  <div className={searchGridClass}>
+                    {filteredProducts.map((prod) => (
+                      <ProductCard
+                        key={prod.id}
+                        density={searchCardDensity}
+                        product={prod}
+                        shop={shopFor(prod.shop_id)}
+                        lang={lang}
+                        dict={dict}
+                        qty={qtyFor(prod.id)}
+                        onAdd={onAdd}
+                        onDecrement={onDecrement}
+                        onInspect={onInspect}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {hasTextQuery && unavailableSearchMatches.length > 0 && (
+                  <section
+                    aria-label="Currently unavailable"
+                    className={`space-y-3 ${filteredProducts.length > 0 ? 'pt-4' : ''}`}
+                    style={filteredProducts.length > 0 ? { borderTop: '1px solid var(--kk-border)' } : undefined}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
+                        Currently unavailable
+                      </h3>
+                      <span className="text-[11px] tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
+                        {unavailableSearchMatches.length}
+                      </span>
+                    </div>
+                    <div className={`${searchGridClass} opacity-80`}>
+                      {unavailableSearchMatches.map((prod) => (
                         <ProductCard
                           key={prod.id}
                           density={searchCardDensity}
@@ -579,42 +614,41 @@ export function SearchPage({
                         />
                       ))}
                     </div>
-                  )}
+                  </section>
+                )}
 
-                  {hasTextQuery && unavailableSearchMatches.length > 0 && (
-                    <section
-                      aria-label="Similar items"
-                      className={`space-y-3 ${filteredProducts.length > 0 ? 'pt-4' : ''}`}
-                      style={filteredProducts.length > 0 ? { borderTop: '1px solid var(--kk-border)' } : undefined}
-                    >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink-muted)' }}>
-                          Similar items
-                        </h3>
-                        <span className="text-[11px] tabular-nums" style={{ color: 'var(--kk-ink-subtle)' }}>
-                          {unavailableSearchMatches.length}
-                        </span>
-                      </div>
-                      <div className={`${searchGridClass} opacity-80`}>
-                        {unavailableSearchMatches.map((prod) => (
-                          <ProductCard
-                            key={prod.id}
-                            density={searchCardDensity}
-                            product={prod}
-                            shop={shopFor(prod.shop_id)}
-                            lang={lang}
-                            dict={dict}
-                            qty={qtyFor(prod.id)}
-                            onAdd={onAdd}
-                            onDecrement={onDecrement}
-                            onInspect={onInspect}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </div>
-              )}
+                {relatedSearchProducts.length > 0 && (
+                  <section
+                    aria-label="Related items"
+                    className={`space-y-3 ${filteredProducts.length > 0 || unavailableSearchMatches.length > 0 ? 'pt-4' : ''}`}
+                    style={
+                      filteredProducts.length > 0 || unavailableSearchMatches.length > 0
+                        ? { borderTop: '1px solid var(--kk-border)' }
+                        : undefined
+                    }
+                  >
+                    <h3 className="text-sm font-semibold" style={{ color: 'var(--kk-ink)' }}>
+                      {filteredProducts.length === 0 ? 'Similar items' : 'You might also like'}
+                    </h3>
+                    <div className={searchGridClass}>
+                      {relatedSearchProducts.map((prod) => (
+                        <ProductCard
+                          key={prod.id}
+                          density={searchCardDensity}
+                          product={prod}
+                          shop={shopFor(prod.shop_id)}
+                          lang={lang}
+                          dict={dict}
+                          qty={qtyFor(prod.id)}
+                          onAdd={onAdd}
+                          onDecrement={onDecrement}
+                          onInspect={onInspect}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
             </>
           )}
         </section>

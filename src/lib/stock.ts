@@ -115,3 +115,37 @@ export function partitionSearchResultsByStock<
   }
   return { inStock, outOfStock };
 }
+
+/**
+ * Picks up to `limit` buyable in-stock products to keep shoppers engaged during search,
+ * prioritizing items from the same categories as the matched/unavailable seed items.
+ */
+export function getRelatedInStockProducts<
+  T extends Pick<ShopProduct, 'id' | 'category' | 'in_stock' | 'stock_qty'> &
+    Partial<Pick<ShopProduct, 'is_restricted_blocked'>>,
+>(
+  pool: T[],
+  seedProducts: T[],
+  excludeIds: Set<string>,
+  limit = 8
+): T[] {
+  if (limit <= 0) return [];
+  const preferredCategories = new Set(seedProducts.map((p) => p.category));
+  const sameCategory: T[] = [];
+  const others: T[] = [];
+  const seen = new Set<string>(excludeIds);
+
+  for (const item of pool) {
+    if (seen.has(item.id)) continue;
+    if (item.is_restricted_blocked) continue;
+    if (!isProductAvailableForBrowsing(item)) continue;
+    seen.add(item.id);
+    if (preferredCategories.has(item.category)) {
+      sameCategory.push(item);
+    } else {
+      others.push(item);
+    }
+  }
+
+  return [...sameCategory, ...others].slice(0, limit);
+}
